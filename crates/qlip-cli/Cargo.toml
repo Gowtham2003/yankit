@@ -1,0 +1,11 @@
+[package]
+name = "qlip-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[[bin]]
+name = "qlip"
+path = "src/main.rs"
