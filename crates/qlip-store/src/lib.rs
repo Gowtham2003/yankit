@@ -242,6 +242,29 @@ impl Store {
         Ok(InsertOutcome::Inserted(self.summary(id)?.expect("row exists")))
     }
 
+    /// Insert an entry with its original timestamps (history import). An
+    /// existing entry with the same content keeps the later `last_used_at`,
+    /// the earlier `created_at`, and becomes pinned if `pinned`.
+    pub fn import(&mut self, entry: NewEntry, created: i64, last_used: i64, pinned: bool) -> Result<InsertOutcome> {
+        if let Some(id) = self.find_by_hash(&entry.hash)? {
+            self.conn.execute(
+                "UPDATE entries SET created_at = min(created_at, ?2), last_used_at = max(last_used_at, ?3),
+                 pinned = max(pinned, ?4) WHERE id = ?1",
+                params![id, created, last_used, pinned],
+            )?;
+            return Ok(InsertOutcome::Bumped(self.summary(id)?.expect("row exists")));
+        }
+        let id = match self.insert(entry, last_used)? {
+            InsertOutcome::Inserted(s) => s.id,
+            InsertOutcome::Bumped(s) => s.id,
+        };
+        self.conn.execute(
+            "UPDATE entries SET created_at = ?2, pinned = ?3 WHERE id = ?1",
+            params![id, created, pinned],
+        )?;
+        Ok(InsertOutcome::Inserted(self.summary(id)?.expect("row exists")))
+    }
+
     /// Mark an entry as just used (copied from history).
     pub fn touch(&mut self, id: i64, now: i64) -> Result<Option<EntrySummary>> {
         self.conn.execute(

@@ -4,8 +4,9 @@ A clipboard history manager for Wayland, inspired by KDE's Klipper and designed 
 tens of thousands of entries. It targets KDE Plasma 6 and 5.27. See [DESIGN.md](DESIGN.md)
 for the full design and roadmap.
 
-**Status:** milestone M2. The daemon, command-line client and QML popup work; Klipper
-parity extras (M3) and Lua scripting (M4) are not built yet.
+**Status:** milestone M3 in progress. The daemon, command-line client and QML popup work.
+Editing, actions, clipboard/selection sync and Klipper import work from the CLI; the
+popup does not offer them yet. Lua scripting (M4) is not built yet.
 
 ## Build
 
@@ -34,11 +35,27 @@ qlip list -s         # only mouse selections, if you enabled them (-c: only copi
 qlip pick            # choose with fzf (or $QLIP_PICKER; it can call "$QLIP_BIN" get ID) and copy
 qlip copy 42         # put entry 42 back on the clipboard
 qlip get 42          # print it
-qlip pin 42 / qlip delete 42 / qlip clear
+qlip pin 42 / qlip unpin 42   # pinned entries survive `clear` and history limits
+qlip delete 42 / qlip clear   # clear keeps pinned entries (--all removes them too)
+qlip edit 42         # change the text in $VISUAL/$EDITOR
+qlip edit 42 --text 'new text'   # or set it directly; `--text -` reads stdin
+qlip actions 42      # actions that apply to entry 42 (ID and name)
+qlip run 42 'Join lines'         # run one, by ID or name
+qlip import-klipper  # import Klipper's history (see below)
 qlip pause / qlip resume
 qlip stats
 qlip watch           # stream history changes as JSON lines
 ```
+
+`qlip edit` replaces the entry with a new one that has the edited text. A pin is kept,
+and if the entry was on the clipboard, the new text is copied. For the editor, the text
+goes through a private temporary file (mode 0600, in `$XDG_RUNTIME_DIR`) that is deleted
+afterwards.
+
+Built-in actions are `builtin:open` (open a link or file with its default app),
+`builtin:trim`, `builtin:join-lines`, `builtin:upper` and `builtin:lower`. The text
+actions copy their result as a new entry, and are only listed when they would change
+the text. Add your own with `[[actions]]` (see Configuration).
 
 To open the popup with a shortcut, add a KDE custom shortcut
 (System Settings → Keyboard → Shortcuts → Add New → Command) that runs `qlip toggle`,
@@ -65,6 +82,18 @@ The popup uses Material 3 color roles. It loads the first scheme it finds: `$QLI
 Flat maps (`{"primary": "#aac7ff", "onSurface": "#e2e2e9", …}`) and matugen JSON output
 both work; otherwise a built-in dark palette is used.
 
+### Coming from Klipper
+
+`qlip import-klipper` reads Klipper's history from `~/.local/share/klipper` (or a
+directory, `history3.sqlite` or `history2.lst` given as an argument) and adds it to
+qlip. Klipper's files are only read, never changed. Plasma 6.3 and later keep the history
+in `history3.sqlite`: timestamps and stars (as pins) are imported too. Plasma 5 and
+Plasma 6.0–6.2 use `history2.lst`, which has no timestamps, so those entries get the
+file's modification time and keep their order. Entries already in qlip are merged
+rather than duplicated. The usual filters and size limits apply, so some entries may be
+skipped; the command prints how many were imported, merged and skipped. History limits
+such as `max_entries` still apply to the result.
+
 Klipper also keeps clipboard history and re-offers the clipboard. qlip handles Klipper's
 re-offers, but running only one of them avoids duplicate work. To use qlip alone, remove
 the Clipboard widget from the system tray.
@@ -86,7 +115,60 @@ primary_settle_ms = 400      # (with ignore_primary = false) a selection must st
 primary_merge_secs = 10      # (with ignore_primary = false) an adjusted selection replaces the previous one
 max_text_size     = "5MiB"
 max_image_size    = "50MiB"
+sync              = "off"    # "to_selection" or "both"; see below
 ```
+
+The file is read when qlipd starts; restart it after a change. qlipd refuses to start if
+the file is invalid (for example a bad `regex`).
+
+### Highlights and sync
+
+Text you highlight with the mouse (the primary selection) is **not recorded** unless you
+set `ignore_primary = false`. `sync` only decides whether the clipboard and the
+selection follow each other:
+
+- `"off"` (default): they are independent.
+- `"to_selection"`: copying also sets the selection, so middle-click pastes your last
+  copy. This includes entries you copy from qlip.
+- `"both"`: also, highlighting text replaces the clipboard (Klipper's "synchronize").
+  The highlighted text is still **not recorded** in the history unless
+  `ignore_primary = false`.
+
+Sync needs a compositor that lets qlip set the primary selection.
+
+### Actions
+
+Each `[[actions]]` table adds an action to `qlip actions` / `qlip run`:
+
+```toml
+# "#1234" → the issue URL, copied to the clipboard
+[[actions]]
+name    = "Open issue URL"
+regex   = '^#?\d+$'
+command = 'printf "https://github.com/me/project/issues/%%s" "${QLIP_TEXT#\#}"'
+output  = "copy"
+
+# Open the text in an editor
+[[actions]]
+name    = "Open in Kate"
+kinds   = ["text", "code"]
+command = "kate --stdin"
+```
+
+- `name`: shown in the list; `qlip run` accepts it instead of the ID (`config:0`,
+  `config:1`, … in file order).
+- `regex` (optional): offered only when the entry's text matches somewhere (Rust
+  regex syntax; anchor it with `^…$` to match the whole text).
+- `kinds` (optional): offered only for these kinds (`text`, `url`, `code`, `color`,
+  `image`, `files`, `other`). An action with `kinds` and no `regex` can apply to
+  entries without text, such as images.
+- `command`: run with `sh -c`. The entry's text is on stdin and in `$QLIP_TEXT`, and its
+  ID in `$QLIP_ID` (so `qlip get "$QLIP_ID" --mime image/png` works). `%s` is replaced
+  by the shell-quoted text and `%%` by `%`, so write `%%s` for a literal `%s`
+  (for example in `printf`).
+- `output`: `"ignore"` (default) starts the command and leaves it running.
+  `"copy"` waits up to 30 s and stores its output as a new entry, then copies it. One
+  trailing newline is removed. A non-zero exit or empty output is reported as an error.
 
 Data lives in `~/.local/share/qlip/` (`qlip.db`, plus `blobs/` for large items).
 Clipboard content that a password manager marks as secret (`x-kde-passwordManagerHint`)

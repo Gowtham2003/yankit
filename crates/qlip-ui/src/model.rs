@@ -34,6 +34,8 @@ pub mod qobject {
         #[qproperty(QString, error_text)]
         #[qproperty(QString, theme_json)]
         #[qproperty(bool, start_visible)]
+        /// Message of the last failed edit / action (empty after a success).
+        #[qproperty(QString, op_error)]
         type ClipModel = super::ClipModelRust;
     }
 
@@ -96,6 +98,23 @@ pub mod qobject {
         /// Stored MIME types, comma-separated.
         #[qinvokable]
         fn mime_list(self: &ClipModel, row: i32) -> QString;
+        /// Replace the text of the entry at `row`. Returns the edited entry's
+        /// new row (-1 if the current view hides it), or -2 on failure with
+        /// the message in `op_error`.
+        #[qinvokable]
+        fn edit(self: Pin<&mut ClipModel>, row: i32, text: &QString) -> i32;
+        /// Actions applicable to the entry at `row`, as a JSON array of
+        /// `{"id", "name"}` objects (`JSON.parse` it in QML).
+        #[qinvokable]
+        fn actions(self: Pin<&mut ClipModel>, row: i32) -> QString;
+        /// Run action `action_id` on the entry at `row`; false on failure,
+        /// with the message in `op_error`.
+        #[qinvokable]
+        fn run_action(self: Pin<&mut ClipModel>, row: i32, action_id: &QString) -> bool;
+        /// A `data:image/svg+xml` QR code of the entry's text, or empty if the
+        /// entry has no text or it is too long for a QR code.
+        #[qinvokable]
+        fn qr_source(self: &ClipModel, row: i32) -> QString;
 
         /// A UI request from `qlip toggle` / `qlip show`.
         #[qsignal]
@@ -114,11 +133,14 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    ActivateParams, Client, ClientError, Entry, EntrySummary, IdParams, IdsParams, Kind, ListParams, ListResult,
-    Notification, ReadParams, ReadResult, SubscribeParams, Target, method,
+    ActionsResult, ActivateParams, Client, ClientError, EditParams, Entry, EntrySummary, IdParams, IdsParams, Kind,
+    ListParams, ListResult, Notification, ReadParams, ReadResult, RunActionParams, RunActionResult, SubscribeParams,
+    Target, method,
 };
 
 const PAGE: u32 = 200;
+/// Byte-mode capacity of a version 40 QR code at error correction level L.
+const QR_MAX_BYTES: usize = 2953;
 
 /// Role ids (Qt::UserRole + n).
 mod role {
@@ -141,6 +163,7 @@ pub struct ClipModelRust {
     error_text: QString,
     theme_json: QString,
     start_visible: bool,
+    op_error: QString,
 
     items: Vec<EntrySummary>,
     /// Request connection used from the Qt thread (reconnected on demand).
@@ -160,6 +183,7 @@ impl Default for ClipModelRust {
             error_text: QString::default(),
             theme_json: QString::from(crate::theme::load().as_str()),
             start_visible: std::env::args().any(|a| a == "--show"),
+            op_error: QString::default(),
             items: Vec::new(),
             client: RefCell::new(None),
             images: RefCell::new(HashMap::new()),
@@ -409,6 +433,66 @@ impl qobject::ClipModel {
         }
     }
 
+    fn edit(mut self: Pin<&mut Self>, row: i32, text: &QString) -> i32 {
+        let Some(id) = self.id_at(row) else { return -2 };
+        match self.call::<EntrySummary>(method::EDIT, EditParams { id, text: text.to_string() }) {
+            Ok(entry) => {
+                self.as_mut().set_op_error(QString::default());
+                // The old row goes away and the new entry moves to the top;
+                // reloading keeps rows and the total consistent. Events for
+                // this edit that are still queued then find the rows current.
+                self.as_mut().reload();
+                self.row_of(entry.id).map_or(-1, |r| r as i32)
+            }
+            Err(e) => {
+                self.set_op_error(QString::from(e.to_string().as_str()));
+                -2
+            }
+        }
+    }
+
+    fn actions(mut self: Pin<&mut Self>, row: i32) -> QString {
+        let Some(id) = self.id_at(row) else { return QString::from("[]") };
+        match self.call::<ActionsResult>(method::ACTIONS, IdParams { id }) {
+            Ok(r) => {
+                let list: Vec<_> =
+                    r.actions.iter().map(|a| serde_json::json!({ "id": a.id, "name": a.name })).collect();
+                QString::from(serde_json::Value::from(list).to_string().as_str())
+            }
+            Err(e) => {
+                self.as_mut().set_op_error(QString::from(e.to_string().as_str()));
+                QString::from("[]")
+            }
+        }
+    }
+
+    fn run_action(self: Pin<&mut Self>, row: i32, action_id: &QString) -> bool {
+        let Some(id) = self.id_at(row) else { return false };
+        let params = RunActionParams { id, action: action_id.to_string() };
+        match self.call::<RunActionResult>(method::RUN_ACTION, params) {
+            Ok(_) => {
+                self.set_op_error(QString::default());
+                true
+            }
+            Err(e) => {
+                self.set_op_error(QString::from(e.to_string().as_str()));
+                false
+            }
+        }
+    }
+
+    fn qr_source(&self, row: i32) -> QString {
+        let id = match usize::try_from(row).ok().and_then(|r| self.items.get(r)) {
+            Some(e) if e.kind != Kind::Image => e.id,
+            _ => return QString::default(),
+        };
+        let text = match self.call::<Entry>(method::GET, IdParams { id }) {
+            Ok(Entry { text: Some(t), .. }) if !t.is_empty() && t.len() <= QR_MAX_BYTES => t,
+            _ => return QString::default(),
+        };
+        QString::from(qr_data_url(&text).unwrap_or_default().as_str())
+    }
+
     fn id_at(&self, row: i32) -> Option<i64> {
         usize::try_from(row).ok().and_then(|r| self.items.get(r)).map(|e| e.id)
     }
@@ -454,6 +538,10 @@ impl qobject::ClipModel {
                     }
                     self.images.borrow_mut().remove(&id);
                 }
+            }
+            "history_changed" => {
+                self.images.borrow_mut().clear();
+                self.reload();
             }
             "ui_toggle" => self.toggle_requested(),
             "ui_show" => self.show_requested(),
@@ -511,6 +599,34 @@ impl qobject::ClipModel {
             self.set_error_text(QString::from("Lost connection to qlipd; retrying…"));
         }
     }
+}
+
+/// `text` as a QR code SVG in a `data:` URL, with a white quiet zone so it
+/// scans on any background. Uses the strongest error correction that fits.
+fn qr_data_url(text: &str) -> Option<String> {
+    use qrcode::{EcLevel, QrCode, render::svg};
+    let code = [EcLevel::M, EcLevel::L].into_iter().find_map(|ec| QrCode::with_error_correction_level(text, ec).ok())?;
+    let svg = code
+        .render::<svg::Color>()
+        .dark_color(svg::Color("#000000"))
+        .light_color(svg::Color("#ffffff"))
+        .quiet_zone(true)
+        .module_dimensions(1, 1)
+        .build();
+    let mut url = String::with_capacity(svg.len() + 64);
+    url.push_str("data:image/svg+xml;charset=utf-8,");
+    for c in svg.chars() {
+        match c {
+            '#' => url.push_str("%23"),
+            '%' => url.push_str("%25"),
+            '<' => url.push_str("%3C"),
+            '>' => url.push_str("%3E"),
+            '"' => url.push_str("%22"),
+            ' ' => url.push_str("%20"),
+            c => url.push(c),
+        }
+    }
+    Some(url)
 }
 
 /// Keep a `subscribe` connection open (reconnecting with backoff) and queue

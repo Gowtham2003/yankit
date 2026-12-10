@@ -2,14 +2,80 @@ import QtQuick
 import QtQuick.Effects
 import dev.qlip
 
-// The popup content: search, filter chips, history list and preview.
-// With `overlay`, it fills a fullscreen surface: a scrim plus a centered card,
-// and clicking the scrim closes the popup.
+// The popup content: search, filter chips, history list and (toggled with
+// Ctrl+Space) the preview pane. With `overlay`, it fills a fullscreen surface:
+// a scrim plus a centered card, and clicking the scrim closes the popup.
 Item {
     id: panel
     required property ClipModel clips
     property bool overlay: true
     signal closeRequested
+
+    // The preview pane is hidden by default; the choice lasts for the process.
+    property bool previewShown: false
+    // 0 = preview hidden, 1 = shown; animated so the card widens smoothly.
+    property real previewFrac: previewShown ? 1 : 0
+    Behavior on previewFrac { NumberAnimation { duration: Theme.animMedium; easing.type: Easing.OutCubic } }
+    readonly property int compactWidth: 620
+    readonly property int wideWidth: 940
+    // The card width this panel wants (PlainPopup sizes its window to it).
+    readonly property real cardWidth: compactWidth + (wideWidth - compactWidth) * previewFrac
+
+    function togglePreview() {
+        if (previewShown && preview.editing)
+            preview.cancelEdit();
+        previewShown = !previewShown;
+    }
+
+    // ---------------------------------------------------------- actions menu
+    property bool menuOpen: false
+    property var actionList: []
+    property string errorText: "" // last failed action, shown above the hints
+
+    function openActions() {
+        if (list.currentIndex < 0 || !list.currentItem || preview.editing)
+            return;
+        if (menuOpen) {
+            closeMenu();
+            return;
+        }
+        errorText = "";
+        try {
+            actionList = JSON.parse(clips.actions(list.currentIndex));
+        } catch (e) {
+            actionList = [];
+        }
+        if (actionList.length === 0 && clips.opError !== "")
+            errorText = clips.opError;
+        // Open below the selected row, or above it when there is no room.
+        const r = list.currentItem.mapToItem(card, 0, 0);
+        const h = menu.wantedHeight;
+        const below = r.y + list.currentItem.height + 4;
+        const bottom = list.y + list.height;
+        menu.y = below + h <= bottom ? below : Math.max(list.y, r.y - h - 4);
+        menu.x = list.x + list.width - menu.width - 16;
+        menuOpen = true;
+        menuList.currentIndex = 0;
+        menuList.forceActiveFocus();
+    }
+
+    function closeMenu() {
+        menuOpen = false;
+        focusSearch();
+    }
+
+    function runAction(index) {
+        const a = actionList[index];
+        if (!a)
+            return;
+        menuOpen = false;
+        if (clips.runAction(list.currentIndex, a.id)) {
+            closeRequested();
+        } else {
+            errorText = clips.opError || "The action failed";
+            focusSearch();
+        }
+    }
 
     readonly property var filters: [
         { label: "All", value: "" },
@@ -53,6 +119,9 @@ Item {
         hoverArmed = false;
         hoverOrigin = Qt.point(-1, -1);
         armHover.restart();
+        preview.reset(true);
+        menuOpen = false;
+        errorText = "";
         search.text = "";
         clips.query = "";
         clips.reload();
@@ -109,7 +178,7 @@ Item {
 
     Rectangle {
         id: card
-        width: panel.overlay ? Math.min(940, panel.width - 48) : panel.width
+        width: panel.overlay ? Math.min(panel.cardWidth, panel.width - 48) : panel.width
         height: panel.overlay ? Math.min(600, panel.height - 48) : panel.height
         anchors.centerIn: parent
         radius: Theme.radiusLarge
@@ -185,8 +254,14 @@ Item {
                     const ctrl = event.modifiers & Qt.ControlModifier;
                     const alt = event.modifiers & Qt.AltModifier;
                     const shift = event.modifiers & Qt.ShiftModifier;
+                    if (event.key !== Qt.Key_Shift && event.key !== Qt.Key_Control)
+                        panel.errorText = "";
                     if (event.key === Qt.Key_Escape) {
-                        if (search.text !== "") {
+                        if (preview.editing) {
+                            preview.cancelEdit();
+                        } else if (preview.qrVisible) {
+                            preview.qrVisible = false;
+                        } else if (search.text !== "") {
                             search.text = "";
                             searchTimer.stop();
                             searchTimer.triggered();
@@ -214,6 +289,20 @@ Item {
                         panel.setFilter(panel.filters[event.key - Qt.Key_1].value);
                     } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
                         panel.cycleFilter(event.key === Qt.Key_Backtab ? -1 : 1);
+                    } else if (ctrl && event.key === Qt.Key_Space) {
+                        panel.togglePreview();
+                    } else if (ctrl && event.key === Qt.Key_E) {
+                        panel.previewShown = true;
+                        preview.startEdit();
+                    } else if (ctrl && event.key === Qt.Key_O) {
+                        panel.openActions();
+                    } else if (ctrl && event.key === Qt.Key_Q) {
+                        if (!panel.previewShown) {
+                            panel.previewShown = true;
+                            preview.qrVisible = true;
+                        } else {
+                            preview.toggleQr();
+                        }
                     } else if (ctrl && event.key === Qt.Key_P) {
                         panel.clips.togglePin(list.currentIndex);
                     } else if (event.key === Qt.Key_Delete && search.cursorPosition === search.text.length) {
@@ -227,12 +316,62 @@ Item {
 
             Text {
                 id: count
-                anchors.right: parent.right
-                anchors.rightMargin: 22
+                anchors.right: previewToggle.left
+                anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 text: panel.clips.connected ? panel.clips.total.toLocaleString(Qt.locale(), "f", 0) + (panel.clips.total === 1 ? " item" : " items") : ""
                 color: Theme.fgSurfaceVariant
                 font.pixelSize: 13
+            }
+
+            // Preview toggle: a small "side pane" glyph drawn with rectangles.
+            Rectangle {
+                id: previewToggle
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                width: 36
+                height: 36
+                radius: height / 2
+                color: panel.previewShown ? Theme.secondaryContainer : "transparent"
+                Behavior on color { ColorAnimation { duration: Theme.animFast } }
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: parent.radius
+                    color: Theme.fgSurface
+                    opacity: toggleArea.pressed ? 0.16 : (toggleArea.containsMouse ? 0.08 : 0)
+                }
+                Rectangle {
+                    id: glyph
+                    anchors.centerIn: parent
+                    width: 18
+                    height: 14
+                    radius: 3
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: panel.previewShown ? Theme.fgSecondaryContainer : Theme.fgSurfaceVariant
+                    Rectangle {
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 3
+                        width: 5
+                        radius: 1
+                        color: glyph.border.color
+                        opacity: panel.previewShown ? 1 : 0.6
+                    }
+                }
+                MouseArea {
+                    id: toggleArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        panel.togglePreview();
+                        panel.focusSearch();
+                    }
+                }
             }
         }
 
@@ -266,8 +405,8 @@ Item {
             anchors.bottom: hints.top
             anchors.bottomMargin: 8
             anchors.left: parent.left
-            anchors.right: preview.left
-            anchors.rightMargin: 4
+            anchors.right: preview.visible ? preview.left : parent.right
+            anchors.rightMargin: preview.visible ? 4 : 8
             clip: true
             model: panel.clips
             currentIndex: -1
@@ -331,8 +470,12 @@ Item {
             anchors.bottom: hints.top
             anchors.bottomMargin: 8
             anchors.right: parent.right
-            anchors.rightMargin: 16
-            width: Math.round(card.width * 0.42)
+            anchors.rightMargin: 16 * panel.previewFrac
+            // Grows with the card, so the list keeps its width while animating.
+            width: Math.round(panel.wideWidth * 0.42 * panel.previewFrac)
+            visible: panel.previewFrac > 0
+            opacity: panel.previewFrac
+            clip: true
             row: list.currentIndex
             item: list.currentItem
             onCopyRequested: panel.copyCurrent(false)
@@ -344,15 +487,130 @@ Item {
                 panel.clips.remove(list.currentIndex);
                 panel.focusSearch();
             }
+            onActionsRequested: panel.openActions()
+            onFocusRequested: panel.focusSearch()
+            onEdited: newRow => {
+                list.currentIndex = newRow >= 0 ? newRow : (list.count > 0 ? 0 : -1);
+                list.positionViewAtIndex(Math.max(list.currentIndex, 0), ListView.Contain);
+            }
+        }
+
+        // ---------------------------------------------------------- actions menu
+        // Opened next to the selected row (Up/Down, Enter runs, Esc closes).
+        Rectangle {
+            id: menu
+            readonly property real wantedHeight: Math.min(Math.max(panel.actionList.length, 1), 5) * 40 + 16
+            visible: panel.menuOpen
+            width: 240
+            height: wantedHeight
+            radius: Theme.radiusMedium
+            color: Theme.surfaceContainerHigh
+            border.width: 1
+            border.color: Theme.outlineVariant
+            z: 2
+
+            ListView {
+                id: menuList
+                anchors.fill: parent
+                anchors.margins: 8
+                clip: true
+                model: panel.actionList
+                currentIndex: 0
+                highlightMoveDuration: 0
+                boundsBehavior: Flickable.StopAtBounds
+                onActiveFocusChanged: if (!activeFocus && panel.menuOpen) panel.menuOpen = false
+
+                delegate: Rectangle {
+                    id: menuItem
+                    required property var modelData
+                    required property int index
+                    readonly property bool current: ListView.isCurrentItem
+                    width: ListView.view.width
+                    height: 40
+                    radius: Theme.radiusSmall
+                    color: current ? Theme.secondaryContainer : (menuHover.containsMouse ? Theme.surfaceContainerHighest : "transparent")
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        text: menuItem.modelData.name
+                        elide: Text.ElideRight
+                        color: menuItem.current ? Theme.fgSecondaryContainer : Theme.fgSurface
+                        font.pixelSize: 13
+                    }
+                    MouseArea {
+                        id: menuHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: menuList.currentIndex = menuItem.index
+                        onClicked: panel.runAction(menuItem.index)
+                    }
+                }
+
+                footer: Text {
+                    width: ListView.view.width
+                    height: visible ? 40 : 0
+                    visible: panel.actionList.length === 0
+                    leftPadding: 12
+                    verticalAlignment: Text.AlignVCenter
+                    text: "No actions for this entry"
+                    color: Theme.fgSurfaceVariant
+                    font.pixelSize: 13
+                }
+
+                Keys.onPressed: event => {
+                    const ctrl = event.modifiers & Qt.ControlModifier;
+                    if (event.key === Qt.Key_Escape || (ctrl && event.key === Qt.Key_O)) {
+                        panel.closeMenu();
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        panel.runAction(currentIndex);
+                    } else if (event.key === Qt.Key_Down || (ctrl && event.key === Qt.Key_J)) {
+                        incrementCurrentIndex();
+                    } else if (event.key === Qt.Key_Up || (ctrl && event.key === Qt.Key_K)) {
+                        decrementCurrentIndex();
+                    } else {
+                        return;
+                    }
+                    event.accepted = true;
+                }
+            }
         }
 
         // ---------------------------------------------------------- key hints
+        // A failed action shows here until the next key press.
+        Rectangle {
+            anchors.centerIn: hints
+            visible: panel.errorText !== ""
+            width: Math.min(errorLabel.implicitWidth + 24, card.width - 32)
+            height: errorLabel.implicitHeight + 10
+            radius: height / 2
+            color: Theme.errorContainer
+            Text {
+                id: errorLabel
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, card.width - 56)
+                text: panel.errorText
+                color: Theme.fgErrorContainer
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+        }
+
         Text {
             id: hints
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 14
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "↵ copy   ⇧↵ primary   ⌃1–9 quick copy   ⇥ filter   ⌃P pin   Del delete   Esc close"
+            width: Math.min(implicitWidth, card.width - 32)
+            elide: Text.ElideRight
+            visible: panel.errorText === ""
+            text: preview.editing ? "⌃S save   Esc cancel"
+                : panel.menuOpen ? "↑↓ choose   ↵ run   Esc back"
+                : panel.previewShown ? "↵ copy   ⇧↵ primary   ⇥ filter   ⌃P pin   ⌃E edit   ⌃O actions   ⌃Q QR   Del delete   ⌃Space hide preview   Esc close"
+                : "↵ copy   ⇧↵ primary   ⌃1–9 quick copy   ⇥ filter   ⌃P pin   ⌃O actions   ⌃Space preview"
             color: Theme.fgSurfaceVariant
             opacity: 0.8
             font.pixelSize: 12

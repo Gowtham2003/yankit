@@ -42,6 +42,7 @@ fn run(args: Args) -> Result<(), String> {
         Some(path) => Config::load(&path)?,
         None => Config::default(),
     };
+    qlipd::actions::build(&cfg.actions)?; // reject a bad regex at startup
     let data_dir = args
         .data_dir
         .or_else(|| dirs::data_dir().map(|d| d.join("qlip")))
@@ -62,7 +63,8 @@ fn run(args: Args) -> Result<(), String> {
     } else {
         let opts = qlip_wayland::ReadOptions {
             max_bytes: cfg.history.max_text_size.max(cfg.history.max_image_size) as usize,
-            primary: !cfg.history.ignore_primary,
+            // `sync = "both"` follows the selection even when it is not recorded.
+            primary: !cfg.history.ignore_primary || cfg.history.sync == qlipd::config::Sync::Both,
             ..Default::default()
         };
         let (h, rx) = wayland::spawn(opts).map_err(|e| e.to_string())?;

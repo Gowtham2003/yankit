@@ -87,6 +87,10 @@ impl RpcError {
     pub const NOT_FOUND: i64 = 1;
     /// qlip-specific: the clipboard (Wayland) side is unavailable.
     pub const NO_CLIPBOARD: i64 = 2;
+    /// An action could not run, failed, or timed out.
+    pub const ACTION_FAILED: i64 = 3;
+    /// The Klipper history could not be read.
+    pub const IMPORT_FAILED: i64 = 4;
 
     pub fn new(code: i64, message: impl Into<String>) -> Self {
         Self { code, message: message.into() }
@@ -319,6 +323,53 @@ pub struct PausedResult {
     pub paused: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditParams {
+    pub id: i64,
+    pub text: String,
+}
+
+/// An action that applies to an entry (built-in, or from `[[actions]]` in config.toml).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActionInfo {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionsResult {
+    pub actions: Vec<ActionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunActionParams {
+    pub id: i64,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunActionResult {
+    /// The entry the action produced and copied, if it produces one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<EntrySummary>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImportParams {
+    /// Klipper's data directory [default: ~/.local/share/klipper].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportResult {
+    pub imported: u64,
+    /// Already in qlip's history (timestamps and stars were merged).
+    pub merged: u64,
+    /// Empty, unreadable or filtered out (secrets, size limits, whitespace).
+    pub skipped: u64,
+}
+
 /// Events pushed to subscribers. Serialized with the method name in `event`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -327,6 +378,8 @@ pub enum DaemonEvent {
     EntryUpdated { entry: EntrySummary },
     EntriesRemoved { ids: Vec<i64> },
     PausedChanged { paused: bool },
+    /// Many entries changed at once (import): reload any list you show.
+    HistoryChanged,
     /// Show the popup if hidden, hide it if shown (sent to UI subscribers).
     UiToggle,
     UiShow,
@@ -359,6 +412,10 @@ pub mod method {
     pub const PAUSE: &str = "pause";
     pub const RESUME: &str = "resume";
     pub const SUBSCRIBE: &str = "subscribe";
+    pub const EDIT: &str = "edit";
+    pub const ACTIONS: &str = "actions";
+    pub const RUN_ACTION: &str = "run_action";
+    pub const IMPORT_KLIPPER: &str = "import.klipper";
     pub const UI_TOGGLE: &str = "ui.toggle";
     pub const UI_SHOW: &str = "ui.show";
 }

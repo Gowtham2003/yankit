@@ -1,7 +1,9 @@
 import QtQuick
 import dev.qlip
 
-// Details of the selected entry: full content plus actions.
+// Details of the selected entry: full content plus actions. The text can be
+// edited in place (startEdit) and shown as a QR code (toggleQr). The action
+// menu lives in QlipPanel, since it also works while the pane is hidden.
 Rectangle {
     id: pane
     required property ClipModel clips
@@ -11,16 +13,92 @@ Rectangle {
     signal copyRequested
     signal pinRequested
     signal deleteRequested
+    signal actionsRequested
+    signal focusRequested // give keyboard focus back to the search field
+    signal edited(int newRow) // the entry was replaced; newRow is -1 if hidden
 
     readonly property string kind: item ? item.kind : ""
     readonly property var parsedColor: kind === "color" && item ? Theme.parseColor(item.preview) : null
     readonly property bool isColor: parsedColor !== null
+    readonly property bool hasText: item !== null && kind !== "image"
     // Fetched on selection change; long texts are cut for rendering speed.
     readonly property string fullText: {
-        if (!item || kind === "image")
+        if (!hasText)
             return "";
         const t = clips.fullText(row);
         return t.length > 20000 ? t.slice(0, 20000) + "\n…" : t;
+    }
+
+    property bool editing: false
+    property bool qrVisible: false
+    property string errorText: ""
+    readonly property bool showQr: qrVisible && hasText && !editing
+    readonly property string qrSource: showQr ? clips.qrSource(row) : ""
+
+    // Selection changed to another entry: leave transient modes (the QR view
+    // stays on). Rows shifting under live updates keep the same entry.
+    property var shownId: null
+    onRowChanged: selectionChanged()
+    onItemChanged: selectionChanged()
+    function selectionChanged() {
+        const id = item ? item.entryId : null;
+        if (id === shownId)
+            return;
+        shownId = id;
+        reset(false);
+    }
+
+    function reset(all) {
+        if (editing)
+            stopEdit();
+        errorText = "";
+        if (all)
+            qrVisible = false;
+    }
+
+    function startEdit() {
+        if (!hasText || editing)
+            return;
+        errorText = "";
+        editing = true;
+        textView.text = clips.fullText(row); // untruncated: it is saved back
+        textView.cursorPosition = 0;
+        flick.contentY = 0;
+        textView.forceActiveFocus();
+    }
+
+    function stopEdit() {
+        editing = false;
+        textView.text = Qt.binding(() => pane.fullText);
+    }
+
+    function cancelEdit() {
+        stopEdit();
+        errorText = "";
+        focusRequested();
+    }
+
+    function saveEdit() {
+        if (!editing)
+            return;
+        const text = textView.text;
+        if (text === clips.fullText(row)) {
+            cancelEdit(); // unchanged
+            return;
+        }
+        const newRow = clips.edit(row, text);
+        if (newRow === -2) {
+            errorText = clips.opError || "Could not save the edit";
+            return;
+        }
+        stopEdit();
+        edited(newRow);
+        focusRequested();
+    }
+
+    function toggleQr() {
+        if (!editing && item)
+            qrVisible = !qrVisible;
     }
 
     color: Theme.surfaceContainerLow
@@ -51,7 +129,7 @@ Rectangle {
         }
         Text {
             width: parent.width
-            text: pane.item ? [pane.item.sizeText, pane.item.age + " ago", pane.item.uses > 0 ? "copied " + (pane.item.uses + 1) + "×" : ""].filter(s => s).join("  ·  ") : ""
+            text: pane.item ? [pane.item.sizeText, (pane.item.age === "now" ? "just now" : pane.item.age + " ago"), pane.item.uses > 0 ? "copied " + (pane.item.uses + 1) + "×" : ""].filter(s => s).join("  ·  ") : ""
             color: Theme.fgSurfaceVariant
             font.pixelSize: 12
             elide: Text.ElideRight
@@ -69,19 +147,21 @@ Rectangle {
     Rectangle {
         id: body
         anchors.top: header.bottom
-        anchors.bottom: actions.top
+        anchors.bottom: errorBanner.visible ? errorBanner.top : buttons.top
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: 12
         radius: Theme.radiusMedium
         color: Theme.surfaceContainer
+        border.width: pane.editing ? 2 : 0
+        border.color: Theme.primary
         clip: true
         visible: pane.item !== null
 
         Image {
             anchors.fill: parent
             anchors.margins: 8
-            visible: pane.kind === "image"
+            visible: pane.kind === "image" && !pane.showQr
             source: pane.kind === "image" ? pane.clips.imageSource(pane.row) : ""
             fillMode: Image.PreserveAspectFit
             asynchronous: true
@@ -92,7 +172,7 @@ Rectangle {
         Column {
             anchors.centerIn: parent
             spacing: 12
-            visible: pane.isColor
+            visible: pane.isColor && !pane.editing && !pane.showQr
             Rectangle {
                 width: 120
                 height: 120
@@ -115,17 +195,28 @@ Rectangle {
             id: flick
             anchors.fill: parent
             anchors.margins: 12
-            visible: pane.kind !== "image" && !pane.isColor
+            visible: pane.hasText && (!pane.isColor || pane.editing) && !pane.showQr
             contentWidth: width
             contentHeight: textView.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
             clip: true
+
+            // Keep the cursor in view while editing.
+            function ensureVisible(r) {
+                if (contentY >= r.y)
+                    contentY = r.y;
+                else if (contentY + height <= r.y + r.height)
+                    contentY = r.y + r.height - height;
+            }
+
             TextEdit {
                 id: textView
                 width: flick.width
                 text: pane.fullText
                 textFormat: TextEdit.PlainText
-                readOnly: true
+                readOnly: !pane.editing
+                persistentSelection: pane.editing
+                onCursorRectangleChanged: if (pane.editing) flick.ensureVisible(cursorRectangle)
                 selectByMouse: true
                 wrapMode: TextEdit.Wrap
                 color: Theme.fgSurface
@@ -133,31 +224,144 @@ Rectangle {
                 selectedTextColor: Theme.fgPrimaryContainer
                 font.pixelSize: 13
                 font.family: pane.kind === "code" || pane.kind === "files" ? Theme.monoFamily : ""
+
+                Keys.onPressed: event => {
+                    if (!pane.editing)
+                        return;
+                    const ctrl = event.modifiers & Qt.ControlModifier;
+                    if (event.key === Qt.Key_Escape) {
+                        pane.cancelEdit();
+                    } else if (ctrl && (event.key === Qt.Key_S || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                        pane.saveEdit();
+                    } else {
+                        return;
+                    }
+                    event.accepted = true;
+                }
             }
             onVisibleChanged: contentY = 0
         }
+
+        // QR code on a white card: the SVG carries its own quiet zone.
+        Rectangle {
+            id: qrCard
+            visible: pane.showQr && pane.qrSource !== ""
+            anchors.centerIn: parent
+            width: Math.min(parent.width, parent.height) - 24
+            height: width
+            radius: Theme.radiusSmall
+            color: "white"
+            Image {
+                anchors.fill: parent
+                anchors.margins: 4
+                source: qrCard.visible ? pane.qrSource : ""
+                sourceSize.width: Math.round(width)
+                sourceSize.height: Math.round(height)
+                fillMode: Image.PreserveAspectFit
+                smooth: false
+            }
+        }
+        Text {
+            anchors.centerIn: parent
+            width: parent.width - 32
+            visible: pane.showQr && pane.qrSource === ""
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: "Too long for a QR code"
+            color: Theme.fgSurfaceVariant
+            font.pixelSize: 13
+        }
     }
 
-    Row {
-        id: actions
+    // Inline error of the last edit / action.
+    Rectangle {
+        id: errorBanner
+        anchors.bottom: buttons.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 12
+        visible: pane.errorText !== "" && pane.item !== null
+        height: errorLabel.implicitHeight + 16
+        radius: Theme.radiusSmall
+        color: Theme.errorContainer
+        Text {
+            id: errorLabel
+            anchors.fill: parent
+            anchors.margins: 8
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            verticalAlignment: Text.AlignVCenter
+            text: pane.errorText
+            color: Theme.fgErrorContainer
+            font.pixelSize: 12
+            wrapMode: Text.Wrap
+            maximumLineCount: 3
+            elide: Text.ElideRight
+        }
+    }
+
+    Column {
+        id: buttons
         anchors.bottom: parent.bottom
         anchors.right: parent.right
         anchors.margins: 12
         spacing: 8
         visible: pane.item !== null
-        TonalButton {
-            text: "Delete"
-            danger: true
-            onClicked: pane.deleteRequested()
+
+        Row {
+            anchors.right: parent.right
+            spacing: 8
+            visible: !pane.editing
+            TonalButton {
+                text: "Edit"
+                visible: pane.hasText
+                onClicked: pane.startEdit()
+            }
+            TonalButton {
+                text: "Actions"
+                onClicked: pane.actionsRequested()
+            }
+            TonalButton {
+                text: pane.qrVisible ? "Hide QR" : "QR"
+                visible: pane.hasText
+                onClicked: {
+                    pane.toggleQr();
+                    pane.focusRequested();
+                }
+            }
         }
-        TonalButton {
-            text: pane.item && pane.item.pinned ? "Unpin" : "Pin"
-            onClicked: pane.pinRequested()
+        Row {
+            anchors.right: parent.right
+            spacing: 8
+            visible: !pane.editing
+            TonalButton {
+                text: "Delete"
+                danger: true
+                onClicked: pane.deleteRequested()
+            }
+            TonalButton {
+                text: pane.item && pane.item.pinned ? "Unpin" : "Pin"
+                onClicked: pane.pinRequested()
+            }
+            TonalButton {
+                text: "Copy"
+                filled: true
+                onClicked: pane.copyRequested()
+            }
         }
-        TonalButton {
-            text: "Copy"
-            filled: true
-            onClicked: pane.copyRequested()
+        Row {
+            anchors.right: parent.right
+            spacing: 8
+            visible: pane.editing
+            TonalButton {
+                text: "Cancel"
+                onClicked: pane.cancelEdit()
+            }
+            TonalButton {
+                text: "Save"
+                filled: true
+                onClicked: pane.saveEdit()
+            }
         }
     }
 

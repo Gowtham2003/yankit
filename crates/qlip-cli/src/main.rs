@@ -6,8 +6,9 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
-    ActivateParams, Client, ClientError, CountResult, Entry, EntrySummary, IdParams, IdsParams, Kind, ListParams,
-    ListResult, Origin, PausedResult, UiResult, ReadParams, ReadResult, Stats, Target, method,
+    ActionsResult, ActivateParams, Client, ClientError, CountResult, EditParams, Entry, EntrySummary, IdParams,
+    IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PausedResult, ReadParams, ReadResult,
+    RunActionParams, RunActionResult, Stats, Target, UiResult, method,
 };
 use serde_json::json;
 
@@ -67,9 +68,11 @@ enum Cmd {
         #[command(flatten)]
         target: TargetArgs,
     },
+    /// Pin an entry: it stays at hand and survives `clear` and history limits.
     Pin {
         id: i64,
     },
+    /// Unpin an entry.
     Unpin {
         id: i64,
     },
@@ -82,6 +85,27 @@ enum Cmd {
     Clear {
         #[arg(long)]
         all: bool,
+    },
+    /// Change an entry's text in $VISUAL/$EDITOR, or set it with --text.
+    Edit {
+        id: i64,
+        /// The new text; `-` reads it from stdin.
+        #[arg(short, long)]
+        text: Option<String>,
+    },
+    /// List the actions that apply to an entry (ID and name).
+    Actions {
+        id: i64,
+    },
+    /// Run an action (by ID or name) on an entry.
+    Run {
+        id: i64,
+        action: String,
+    },
+    /// Import Klipper's history (default: ~/.local/share/klipper). Klipper's files are not changed.
+    ImportKlipper {
+        /// A Klipper data directory, history3.sqlite or history2.lst.
+        path: Option<std::path::PathBuf>,
     },
     /// Show the popup, or hide it if it is open (starts qlip-ui if needed).
     Toggle,
@@ -157,6 +181,23 @@ fn main() -> ExitCode {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// Edit `text` in $VISUAL/$EDITOR (default vi) through a private temp file.
+fn edit_in_editor(text: &str) -> Result<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
+    let path = dir.join(format!("qlip-edit-{}.txt", std::process::id()));
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?.write_all(text.as_bytes())?;
+    let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| "vi".into());
+    // Through sh, so EDITOR="code --wait" works.
+    let status = Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&path).status();
+    let result = std::fs::read_to_string(&path);
+    let _ = std::fs::remove_file(&path);
+    if !status?.success() {
+        return Err("the editor failed; nothing changed".into());
+    }
+    Ok(result?)
+}
+
 fn run(cmd: Cmd) -> Result<ExitCode> {
     let mut c = Client::connect()?;
     match cmd {
@@ -230,6 +271,48 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
         Cmd::Clear { all } => {
             let r: CountResult = c.call(method::CLEAR, json!({ "keep_pinned": !all }))?;
             eprintln!("deleted {}", r.count);
+        }
+        Cmd::Edit { id, text } => {
+            let text = match text {
+                Some(t) if t == "-" => std::io::read_to_string(std::io::stdin())?,
+                Some(t) => t,
+                None => {
+                    let e: Entry = c.call(method::GET, IdParams { id })?;
+                    let old = e.text.ok_or("this entry has no text to edit")?;
+                    let new = edit_in_editor(&old)?;
+                    if new == old {
+                        eprintln!("unchanged");
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    new
+                }
+            };
+            let e: EntrySummary = c.call(method::EDIT, EditParams { id, text })?;
+            println!("{}", e.id);
+        }
+        Cmd::Actions { id } => {
+            let r: ActionsResult = c.call(method::ACTIONS, IdParams { id })?;
+            for a in r.actions {
+                println!("{}\t{}", a.id, a.name);
+            }
+        }
+        Cmd::Run { id, action } => {
+            let r: ActionsResult = c.call(method::ACTIONS, IdParams { id })?;
+            let found = r
+                .actions
+                .iter()
+                .find(|a| a.id == action)
+                .or_else(|| r.actions.iter().find(|a| a.name.eq_ignore_ascii_case(&action)))
+                .ok_or_else(|| format!("no action {action:?} for entry {id} (see `qlip actions {id}`)"))?;
+            let r: RunActionResult = c.call(method::RUN_ACTION, RunActionParams { id, action: found.id.clone() })?;
+            if let Some(e) = r.entry {
+                eprintln!("copied {}: {}", e.id, e.preview);
+            }
+        }
+        Cmd::ImportKlipper { path } => {
+            let path = path.map(|p| std::path::absolute(p).map(|p| p.to_string_lossy().into_owned())).transpose()?;
+            let r: ImportResult = c.call(method::IMPORT_KLIPPER, ImportParams { path })?;
+            eprintln!("imported {}, merged {} already in qlip, skipped {}", r.imported, r.merged, r.skipped);
         }
         Cmd::Toggle | Cmd::Show => {
             let m = if matches!(cmd, Cmd::Toggle) { method::UI_TOGGLE } else { method::UI_SHOW };

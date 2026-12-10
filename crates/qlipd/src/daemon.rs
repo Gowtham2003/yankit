@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use base64::Engine;
 use qlip_proto::{
-    ActivateParams, ClearParams, UiResult, CountResult, DaemonEvent, IdParams, IdsParams, ListParams, PausedResult, ReadParams,
-    ReadResult, RpcError, Stats, Target, method,
+    ActionsResult, ActivateParams, ClearParams, CountResult, DaemonEvent, EditParams, EntrySummary, IdParams, IdsParams,
+    ImportParams, ImportResult, Kind, ListParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
+    RunActionResult, Stats, Target, UiResult, method,
 };
 use qlip_store::{InsertOutcome, RepData, Store};
 use qlip_wayland::{Capture, Event, IgnoreReason, Representation, Selection};
@@ -17,7 +18,9 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
-use crate::config::Config;
+use crate::actions::{self, Action, Outcome};
+use crate::config::{Config, Sync};
+use crate::import;
 use crate::ingest::{self, KLIPPER_REOFFER_MIME};
 use crate::wayland::{Command, WaylandHandle, WlMessage};
 
@@ -55,6 +58,7 @@ pub struct Daemon {
     clock: std::sync::atomic::AtomicI64,
     store: Arc<Mutex<Store>>,
     cfg: Config,
+    actions: Vec<Action>,
     wl: Option<WaylandHandle>,
     events: broadcast::Sender<DaemonEvent>,
     rt: Mutex<Runtime>,
@@ -83,11 +87,17 @@ fn not_found(id: i64) -> RpcError {
 impl Daemon {
     pub fn new(store: Store, cfg: Config, wl: Option<WaylandHandle>) -> Arc<Self> {
         let (events, _) = broadcast::channel(256);
+        // main() validates the configured actions; tests may pass anything.
+        let actions = actions::build(&cfg.actions).unwrap_or_else(|e| {
+            tracing::error!("{e}; using only the built-in actions");
+            actions::build(&[]).expect("built-ins are valid")
+        });
         Arc::new(Self {
             clock: std::sync::atomic::AtomicI64::new(0),
             ui_clients: std::sync::atomic::AtomicUsize::new(0),
             store: Arc::new(Mutex::new(store)),
             cfg,
+            actions,
             wl,
             events,
             rt: Mutex::new(Runtime::default()),
@@ -171,9 +181,11 @@ impl Daemon {
 
     /// Store one capture (public so tests can feed synthetic captures).
     pub async fn ingest_capture(&self, c: Capture) {
+        // Paused (e.g. while copying something sensitive) also stops syncing.
         if self.rt.lock().unwrap().paused {
             return;
         }
+        self.sync_selections(&c);
         if c.selection == Selection::Primary && self.cfg.history.ignore_primary {
             return;
         }
@@ -248,6 +260,22 @@ impl Daemon {
             }
             Err(e) => tracing::error!("cannot store capture: {e}"),
         }
+    }
+
+    /// `history.sync`: copy a new clipboard to the selection, and (with
+    /// `both`) a settled selection to the clipboard. Our own sets are not
+    /// captured again, so this cannot loop.
+    fn sync_selections(&self, c: &Capture) {
+        let Some(wl) = self.wl.as_ref().filter(|w| w.supports_primary) else { return };
+        let target = match (self.cfg.history.sync, c.selection) {
+            (Sync::ToSelection | Sync::Both, Selection::Clipboard) => Selection::Primary,
+            (Sync::Both, Selection::Primary) => Selection::Clipboard,
+            _ => return,
+        };
+        if c.reps.is_empty() || c.offered.iter().any(|m| m == KLIPPER_REOFFER_MIME) {
+            return;
+        }
+        wl.send(Command::Set(target, c.reps.clone()));
     }
 
     /// Prevent an empty clipboard: re-offer the last known clipboard entry.
@@ -350,6 +378,24 @@ impl Daemon {
                 }
                 json(PausedResult { paused })
             }
+            method::EDIT => {
+                let EditParams { id, text } = params(p)?;
+                self.edit(id, text).await
+            }
+            method::ACTIONS => {
+                let IdParams { id } = params(p)?;
+                let (kind, text) = self.entry_text(id).await?;
+                let actions = self.actions.iter().filter(|a| a.applies(kind, text.as_deref())).map(Action::info).collect();
+                json(ActionsResult { actions })
+            }
+            method::RUN_ACTION => {
+                let RunActionParams { id, action } = params(p)?;
+                self.run_action(id, &action).await
+            }
+            method::IMPORT_KLIPPER => {
+                let ImportParams { path } = params(p)?;
+                self.import_klipper(path).await
+            }
             method::UI_TOGGLE | method::UI_SHOW => {
                 let delivered = self.ui_clients.load(std::sync::atomic::Ordering::SeqCst) as u64;
                 if delivered > 0 {
@@ -359,6 +405,133 @@ impl Daemon {
             }
             other => Err(RpcError::new(RpcError::METHOD_NOT_FOUND, format!("unknown method {other:?}"))),
         }
+    }
+
+    /// The kind and full text of entry `id`.
+    async fn entry_text(&self, id: i64) -> Result<(Kind, Option<String>), RpcError> {
+        let e = self.db(move |s| s.get(id)).await?.ok_or_else(|| not_found(id))?;
+        Ok((e.summary.kind, e.text))
+    }
+
+    /// Store `text` as an entry (or bump the identical one), and copy it if `copy`.
+    async fn add_text(&self, text: String, copy: bool) -> Result<EntrySummary, RpcError> {
+        let reps = vec![("text/plain;charset=utf-8".to_owned(), text.into_bytes())];
+        let entry = ingest::prepare(&synthetic_capture(reps.clone()), &self.cfg.history)
+            .map_err(|skip| RpcError::new(RpcError::INVALID_PARAMS, format!("the text cannot be stored ({skip:?})")))?;
+        let now = self.tick();
+        let retention = self.cfg.retention();
+        let (outcome, removed) = self
+            .db(move |s| {
+                let outcome = s.insert(entry, now)?;
+                Ok((outcome, s.enforce_retention(&retention, now)?))
+            })
+            .await?;
+        let summary = outcome.summary().clone();
+        match outcome {
+            InsertOutcome::Inserted(s) => self.emit(DaemonEvent::EntryAdded { entry: s }),
+            InsertOutcome::Bumped(s) => self.emit(DaemonEvent::EntryUpdated { entry: s }),
+        }
+        if !removed.is_empty() {
+            self.emit(DaemonEvent::EntriesRemoved { ids: removed });
+        }
+        if copy && let Some(wl) = &self.wl {
+            self.set_clipboard(wl, summary.id, to_reps(reps));
+        }
+        Ok(summary)
+    }
+
+    /// Replace entry `id` with `text`. The new entry keeps the pin, and is
+    /// copied if the old one was the clipboard's content.
+    async fn edit(&self, id: i64, text: String) -> RpcResult {
+        let old = self.db(move |s| s.summary(id)).await?.ok_or_else(|| not_found(id))?;
+        let was_clipboard = self.rt.lock().unwrap().clipboard_entry == Some(id);
+        let mut new = self.add_text(text, was_clipboard).await?;
+        if new.id != id {
+            let new_id = new.id;
+            let (pinned, removed) = self
+                .db(move |s| {
+                    let pinned = if old.pinned { s.set_pinned(new_id, true)? } else { None };
+                    Ok((pinned, s.delete(&[id])?))
+                })
+                .await?;
+            if let Some(p) = pinned {
+                new = p;
+                self.emit(DaemonEvent::EntryUpdated { entry: new.clone() });
+            }
+            self.removed(removed)?;
+        }
+        json(new)
+    }
+
+    async fn run_action(&self, id: i64, action_id: &str) -> RpcResult {
+        let (kind, text) = self.entry_text(id).await?;
+        let action = self
+            .actions
+            .iter()
+            .find(|a| a.id == action_id)
+            .ok_or_else(|| RpcError::new(RpcError::NOT_FOUND, format!("no action {action_id:?}")))?;
+        if !action.applies(kind, text.as_deref()) {
+            return Err(RpcError::new(
+                RpcError::INVALID_PARAMS,
+                format!("action {:?} does not apply to entry {id}", action.name),
+            ));
+        }
+        tracing::info!(id, action = %action.id, "running action");
+        let outcome = action
+            .run(id, text.as_deref().unwrap_or(""))
+            .await
+            .map_err(|e| RpcError::new(RpcError::ACTION_FAILED, format!("{}: {e}", action.name)))?;
+        let entry = match outcome {
+            Outcome::Nothing => None,
+            Outcome::Copy(text) => Some(self.add_text(text, true).await?),
+        };
+        json(RunActionResult { entry })
+    }
+
+    async fn import_klipper(&self, path: Option<String>) -> RpcResult {
+        let path = path
+            .map(std::path::PathBuf::from)
+            .or_else(import::default_dir)
+            .ok_or_else(|| RpcError::new(RpcError::IMPORT_FAILED, "no data directory"))?;
+        let hist = self.cfg.history.clone();
+        let retention = self.cfg.retention();
+        let now = self.tick();
+        let (result, removed) = self
+            .db(move |s| {
+                let items = match import::klipper(&path) {
+                    Ok(items) => items,
+                    Err(e) => return Ok(Err(e)),
+                };
+                let mut r = ImportResult::default();
+                // Oldest first, so equal timestamps keep Klipper's order.
+                for item in items.into_iter().rev() {
+                    match ingest::prepare(&synthetic_capture(item.reps), &hist) {
+                        Err(_) => r.skipped += 1,
+                        Ok(entry) => match s.import(entry, item.created_ms, item.last_used_ms, item.pinned)? {
+                            InsertOutcome::Inserted(_) => r.imported += 1,
+                            InsertOutcome::Bumped(_) => r.merged += 1,
+                        },
+                    }
+                }
+                Ok(Ok((r, s.enforce_retention(&retention, now)?)))
+            })
+            .await?
+            .map_err(|e| RpcError::new(RpcError::IMPORT_FAILED, e))?;
+        tracing::info!(?result, "imported Klipper history");
+        if !removed.is_empty() {
+            self.emit(DaemonEvent::EntriesRemoved { ids: removed });
+        }
+        self.emit(DaemonEvent::HistoryChanged);
+        json(result)
+    }
+
+    /// Own the clipboard with entry `id` (and the selection, with `sync`).
+    fn set_clipboard(&self, wl: &WaylandHandle, id: i64, reps: Vec<Representation>) {
+        if self.cfg.history.sync != Sync::Off && wl.supports_primary {
+            wl.send(Command::Set(Selection::Primary, reps.clone()));
+        }
+        wl.send(Command::Set(Selection::Clipboard, reps));
+        self.rt.lock().unwrap().clipboard_entry = Some(id);
     }
 
     fn removed(&self, ids: Vec<i64>) -> RpcResult {
@@ -395,15 +568,30 @@ impl Daemon {
             .await?;
         let summary = summary.ok_or_else(|| not_found(id))?;
         let reps = to_reps(reps);
-        if matches!(target, Target::Clipboard | Target::Both) {
-            wl.send(Command::Set(Selection::Clipboard, reps.clone()));
-            self.rt.lock().unwrap().clipboard_entry = Some(id);
-        }
-        if matches!(target, Target::Primary | Target::Both) {
-            wl.send(Command::Set(Selection::Primary, reps));
+        match target {
+            Target::Clipboard => self.set_clipboard(wl, id, reps),
+            Target::Primary => {
+                wl.send(Command::Set(Selection::Primary, reps));
+            }
+            Target::Both => {
+                wl.send(Command::Set(Selection::Primary, reps.clone()));
+                wl.send(Command::Set(Selection::Clipboard, reps));
+                self.rt.lock().unwrap().clipboard_entry = Some(id);
+            }
         }
         self.emit(DaemonEvent::EntryUpdated { entry: summary.clone() });
         json(summary)
+    }
+}
+
+/// A capture made up by qlip itself (edits, action output, imports).
+fn synthetic_capture(reps: Vec<(String, Vec<u8>)>) -> Capture {
+    Capture {
+        selection: Selection::Clipboard,
+        offered: reps.iter().map(|(m, _)| m.clone()).collect(),
+        reps: to_reps(reps),
+        skipped: Vec::new(),
+        read_time: Duration::ZERO,
     }
 }
 

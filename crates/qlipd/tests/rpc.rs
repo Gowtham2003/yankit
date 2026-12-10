@@ -221,3 +221,91 @@ fn ignore_primary_and_klipper_reoffer() {
     let list: ListResult = h.client().call(method::LIST, json!({})).unwrap();
     assert_eq!(previews(&list), ["other", "copied"]);
 }
+
+#[test]
+fn edit_keeps_pin_and_replaces() {
+    let h = Harness::new(Config::default());
+    h.text("helo world");
+    let mut c = h.client();
+    let id = c.call::<ListResult>(method::LIST, json!({})).unwrap().items[0].id;
+    let _: EntrySummary = c.call(method::PIN, IdParams { id }).unwrap();
+
+    let new: EntrySummary = c.call(method::EDIT, json!({ "id": id, "text": "hello world" })).unwrap();
+    assert_ne!(new.id, id);
+    assert!(new.pinned, "the pin moves to the edited entry");
+    let all: ListResult = c.call(method::LIST, json!({})).unwrap();
+    assert_eq!(previews(&all), ["hello world"]);
+
+    let err = c.call::<EntrySummary>(method::EDIT, json!({ "id": new.id, "text": "  \n" })).unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(RpcError { code: RpcError::INVALID_PARAMS, .. })));
+    let err = c.call::<EntrySummary>(method::EDIT, json!({ "id": 999, "text": "x" })).unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(RpcError { code: RpcError::NOT_FOUND, .. })));
+}
+
+#[test]
+fn actions_list_and_run() {
+    let cfg = Config::parse(
+        r#"
+        [[actions]]
+        name = "Issue link"
+        regex = '^#\d+$'
+        command = "printf 'https://bugs.kde.org/%%s' \"${QLIP_TEXT#\\#}\""
+        output = "copy"
+        "#,
+    )
+    .unwrap();
+    let h = Harness::new(cfg);
+    h.text("#4242");
+    h.text("  padded  ");
+    let mut c = h.client();
+    let all: ListResult = c.call(method::LIST, json!({})).unwrap();
+    let (padded, issue) = (all.items[0].id, all.items[1].id);
+
+    let names = |id| -> Vec<String> {
+        let r: qlip_proto::ActionsResult = h.client().call(method::ACTIONS, IdParams { id }).unwrap();
+        r.actions.into_iter().map(|a| a.id).collect()
+    };
+    assert_eq!(names(issue), ["config:0"]);
+    assert!(names(padded).contains(&"builtin:trim".to_string()));
+
+    let r: qlip_proto::RunActionResult = c.call(method::RUN_ACTION, json!({ "id": issue, "action": "config:0" })).unwrap();
+    assert_eq!(r.entry.unwrap().preview, "https://bugs.kde.org/4242");
+    let r: qlip_proto::RunActionResult = c.call(method::RUN_ACTION, json!({ "id": padded, "action": "builtin:trim" })).unwrap();
+    assert_eq!(r.entry.unwrap().preview, "padded");
+
+    let err = c.call::<qlip_proto::RunActionResult>(method::RUN_ACTION, json!({ "id": padded, "action": "config:0" })).unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(RpcError { code: RpcError::INVALID_PARAMS, .. })));
+}
+
+#[test]
+fn import_klipper_history3() {
+    let h = Harness::new(Config::default());
+    h.text("already here");
+    let k = tempfile::tempdir().unwrap();
+    let conn = rusqlite::Connection::open(k.path().join("history3.sqlite")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE main (uuid char(40) PRIMARY KEY, added_time REAL NOT NULL, last_used_time REAL,
+                            mimetypes TEXT NOT NULL, text NTEXT, starred BOOLEAN);
+         CREATE TABLE aux (uuid char(40) NOT NULL, mimetype TEXT NOT NULL, data_uuid char(40) NOT NULL,
+                           PRIMARY KEY (uuid, mimetype));
+         INSERT INTO main VALUES ('a', 1000.0, 1000.0, 'text/plain', 'old note', 1);
+         INSERT INTO main VALUES ('b', 2000.0, 3000.0, 'text/plain', 'https://kde.org', 0);
+         INSERT INTO main VALUES ('c', 2500.0, 2500.0, 'text/plain', 'already here', 1);
+         INSERT INTO main VALUES ('d', 2600.0, 2600.0, 'text/plain', '   ', 0);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let mut c = h.client();
+    let r: qlip_proto::ImportResult =
+        c.call(method::IMPORT_KLIPPER, json!({ "path": k.path().to_str().unwrap() })).unwrap();
+    assert_eq!(r, qlip_proto::ImportResult { imported: 2, merged: 1, skipped: 1 });
+
+    let all: ListResult = c.call(method::LIST, json!({})).unwrap();
+    assert_eq!(previews(&all), ["already here", "https://kde.org", "old note"]);
+    assert_eq!((all.items[1].created_at, all.items[1].last_used_at), (2_000_000, 3_000_000));
+    assert!(all.items[0].pinned && all.items[2].pinned && !all.items[1].pinned);
+
+    let err = c.call::<qlip_proto::ImportResult>(method::IMPORT_KLIPPER, json!({ "path": "/nonexistent" })).unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(RpcError { code: RpcError::IMPORT_FAILED, .. })));
+}

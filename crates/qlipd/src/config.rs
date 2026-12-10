@@ -11,6 +11,49 @@ use serde::{Deserialize, Deserializer};
 pub struct Config {
     pub history: History,
     pub privacy: Privacy,
+    /// `[[actions]]`: commands offered for entries whose text matches.
+    pub actions: Vec<ActionConfig>,
+}
+
+/// Keep the clipboard and the primary selection (mouse highlight) in step.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sync {
+    #[default]
+    Off,
+    /// Copying also sets the selection, so middle-click pastes the last copy.
+    ToSelection,
+    /// Both ways: highlighting text also replaces the clipboard (Klipper's
+    /// "synchronize"). Highlights are still only recorded if `ignore_primary`
+    /// is false.
+    Both,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionOutput {
+    /// Run the command and forget it (it may keep running, like an editor).
+    #[default]
+    Ignore,
+    /// The command's stdout becomes a new entry and is copied.
+    Copy,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionConfig {
+    pub name: String,
+    /// Offered only when the entry's text matches (Rust regex syntax).
+    #[serde(default)]
+    pub regex: Option<String>,
+    /// Offered only for these kinds (`text`, `url`, `code`, `color`, `image`, `files`).
+    #[serde(default)]
+    pub kinds: Vec<qlip_proto::Kind>,
+    /// Run with `sh -c`. The text is on stdin and in `$QLIP_TEXT`; `%s` is
+    /// replaced by the shell-quoted text.
+    pub command: String,
+    #[serde(default)]
+    pub output: ActionOutput,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -32,6 +75,7 @@ pub struct History {
     /// A mouse selection made within this many seconds that contains, or is
     /// contained in, the previous one replaces it (0 = never merge).
     pub primary_merge_secs: u64,
+    pub sync: Sync,
     #[serde(deserialize_with = "size")]
     pub max_text_size: u64,
     #[serde(deserialize_with = "size")]
@@ -51,6 +95,7 @@ impl Default for History {
             skip_whitespace: true,
             primary_settle_ms: 400,
             primary_merge_secs: 10,
+            sync: Sync::Off,
             max_text_size: 5 << 20,
             max_image_size: 50 << 20,
         }

@@ -9,7 +9,7 @@ Window {
     required property ClipModel clips
 
     title: "qlip"
-    width: 940
+    width: Math.round(panel.cardWidth)
     height: 600
     flags: Qt.FramelessWindowHint | Qt.Dialog
     color: "transparent"

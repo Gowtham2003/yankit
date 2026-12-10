@@ -180,6 +180,21 @@ fn origin_filter_and_promotion() {
 }
 
 #[test]
+fn import_keeps_times_and_merges() {
+    let (_d, mut s) = store();
+    let a = s.import(text_entry("old"), 100, 200, true).unwrap();
+    let InsertOutcome::Inserted(a) = a else { panic!("expected insert") };
+    assert_eq!((a.created_at, a.last_used_at, a.pinned, a.use_count), (100, 200, true, 0));
+
+    s.insert(text_entry("new"), 1000).unwrap();
+    // Importing the same content again merges: earliest created, latest used.
+    let m = s.import(text_entry("new"), 50, 900, false).unwrap();
+    let InsertOutcome::Bumped(m) = m else { panic!("expected merge") };
+    assert_eq!((m.created_at, m.last_used_at, m.pinned), (50, 1000, false));
+    assert_eq!(list(&s, None), ["new", "old"]);
+}
+
+#[test]
 fn clear_keeps_pinned() {
     let (_d, mut s) = store();
     let a = s.insert(text_entry("a"), 1).unwrap().summary().id;
