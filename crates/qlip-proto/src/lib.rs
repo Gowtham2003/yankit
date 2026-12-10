@@ -1,1 +1,362 @@
-//! IPC types shared by qlipd and its clients (DESIGN.md §7). Milestone M1.
+//! IPC protocol between `qlipd` and its clients (DESIGN.md §7).
+//!
+//! JSON-RPC 2.0, one JSON object per line, over the Unix socket returned by
+//! [`socket_path`]. Clients send [`Request`]s; the daemon answers each with a
+//! [`Response`] and, after `subscribe`, pushes [`Notification`]s.
+
+use std::path::PathBuf;
+
+mod client;
+pub use client::{Client, ClientError};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// `$XDG_RUNTIME_DIR/qlip.sock` (falls back to `/tmp/qlip-$UID.sock`).
+pub fn socket_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("QLIP_SOCKET") {
+        return PathBuf::from(p);
+    }
+    match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(dir) => PathBuf::from(dir).join("qlip.sock"),
+        None => PathBuf::from(format!("/tmp/qlip-{}.sock", uid())),
+    }
+}
+
+fn uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------- envelope
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Request {
+    pub jsonrpc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Value>,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+impl Request {
+    pub fn new(id: u64, method: &str, params: impl Serialize) -> Self {
+        Self {
+            jsonrpc: "2.0".into(),
+            id: Some(id.into()),
+            method: method.into(),
+            params: serde_json::to_value(params).unwrap_or(Value::Null),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub jsonrpc: String,
+    pub id: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+}
+
+impl Response {
+    pub fn ok(id: Value, result: Value) -> Self {
+        Self { jsonrpc: "2.0".into(), id, result: Some(result), error: None }
+    }
+
+    pub fn err(id: Value, error: RpcError) -> Self {
+        Self { jsonrpc: "2.0".into(), id, result: None, error: Some(error) }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+impl RpcError {
+    pub const PARSE: i64 = -32700;
+    pub const INVALID_REQUEST: i64 = -32600;
+    pub const METHOD_NOT_FOUND: i64 = -32601;
+    pub const INVALID_PARAMS: i64 = -32602;
+    pub const INTERNAL: i64 = -32603;
+    /// qlip-specific: the entry id does not exist.
+    pub const NOT_FOUND: i64 = 1;
+    /// qlip-specific: the clipboard (Wayland) side is unavailable.
+    pub const NO_CLIPBOARD: i64 = 2;
+
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (code {})", self.message, self.code)
+    }
+}
+
+impl std::error::Error for RpcError {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Notification {
+    pub jsonrpc: String,
+    pub method: String,
+    pub params: Value,
+}
+
+impl Notification {
+    pub fn new(event: &DaemonEvent) -> Self {
+        let value = serde_json::to_value(event).unwrap_or(Value::Null);
+        let (method, params) = match value {
+            Value::Object(mut m) => {
+                let method = m.remove("event").and_then(|v| v.as_str().map(str::to_owned));
+                (method.unwrap_or_default(), Value::Object(m))
+            }
+            other => (String::new(), other),
+        };
+        Self { jsonrpc: "2.0".into(), method, params }
+    }
+}
+
+/// A line from the daemon: either a response or a pushed notification.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ServerMessage {
+    Response(Response),
+    Notification(Notification),
+}
+
+// ---------------------------------------------------------------- data types
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Text,
+    Url,
+    Code,
+    Color,
+    Image,
+    Files,
+    Other,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Text => "text",
+            Kind::Url => "url",
+            Kind::Code => "code",
+            Kind::Color => "color",
+            Kind::Image => "image",
+            Kind::Files => "files",
+            Kind::Other => "other",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "text" => Kind::Text,
+            "url" => Kind::Url,
+            "code" => Kind::Code,
+            "color" => Kind::Color,
+            "image" => Kind::Image,
+            "files" => Kind::Files,
+            "other" => Kind::Other,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    #[default]
+    Clipboard,
+    Primary,
+    Both,
+}
+
+/// One row of the history list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntrySummary {
+    pub id: i64,
+    pub kind: Kind,
+    /// Single line, at most ~200 characters.
+    pub preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    /// Unix time in milliseconds.
+    pub created_at: i64,
+    pub last_used_at: i64,
+    pub use_count: i64,
+    pub pinned: bool,
+    pub size_bytes: i64,
+}
+
+/// A full entry, as returned by `get`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    #[serde(flatten)]
+    pub summary: EntrySummary,
+    /// Full text content, when the entry has a text representation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Stored MIME types.
+    pub mimes: Vec<String>,
+}
+
+// ---------------------------------------------------------------- params / results
+
+fn default_limit() -> u32 {
+    100
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ListParams {
+    #[serde(default)]
+    pub offset: u32,
+    #[serde(default = "default_limit")]
+    pub limit: u32,
+    /// Case-insensitive substring search; whitespace-separated terms are ANDed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Restrict to these kinds (empty = all).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<Kind>,
+    /// `Some(true)` = only pinned, `Some(false)` = only unpinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListResult {
+    pub total: u64,
+    pub items: Vec<EntrySummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IdParams {
+    pub id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IdsParams {
+    pub ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivateParams {
+    pub id: i64,
+    #[serde(default)]
+    pub target: Target,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadParams {
+    pub id: i64,
+    pub mime: String,
+}
+
+/// Raw data of one representation: a file path for large blobs, else base64.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadResult {
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClearParams {
+    #[serde(default = "yes")]
+    pub keep_pinned: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CountResult {
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Stats {
+    pub entries: u64,
+    pub pinned: u64,
+    pub total_bytes: u64,
+    pub db_bytes: u64,
+    pub blob_bytes: u64,
+    /// `ext-data-control-v1`, `wlr-data-control-v1 (v2)`, or `none`.
+    pub protocol: String,
+    pub paused: bool,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PausedResult {
+    pub paused: bool,
+}
+
+/// Events pushed to subscribers. Serialized with the method name in `event`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum DaemonEvent {
+    EntryAdded { entry: EntrySummary },
+    EntryUpdated { entry: EntrySummary },
+    EntriesRemoved { ids: Vec<i64> },
+    PausedChanged { paused: bool },
+}
+
+/// Method names.
+pub mod method {
+    pub const LIST: &str = "list";
+    pub const GET: &str = "get";
+    pub const READ: &str = "read";
+    pub const ACTIVATE: &str = "activate";
+    pub const PIN: &str = "pin";
+    pub const UNPIN: &str = "unpin";
+    pub const DELETE: &str = "delete";
+    pub const CLEAR: &str = "clear";
+    pub const STATS: &str = "stats";
+    pub const PAUSE: &str = "pause";
+    pub const RESUME: &str = "resume";
+    pub const SUBSCRIBE: &str = "subscribe";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_params_defaults() {
+        let p: ListParams = serde_json::from_str("{}").unwrap();
+        assert_eq!(p.limit, 100);
+        assert_eq!(p.offset, 0);
+        assert!(p.kinds.is_empty());
+    }
+
+    #[test]
+    fn notification_shape() {
+        let n = Notification::new(&DaemonEvent::EntriesRemoved { ids: vec![1, 2] });
+        assert_eq!(n.method, "entries_removed");
+        assert_eq!(n.params, serde_json::json!({"ids": [1, 2]}));
+    }
+
+    #[test]
+    fn server_message_distinguishes() {
+        let r: ServerMessage =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"result":{"count":3}}"#).unwrap();
+        assert!(matches!(r, ServerMessage::Response(_)));
+        let n: ServerMessage =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","method":"paused_changed","params":{"paused":true}}"#)
+                .unwrap();
+        assert!(matches!(n, ServerMessage::Notification(_)));
+    }
+}

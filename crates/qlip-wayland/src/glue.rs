@@ -123,11 +123,10 @@ fn serve(state: &State, source_id: &wayland_client::backend::ObjectId, mime: Str
     };
     std::thread::spawn(move || {
         let mut file = std::fs::File::from(fd);
-        if let Some(rep) = reps.iter().find(|r| r.mime == mime) {
-            if let Err(e) = file.write_all(&rep.data) {
+        if let Some(rep) = reps.iter().find(|r| r.mime == mime)
+            && let Err(e) = file.write_all(&rep.data) {
                 tracing::debug!(%mime, "serving selection failed: {e}");
             }
-        }
         // The marker type and unknown types get an empty reply.
     });
 }

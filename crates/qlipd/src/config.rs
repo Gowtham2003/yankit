@@ -1,0 +1,188 @@
+//! `$XDG_CONFIG_HOME/qlip/config.toml` (DESIGN.md §10). Only the keys the
+//! daemon uses so far; unknown keys are ignored so later milestones can add
+//! sections without breaking older daemons.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Deserializer};
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub history: History,
+    pub privacy: Privacy,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct History {
+    /// 0 = unlimited.
+    pub max_entries: u64,
+    #[serde(deserialize_with = "size")]
+    pub max_total_size: u64,
+    /// 0 = keep forever.
+    #[serde(deserialize_with = "duration_ms")]
+    pub max_age: i64,
+    pub ignore_primary: bool,
+    pub ignore_images: bool,
+    pub prevent_empty: bool,
+    pub skip_whitespace: bool,
+    /// A primary selection must stay unchanged this long before it is stored.
+    pub primary_settle_ms: u64,
+    #[serde(deserialize_with = "size")]
+    pub max_text_size: u64,
+    #[serde(deserialize_with = "size")]
+    pub max_image_size: u64,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            max_entries: 25_000,
+            max_total_size: 2 << 30,
+            max_age: 0,
+            ignore_primary: false,
+            ignore_images: false,
+            prevent_empty: true,
+            skip_whitespace: true,
+            primary_settle_ms: 400,
+            max_text_size: 5 << 20,
+            max_image_size: 50 << 20,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Privacy {
+    pub respect_secret_hint: bool,
+}
+
+impl Default for Privacy {
+    fn default() -> Self {
+        Self { respect_secret_hint: true }
+    }
+}
+
+impl Config {
+    pub fn default_path() -> Option<PathBuf> {
+        dirs::config_dir().map(|d| d.join("qlip").join("config.toml"))
+    }
+
+    /// Load `path`; a missing file means defaults.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
+    }
+
+    pub fn retention(&self) -> qlip_store::Retention {
+        let h = &self.history;
+        qlip_store::Retention {
+            max_entries: (h.max_entries > 0).then_some(h.max_entries),
+            max_total_bytes: (h.max_total_size > 0).then_some(h.max_total_size),
+            max_age_ms: (h.max_age > 0).then_some(h.max_age),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NumOrStr {
+    Num(u64),
+    Str(String),
+}
+
+/// `1048576`, `"512KiB"`, `"5MiB"`, `"2GiB"`, `"1G"`, `"300kb"`.
+fn size<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    match NumOrStr::deserialize(d)? {
+        NumOrStr::Num(n) => Ok(n),
+        NumOrStr::Str(s) => parse_size(&s).ok_or_else(|| serde::de::Error::custom(format!("invalid size {s:?}"))),
+    }
+}
+
+pub fn parse_size(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let split = s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let num: f64 = num.parse().ok()?;
+    let mult: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        "g" | "gb" | "gib" => 1 << 30,
+        _ => return None,
+    };
+    Some((num * mult as f64) as u64)
+}
+
+/// `0`, `"0"`, `"90m"`, `"12h"`, `"30d"`, `"2w"` → milliseconds.
+fn duration_ms<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    match NumOrStr::deserialize(d)? {
+        NumOrStr::Num(n) => Ok(n as i64 * 1000),
+        NumOrStr::Str(s) => {
+            parse_duration_ms(&s).ok_or_else(|| serde::de::Error::custom(format!("invalid duration {s:?}")))
+        }
+    }
+}
+
+pub fn parse_duration_ms(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let n: i64 = num.parse().ok()?;
+    let secs = match unit {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        "w" => 7 * 86_400,
+        _ => return None,
+    };
+    Some(n * secs * 1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_when_empty() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.history.max_entries, 25_000);
+        assert!(c.history.prevent_empty);
+        assert_eq!(c.retention().max_age_ms, None);
+    }
+
+    #[test]
+    fn units() {
+        let c = Config::parse(
+            r#"
+            [history]
+            max_total_size = "1.5GiB"
+            max_age = "30d"
+            max_text_size = 1024
+            ignore_primary = true
+            [ui]
+            width = 900
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.history.max_total_size, 1_610_612_736);
+        assert_eq!(c.history.max_age, 30 * 86_400_000);
+        assert_eq!(c.history.max_text_size, 1024);
+        assert!(c.history.ignore_primary);
+    }
+
+    #[test]
+    fn bad_values_error() {
+        assert!(Config::parse("[history]\nmax_total_size = \"lots\"").is_err());
+        assert!(Config::parse("[history]\nmax_age = \"3y\"").is_err());
+    }
+}

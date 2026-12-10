@@ -13,7 +13,7 @@ mod mime;
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -151,7 +151,20 @@ pub(crate) struct State {
     finished: bool,
 }
 
+/// Wakes a thread blocked in [`Clipboard::wait_timeout`]. Cheap to clone.
+#[derive(Clone)]
+pub struct Waker(Arc<OwnedFd>);
+
+impl Waker {
+    pub fn wake(&self) {
+        // EAGAIN means the pipe is full: a wake-up is already pending.
+        let _ = rustix::io::write(&*self.0, &[1]);
+    }
+}
+
 pub struct Clipboard {
+    wake_rx: OwnedFd,
+    wake_tx: Arc<OwnedFd>,
     conn: Connection,
     queue: EventQueue<State>,
     qh: QueueHandle<State>,
@@ -192,7 +205,14 @@ impl Clipboard {
         // Receive the initial selection state so the first `wait` starts clean.
         queue.roundtrip(&mut state)?;
 
+        let (wake_rx, wake_tx) = rustix::pipe::pipe_with(
+            rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
+        )
+        .map_err(std::io::Error::from)?;
+
         Ok(Self {
+            wake_rx,
+            wake_tx: Arc::new(wake_tx),
             conn,
             queue,
             qh,
@@ -227,13 +247,75 @@ impl Clipboard {
     ///
     /// May return an empty list (the dispatch carried no selection changes).
     pub fn wait(&mut self, opts: &ReadOptions) -> Result<Vec<Event>> {
-        if self.state.pending.is_empty() {
-            self.queue.blocking_dispatch(&mut self.state)?;
+        self.wait_timeout(opts, None)
+    }
+
+    /// Like [`wait`](Self::wait), but also returns (possibly with no events)
+    /// once `timeout` elapses or a [`Waker`] from [`waker`](Self::waker) fires.
+    pub fn wait_timeout(&mut self, opts: &ReadOptions, timeout: Option<Duration>) -> Result<Vec<Event>> {
+        let deadline = timeout.map(|t| Instant::now() + t);
+        loop {
+            self.queue.dispatch_pending(&mut self.state)?;
+            if self.state.finished {
+                return Err(Error::DeviceFinished);
+            }
+            if !self.state.pending.is_empty() {
+                return self.process_pending(opts);
+            }
+            match self.conn.flush() {
+                Ok(()) => {}
+                Err(wayland_client::backend::WaylandError::Io(e))
+                    if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.into()),
+            }
+            let Some(guard) = self.queue.prepare_read() else {
+                continue; // events already queued; dispatch them
+            };
+
+            let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            let ts = remaining.map(|r| rustix::event::Timespec {
+                tv_sec: r.as_secs() as _,
+                tv_nsec: r.subsec_nanos() as _,
+            });
+            let (wl_ready, woken) = {
+                let wl_fd = guard.connection_fd();
+                let mut fds = [
+                    rustix::event::PollFd::new(&wl_fd, rustix::event::PollFlags::IN),
+                    rustix::event::PollFd::new(&self.wake_rx, rustix::event::PollFlags::IN),
+                ];
+                match rustix::event::poll(&mut fds, ts.as_ref()) {
+                    Ok(_) => (!fds[0].revents().is_empty(), !fds[1].revents().is_empty()),
+                    Err(rustix::io::Errno::INTR) => (false, false),
+                    Err(e) => return Err(Error::Io(e.into())),
+                }
+            };
+
+            if wl_ready {
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(wayland_client::backend::WaylandError::Io(e))
+                        if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(e.into()),
+                }
+            } else {
+                drop(guard);
+            }
+            if woken {
+                // Drain every pending wake byte (the pipe is non-blocking).
+                let mut buf = [0u8; 64];
+                while matches!(rustix::io::read(&self.wake_rx, &mut buf), Ok(n) if n > 0) {}
+            }
+            let timed_out = deadline.is_some_and(|d| Instant::now() >= d);
+            if woken || timed_out {
+                self.queue.dispatch_pending(&mut self.state)?;
+                return self.process_pending(opts);
+            }
         }
-        if self.state.finished {
-            return Err(Error::DeviceFinished);
-        }
-        self.process_pending(opts)
+    }
+
+    /// A handle other threads can use to interrupt [`wait_timeout`](Self::wait_timeout).
+    pub fn waker(&self) -> Waker {
+        Waker(Arc::clone(&self.wake_tx))
     }
 
     /// Take ownership of `selection`, serving `reps` until something else is copied.

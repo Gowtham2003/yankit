@@ -1,6 +1,312 @@
-//! qlip: command-line client for qlipd (DESIGN.md §7). Milestone M1.
+//! qlip: command-line client for qlipd (DESIGN.md §7).
 
-fn main() {
-    eprintln!("qlip: not implemented yet (milestone M1)");
-    std::process::exit(1);
+use std::io::{IsTerminal, Write};
+use std::process::{Command, ExitCode, Stdio};
+
+use base64::Engine;
+use clap::{Parser, Subcommand};
+use qlip_proto::{
+    ActivateParams, Client, ClientError, CountResult, Entry, EntrySummary, IdParams, IdsParams, Kind, ListParams,
+    ListResult, PausedResult, ReadParams, ReadResult, Stats, Target, method,
+};
+use serde_json::json;
+
+#[derive(Parser)]
+#[command(name = "qlip", version, about = "Clipboard history for Wayland (client for qlipd)")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// List history, most recent first (ID, kind, age, preview; tab-separated).
+    List {
+        /// Substring search; whitespace-separated terms must all match.
+        #[arg(short, long)]
+        query: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 50)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+        /// Only these kinds: text, url, code, color, image, files, other.
+        #[arg(short, long, value_parser = parse_kind)]
+        kind: Vec<Kind>,
+        /// Only pinned entries.
+        #[arg(short, long)]
+        pinned: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print an entry: its text, or with --mime the raw bytes of that type.
+    Get {
+        id: i64,
+        #[arg(short, long)]
+        mime: Option<String>,
+        /// Print the entry's metadata as JSON.
+        #[arg(long, conflicts_with = "mime")]
+        json: bool,
+    },
+    /// Put an entry back on the clipboard.
+    Copy {
+        id: i64,
+        #[command(flatten)]
+        target: TargetArgs,
+    },
+    /// Choose an entry interactively and copy it ($QLIP_PICKER, default fzf).
+    Pick {
+        #[arg(short, long)]
+        query: Option<String>,
+        /// How many recent entries to offer.
+        #[arg(short = 'n', long, default_value_t = 5000)]
+        limit: u32,
+        #[command(flatten)]
+        target: TargetArgs,
+    },
+    Pin {
+        id: i64,
+    },
+    Unpin {
+        id: i64,
+    },
+    /// Delete entries.
+    Delete {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
+    /// Delete history (pinned entries are kept unless --all).
+    Clear {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Stop recording the clipboard.
+    Pause,
+    /// Resume recording.
+    Resume,
+    /// Daemon and history statistics.
+    Stats {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print history changes as they happen (JSON lines).
+    Watch,
+}
+
+#[derive(clap::Args)]
+struct TargetArgs {
+    /// Set the primary selection instead of the clipboard.
+    #[arg(long, conflicts_with = "both")]
+    primary: bool,
+    /// Set both the clipboard and the primary selection.
+    #[arg(long)]
+    both: bool,
+}
+
+impl TargetArgs {
+    fn target(&self) -> Target {
+        match (self.primary, self.both) {
+            (_, true) => Target::Both,
+            (true, _) => Target::Primary,
+            _ => Target::Clipboard,
+        }
+    }
+}
+
+fn parse_kind(s: &str) -> std::result::Result<Kind, String> {
+    Kind::parse(s).ok_or_else(|| format!("unknown kind {s:?}"))
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli.cmd) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("qlip: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn run(cmd: Cmd) -> Result<ExitCode> {
+    let mut c = Client::connect()?;
+    match cmd {
+        Cmd::List { query, limit, offset, kind, pinned, json } => {
+            let params = ListParams { offset, limit, query, kinds: kind, pinned: pinned.then_some(true) };
+            let res: ListResult = c.call(method::LIST, &params)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                let now = now_ms();
+                let mut out = std::io::stdout().lock();
+                for e in &res.items {
+                    writeln!(out, "{}\t{}\t{}\t{}{}", e.id, e.kind.as_str(), age(now, e.last_used_at), star(e), e.preview)?;
+                }
+                if std::io::stdout().is_terminal() && res.total > res.items.len() as u64 + offset as u64 {
+                    eprintln!("({} of {} shown; use -n/--offset for more)", res.items.len(), res.total);
+                }
+            }
+        }
+        Cmd::Get { id, mime, json } => {
+            if let Some(mime) = mime {
+                let r: ReadResult = c.call(method::READ, ReadParams { id, mime })?;
+                let data = match (r.path, r.base64) {
+                    (Some(path), _) => std::fs::read(path)?,
+                    (None, Some(b)) => base64::engine::general_purpose::STANDARD.decode(b)?,
+                    (None, None) => Vec::new(),
+                };
+                std::io::stdout().lock().write_all(&data)?;
+            } else {
+                let e: Entry = c.call(method::GET, IdParams { id })?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&e)?);
+                } else if let Some(text) = &e.text {
+                    print!("{text}");
+                    if std::io::stdout().is_terminal() && !text.ends_with('\n') {
+                        println!();
+                    }
+                } else {
+                    // No text (image, files): describe it instead.
+                    println!("{}", e.summary.preview);
+                    if let Some(url) = &e.summary.source_url {
+                        println!("from {url}");
+                    }
+                    println!("types: {}", e.mimes.join(", "));
+                }
+            }
+        }
+        Cmd::Copy { id, target } => {
+            let _: EntrySummary = c.call(method::ACTIVATE, ActivateParams { id, target: target.target() })?;
+        }
+        Cmd::Pick { query, limit, target } => return pick(&mut c, query, limit, target.target()),
+        Cmd::Pin { id } => {
+            let _: EntrySummary = c.call(method::PIN, IdParams { id })?;
+        }
+        Cmd::Unpin { id } => {
+            let _: EntrySummary = c.call(method::UNPIN, IdParams { id })?;
+        }
+        Cmd::Delete { ids } => {
+            let r: CountResult = c.call(method::DELETE, IdsParams { ids })?;
+            eprintln!("deleted {}", r.count);
+        }
+        Cmd::Clear { all } => {
+            let r: CountResult = c.call(method::CLEAR, json!({ "keep_pinned": !all }))?;
+            eprintln!("deleted {}", r.count);
+        }
+        Cmd::Pause => {
+            let _: PausedResult = c.call(method::PAUSE, json!({}))?;
+        }
+        Cmd::Resume => {
+            let _: PausedResult = c.call(method::RESUME, json!({}))?;
+        }
+        Cmd::Stats { json } => {
+            let s: Stats = c.call(method::STATS, json!({}))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            } else {
+                println!("entries     {} ({} pinned)", s.entries, s.pinned);
+                println!("content     {}", human(s.total_bytes));
+                println!("database    {}", human(s.db_bytes));
+                println!("blobs       {}", human(s.blob_bytes));
+                println!("protocol    {}", s.protocol);
+                println!("recording   {}", if s.paused { "paused" } else { "on" });
+                println!("qlipd       {}", s.version);
+            }
+        }
+        Cmd::Watch => {
+            let _: serde_json::Value = c.call(method::SUBSCRIBE, json!({}))?;
+            let mut out = std::io::stdout().lock();
+            loop {
+                let n = c.next_notification()?;
+                writeln!(out, "{}", json!({ "event": n.method, "params": n.params }))?;
+                out.flush()?;
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Feed entries to a picker (one `ID<TAB>preview` line each) and copy the chosen one.
+fn pick(c: &mut Client, query: Option<String>, limit: u32, target: Target) -> Result<ExitCode> {
+    let mut lines = String::new();
+    let mut offset = 0;
+    while offset < limit {
+        let page: ListResult = c.call(
+            method::LIST,
+            ListParams { offset, limit: (limit - offset).min(1000), query: query.clone(), ..Default::default() },
+        )?;
+        for e in &page.items {
+            lines.push_str(&format!("{}\t{}{}\n", e.id, star(e), e.preview.replace('\t', " ")));
+        }
+        offset += page.items.len() as u32;
+        if page.items.is_empty() || offset as u64 >= page.total {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        eprintln!("qlip: history is empty");
+        return Ok(ExitCode::FAILURE);
+    }
+
+    let picker = std::env::var("QLIP_PICKER").unwrap_or_else(|_| {
+        "fzf --delimiter='\t' --with-nth=2.. --no-sort --tiebreak=index --prompt='qlip> ' \
+         --preview='\"$QLIP_BIN\" get {1}' --preview-window=down,40%,wrap"
+            .into()
+    });
+    // The picker (and fzf's preview command) find this binary through $QLIP_BIN,
+    // so they work even when qlip is not on PATH.
+    let exe = std::env::current_exe().unwrap_or_else(|_| "qlip".into());
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(&picker)
+        .env("QLIP_BIN", exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run picker {picker:?}: {e}"))?;
+    child.stdin.take().expect("piped").write_all(lines.as_bytes())?;
+    let out = child.wait_with_output()?;
+    let chosen = String::from_utf8_lossy(&out.stdout);
+    let Some(id) = chosen.split('\t').next().and_then(|s| s.trim().parse::<i64>().ok()) else {
+        return Ok(ExitCode::from(130)); // cancelled
+    };
+    match c.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target }) {
+        Ok(_) => Ok(ExitCode::SUCCESS),
+        Err(ClientError::Rpc(e)) => Err(e.message.into()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn star(e: &EntrySummary) -> &'static str {
+    if e.pinned { "★ " } else { "" }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn age(now: i64, then: i64) -> String {
+    let s = (now - then).max(0) / 1000;
+    match s {
+        0..=59 => format!("{s}s"),
+        60..=3599 => format!("{}m", s / 60),
+        3600..=86_399 => format!("{}h", s / 3600),
+        86_400..=1_209_599 => format!("{}d", s / 86_400),
+        _ => format!("{}w", s / 604_800),
+    }
+}
+
+fn human(n: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITS[i]) }
 }

@@ -1,1 +1,566 @@
-//! SQLite + FTS5 history store, blob store and retention (DESIGN.md §5). Milestone M1.
+//! History store (DESIGN.md §5): SQLite in WAL mode with an FTS5 trigram index
+//! for substring search, plus a content-addressed directory for large blobs.
+//!
+//! The store is synchronous and single-connection; the daemon serializes access.
+//! Timestamps are Unix milliseconds supplied by the caller (testable, monotonic
+//! enough for ordering).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use qlip_proto::{Entry, EntrySummary, Kind, ListParams, ListResult};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
+
+/// Representations larger than this are stored as files under `blobs/`.
+pub const INLINE_LIMIT: usize = 64 * 1024;
+/// At most this much text is indexed for search per entry.
+pub const SEARCH_TEXT_LIMIT: usize = 64 * 1024;
+
+const SCHEMA_VERSION: i64 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("database error: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("database schema version {0} is newer than this qlip supports ({SCHEMA_VERSION})")]
+    FutureSchema(i64),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Which selection an entry was first captured from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Clipboard = 0,
+    Primary = 1,
+}
+
+/// A fully prepared entry, ready to store.
+#[derive(Debug, Clone)]
+pub struct NewEntry {
+    pub kind: Kind,
+    /// Single-line preview for list rows.
+    pub preview: String,
+    /// Text indexed for search (truncated to [`SEARCH_TEXT_LIMIT`]).
+    pub search_text: String,
+    /// Identity for deduplication (see `qlipd::ingest`).
+    pub hash: [u8; 32],
+    pub reps: Vec<(String, Vec<u8>)>,
+    pub source_url: Option<String>,
+    pub origin: Origin,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InsertOutcome {
+    Inserted(EntrySummary),
+    /// The same content already existed; its recency and use count were bumped.
+    Bumped(EntrySummary),
+}
+
+impl InsertOutcome {
+    pub fn summary(&self) -> &EntrySummary {
+        match self {
+            InsertOutcome::Inserted(s) | InsertOutcome::Bumped(s) => s,
+        }
+    }
+}
+
+/// Raw data of one stored representation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RepData {
+    Inline(Vec<u8>),
+    File(PathBuf),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Retention {
+    pub max_entries: Option<u64>,
+    pub max_total_bytes: Option<u64>,
+    pub max_age_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoreStats {
+    pub entries: u64,
+    pub pinned: u64,
+    pub total_bytes: u64,
+    pub db_bytes: u64,
+    pub blob_bytes: u64,
+}
+
+pub struct Store {
+    conn: Connection,
+    blob_dir: PathBuf,
+}
+
+const SUMMARY_COLUMNS: &str =
+    "e.id, e.kind, e.preview, e.source_url, e.created_at, e.last_used_at, e.use_count, e.pinned, e.size_bytes";
+
+fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
+    let kind: String = row.get(1)?;
+    Ok(EntrySummary {
+        id: row.get(0)?,
+        kind: Kind::parse(&kind).unwrap_or(Kind::Other),
+        preview: row.get(2)?,
+        source_url: row.get(3)?,
+        created_at: row.get(4)?,
+        last_used_at: row.get(5)?,
+        use_count: row.get(6)?,
+        pinned: row.get(7)?,
+        size_bytes: row.get(8)?,
+    })
+}
+
+/// Preferred text representations, best first.
+const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
+
+impl Store {
+    /// Open (creating if needed) `dir/qlip.db` and `dir/blobs/`.
+    pub fn open(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        set_private(dir);
+        let conn = Connection::open(dir.join("qlip.db"))?;
+        Self::init(conn, dir.join("blobs"))
+    }
+
+    /// In-memory database with blobs in `blob_dir` (tests, benchmarks).
+    pub fn open_in_memory(blob_dir: &Path) -> Result<Self> {
+        Self::init(Connection::open_in_memory()?, blob_dir.to_path_buf())
+    }
+
+    fn init(conn: Connection, blob_dir: PathBuf) -> Result<Self> {
+        std::fs::create_dir_all(&blob_dir)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let store = Self { conn, blob_dir };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    fn migrate(&self) -> Result<()> {
+        let version: i64 = self.conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(Error::FutureSchema(version));
+        }
+        if version < 1 {
+            self.conn.execute_batch(
+                "BEGIN;
+                CREATE TABLE entries (
+                  id            INTEGER PRIMARY KEY,
+                  hash          BLOB    NOT NULL UNIQUE,
+                  kind          TEXT    NOT NULL,
+                  preview       TEXT    NOT NULL,
+                  source_url    TEXT,
+                  origin        INTEGER NOT NULL,
+                  size_bytes    INTEGER NOT NULL,
+                  created_at    INTEGER NOT NULL,
+                  last_used_at  INTEGER NOT NULL,
+                  use_count     INTEGER NOT NULL DEFAULT 0,
+                  pinned        INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX entries_recent ON entries(last_used_at DESC, id DESC);
+                CREATE INDEX entries_kind   ON entries(kind, last_used_at DESC);
+                CREATE TABLE representations (
+                  entry_id   INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                  mime       TEXT    NOT NULL,
+                  data       BLOB,
+                  blob_hash  TEXT,
+                  PRIMARY KEY (entry_id, mime)
+                );
+                CREATE INDEX representations_blob ON representations(blob_hash) WHERE blob_hash IS NOT NULL;
+                CREATE VIRTUAL TABLE entries_fts USING fts5(content, tokenize = 'trigram');
+                PRAGMA user_version = 1;
+                COMMIT;",
+            )?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ writes
+
+    /// Insert `entry`, or bump the existing entry with the same hash.
+    pub fn insert(&mut self, entry: NewEntry, now: i64) -> Result<InsertOutcome> {
+        if let Some(id) = self.find_by_hash(&entry.hash)? {
+            self.conn.execute(
+                "UPDATE entries SET last_used_at = ?2, use_count = use_count + 1 WHERE id = ?1",
+                params![id, now],
+            )?;
+            return Ok(InsertOutcome::Bumped(self.summary(id)?.expect("row exists")));
+        }
+
+        // Write blobs first; an aborted insert only leaves orphans for GC.
+        let mut rows: Vec<(String, Option<Vec<u8>>, Option<String>)> = Vec::new();
+        let mut size: i64 = 0;
+        for (mime, data) in entry.reps {
+            size += data.len() as i64;
+            if data.len() > INLINE_LIMIT {
+                let hash = self.write_blob(&data)?;
+                rows.push((mime, None, Some(hash)));
+            } else {
+                rows.push((mime, Some(data), None));
+            }
+        }
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO entries (hash, kind, preview, source_url, origin, size_bytes, created_at, last_used_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![
+                &entry.hash[..],
+                entry.kind.as_str(),
+                entry.preview,
+                entry.source_url,
+                entry.origin as i64,
+                size,
+                now
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        {
+            let mut stmt =
+                tx.prepare("INSERT INTO representations (entry_id, mime, data, blob_hash) VALUES (?1, ?2, ?3, ?4)")?;
+            for (mime, data, blob) in &rows {
+                stmt.execute(params![id, mime, data, blob])?;
+            }
+        }
+        let search = truncate_bytes(&entry.search_text, SEARCH_TEXT_LIMIT);
+        tx.execute("INSERT INTO entries_fts (rowid, content) VALUES (?1, ?2)", params![id, search])?;
+        tx.commit()?;
+        Ok(InsertOutcome::Inserted(self.summary(id)?.expect("row exists")))
+    }
+
+    /// Mark an entry as just used (copied from history).
+    pub fn touch(&mut self, id: i64, now: i64) -> Result<Option<EntrySummary>> {
+        self.conn.execute(
+            "UPDATE entries SET last_used_at = ?2, use_count = use_count + 1 WHERE id = ?1",
+            params![id, now],
+        )?;
+        self.summary(id)
+    }
+
+    pub fn set_pinned(&mut self, id: i64, pinned: bool) -> Result<Option<EntrySummary>> {
+        self.conn
+            .execute("UPDATE entries SET pinned = ?2 WHERE id = ?1", params![id, pinned])?;
+        self.summary(id)
+    }
+
+    /// Delete entries; returns the ids that existed.
+    pub fn delete(&mut self, ids: &[i64]) -> Result<Vec<i64>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = self.conn.transaction()?;
+        let mut deleted = Vec::new();
+        let mut blobs = HashSet::new();
+        {
+            let mut exists = tx.prepare("SELECT 1 FROM entries WHERE id = ?1")?;
+            let mut blob_q =
+                tx.prepare("SELECT blob_hash FROM representations WHERE entry_id = ?1 AND blob_hash IS NOT NULL")?;
+            let mut del_fts = tx.prepare("DELETE FROM entries_fts WHERE rowid = ?1")?;
+            let mut del = tx.prepare("DELETE FROM entries WHERE id = ?1")?;
+            for &id in ids {
+                if !exists.exists(params![id])? {
+                    continue;
+                }
+                for hash in blob_q.query_map(params![id], |r| r.get::<_, String>(0))? {
+                    blobs.insert(hash?);
+                }
+                del_fts.execute(params![id])?;
+                del.execute(params![id])?;
+                deleted.push(id);
+            }
+        }
+        tx.commit()?;
+        for hash in blobs {
+            let still_used: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM representations WHERE blob_hash = ?1)",
+                params![hash],
+                |r| r.get(0),
+            )?;
+            if !still_used {
+                let _ = std::fs::remove_file(self.blob_path(&hash));
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Delete everything (optionally keeping pinned entries).
+    pub fn clear(&mut self, keep_pinned: bool) -> Result<Vec<i64>> {
+        let sql = if keep_pinned {
+            "SELECT id FROM entries WHERE pinned = 0"
+        } else {
+            "SELECT id FROM entries"
+        };
+        let ids = self.ids(sql, [])?;
+        self.delete(&ids)
+    }
+
+    /// Apply the retention policy; pinned entries are never removed.
+    pub fn enforce_retention(&mut self, r: &Retention, now: i64) -> Result<Vec<i64>> {
+        let mut doomed: Vec<i64> = Vec::new();
+        if let Some(age) = r.max_age_ms {
+            doomed.extend(self.ids(
+                "SELECT id FROM entries WHERE pinned = 0 AND last_used_at < ?1",
+                params![now - age],
+            )?);
+        }
+        if let Some(max) = r.max_entries {
+            let unpinned: i64 =
+                self.conn.query_row("SELECT count(*) FROM entries WHERE pinned = 0", [], |r| r.get(0))?;
+            let pinned: i64 = self.conn.query_row("SELECT count(*) FROM entries WHERE pinned = 1", [], |r| r.get(0))?;
+            let excess = (unpinned + pinned) - max as i64;
+            if excess > 0 {
+                doomed.extend(self.ids(
+                    "SELECT id FROM entries WHERE pinned = 0 ORDER BY last_used_at ASC, id ASC LIMIT ?1",
+                    params![excess.min(unpinned)],
+                )?);
+            }
+        }
+        if let Some(max) = r.max_total_bytes {
+            let total: i64 =
+                self.conn.query_row("SELECT coalesce(sum(size_bytes), 0) FROM entries", [], |r| r.get(0))?;
+            let mut over = total - max as i64;
+            if over > 0 {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, size_bytes FROM entries WHERE pinned = 0 ORDER BY last_used_at ASC, id ASC",
+                )?;
+                let mut rows = stmt.query([])?;
+                while over > 0 {
+                    let Some(row) = rows.next()? else { break };
+                    doomed.push(row.get(0)?);
+                    over -= row.get::<_, i64>(1)?;
+                }
+            }
+        }
+        doomed.sort_unstable();
+        doomed.dedup();
+        self.delete(&doomed)
+    }
+
+    // ------------------------------------------------------------ reads
+
+    pub fn find_by_hash(&self, hash: &[u8; 32]) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT id FROM entries WHERE hash = ?1", params![&hash[..]], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn summary(&self, id: i64) -> Result<Option<EntrySummary>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {SUMMARY_COLUMNS} FROM entries e WHERE e.id = ?1"),
+                params![id],
+                summary_from_row,
+            )
+            .optional()?)
+    }
+
+    /// The most recently used entry, if any.
+    pub fn newest(&self) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT id FROM entries ORDER BY last_used_at DESC, id DESC LIMIT 1", [], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn get(&self, id: i64) -> Result<Option<Entry>> {
+        let Some(summary) = self.summary(id)? else {
+            return Ok(None);
+        };
+        let mimes = self.mimes(id)?;
+        let text = match TEXT_MIMES.iter().find(|m| mimes.iter().any(|x| x == *m)) {
+            Some(m) => self
+                .load(id, m)?
+                .map(|d| String::from_utf8_lossy(&d).into_owned()),
+            None => None,
+        };
+        Ok(Some(Entry { summary, text, mimes }))
+    }
+
+    pub fn mimes(&self, id: i64) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT mime FROM representations WHERE entry_id = ?1 ORDER BY rowid")?;
+        let mimes = stmt
+            .query_map(params![id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(mimes)
+    }
+
+    /// Where one representation's bytes live, without loading blobs.
+    pub fn rep(&self, id: i64, mime: &str) -> Result<Option<RepData>> {
+        let row: Option<(Option<Vec<u8>>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT data, blob_hash FROM representations WHERE entry_id = ?1 AND mime = ?2",
+                params![id, mime],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(data, blob)| match (data, blob) {
+            (_, Some(hash)) => RepData::File(self.blob_path(&hash)),
+            (Some(data), None) => RepData::Inline(data),
+            (None, None) => RepData::Inline(Vec::new()),
+        }))
+    }
+
+    /// One representation's bytes.
+    pub fn load(&self, id: i64, mime: &str) -> Result<Option<Vec<u8>>> {
+        match self.rep(id, mime)? {
+            None => Ok(None),
+            Some(RepData::Inline(d)) => Ok(Some(d)),
+            Some(RepData::File(p)) => Ok(Some(std::fs::read(p)?)),
+        }
+    }
+
+    /// Every representation's bytes, in stored order.
+    pub fn load_all(&self, id: i64) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut out = Vec::new();
+        for mime in self.mimes(id)? {
+            if let Some(d) = self.load(id, &mime)? {
+                out.push((mime, d));
+            }
+        }
+        Ok(out)
+    }
+
+    /// A page of history, most recently used first.
+    pub fn list(&self, p: &ListParams) -> Result<ListResult> {
+        let mut conds: Vec<String> = Vec::new();
+        let mut args: Vec<Value> = Vec::new();
+
+        if let Some(q) = p.query.as_deref() {
+            let (long, short): (Vec<&str>, Vec<&str>) =
+                q.split_whitespace().partition(|t| t.chars().count() >= 3);
+            if !long.is_empty() {
+                // Trigram MATCH: each term as a quoted phrase, implicitly ANDed.
+                let expr = long
+                    .iter()
+                    .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                conds.push("e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)".into());
+                args.push(Value::Text(expr));
+            }
+            for t in short {
+                // Too short for the trigram index: LIKE scan over the FTS content.
+                conds.push(
+                    "e.id IN (SELECT rowid FROM entries_fts WHERE content LIKE ? ESCAPE '\\')".into(),
+                );
+                let escaped = t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+                args.push(Value::Text(format!("%{escaped}%")));
+            }
+        }
+        if !p.kinds.is_empty() {
+            let marks = vec!["?"; p.kinds.len()].join(",");
+            conds.push(format!("e.kind IN ({marks})"));
+            args.extend(p.kinds.iter().map(|k| Value::Text(k.as_str().into())));
+        }
+        if let Some(pinned) = p.pinned {
+            conds.push("e.pinned = ?".into());
+            args.push(Value::Integer(pinned as i64));
+        }
+
+        let where_sql = if conds.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", conds.join(" AND "))
+        };
+
+        let total: i64 = self.conn.query_row(
+            &format!("SELECT count(*) FROM entries e {where_sql}"),
+            params_from_iter(args.iter()),
+            |r| r.get(0),
+        )?;
+
+        let mut page_args = args;
+        page_args.push(Value::Integer(p.limit.min(1000) as i64));
+        page_args.push(Value::Integer(p.offset as i64));
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM entries e {where_sql}
+             ORDER BY e.last_used_at DESC, e.id DESC LIMIT ? OFFSET ?"
+        ))?;
+        let items = stmt
+            .query_map(params_from_iter(page_args.iter()), summary_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(ListResult { total: total as u64, items })
+    }
+
+    pub fn stats(&self) -> Result<StoreStats> {
+        let (entries, pinned, total): (i64, i64, i64) = self.conn.query_row(
+            "SELECT count(*), coalesce(sum(pinned), 0), coalesce(sum(size_bytes), 0) FROM entries",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let page_count: i64 = self.conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+        let page_size: i64 = self.conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+        Ok(StoreStats {
+            entries: entries as u64,
+            pinned: pinned as u64,
+            total_bytes: total as u64,
+            db_bytes: (page_count * page_size) as u64,
+            blob_bytes: dir_size(&self.blob_dir),
+        })
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    fn ids(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let ids = stmt.query_map(p, |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+        Ok(ids)
+    }
+
+    fn blob_path(&self, hash: &str) -> PathBuf {
+        self.blob_dir.join(&hash[..2]).join(hash)
+    }
+
+    fn write_blob(&self, data: &[u8]) -> Result<String> {
+        let hash = blake3::hash(data).to_hex().to_string();
+        let path = self.blob_path(&hash);
+        if !path.exists() {
+            let dir = path.parent().expect("blob path has a parent");
+            std::fs::create_dir_all(dir)?;
+            let tmp = dir.join(format!(".{hash}.tmp"));
+            std::fs::write(&tmp, data)?;
+            std::fs::rename(&tmp, &path)?;
+        }
+        Ok(hash)
+    }
+}
+
+fn truncate_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_size(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+fn set_private(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(test)]
+mod tests;

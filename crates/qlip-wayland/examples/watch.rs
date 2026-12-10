@@ -81,14 +81,13 @@ fn main() {
                 }
                 Event::Cleared(sel) => {
                     println!("[{t:8.2}] {sel:?}: cleared");
-                    if keep {
-                        if let Some(reps) = last.get(&sel) {
+                    if keep
+                        && let Some(reps) = last.get(&sel) {
                             match cb.set(sel, reps.clone()) {
                                 Ok(()) => println!("           re-offered last {sel:?} entry"),
                                 Err(e) => println!("           re-offer failed: {e}"),
                             }
                         }
-                    }
                 }
                 Event::Ignored { selection, reason, offered } => {
                     println!("[{t:8.2}] {selection:?}: ignored ({reason:?}); offered {offered:?}");
