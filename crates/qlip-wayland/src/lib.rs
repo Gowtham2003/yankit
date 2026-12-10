@@ -238,13 +238,13 @@ impl Clipboard {
 
     /// Take ownership of `selection`, serving `reps` until something else is copied.
     ///
-    /// A UTF-8 text representation is also offered under the legacy text MIME
-    /// types (`UTF8_STRING`, `text/plain`, …) that older and XWayland apps request.
+    /// Representations are also offered under the alias names other apps request:
+    /// legacy text types (`UTF8_STRING`, …) and KDE/GTK file-list types.
     pub fn set(&mut self, selection: Selection, reps: Vec<Representation>) -> Result<()> {
         if selection == Selection::Primary && !self.supports_primary() {
             return Err(Error::PrimaryUnsupported);
         }
-        let reps = mime::with_text_aliases(reps);
+        let reps = mime::with_aliases(reps);
         let source = self.manager.create_data_source(&self.qh);
         for rep in &reps {
             source.offer(rep.mime.clone());

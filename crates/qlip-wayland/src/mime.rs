@@ -18,25 +18,49 @@ const EXTRA: &[&str] = &[
     "text/uri-list",
     "x-special/gnome-copied-files",
     "application/x-kde-cutselection",
+    // Where the content came from (page URL); kept as entry metadata.
+    "text/x-moz-url",
+    "chromium/x-source-url",
 ];
 
 /// Image types in order of preference; only one image representation is read.
 const IMAGE_PREFERENCE: &[&str] = &["image/png", "image/webp", "image/jpeg", "image/bmp"];
 
-/// Add the other plain-text MIME names for an existing UTF-8 text representation.
-pub(crate) fn with_text_aliases(mut reps: Vec<crate::Representation>) -> Vec<crate::Representation> {
+/// Add the other MIME names apps ask for, derived from representations we have:
+/// legacy plain-text names for UTF-8 text, and KDE/GTK names for file lists.
+pub(crate) fn with_aliases(mut reps: Vec<crate::Representation>) -> Vec<crate::Representation> {
+    fn add(reps: &mut Vec<crate::Representation>, mime: &str, data: &[u8]) {
+        if !reps.iter().any(|r| r.mime == mime) {
+            reps.push(crate::Representation {
+                mime: mime.to_owned(),
+                data: data.to_vec(),
+            });
+        }
+    }
+
     let utf8 = reps
         .iter()
         .find(|r| r.mime == "text/plain;charset=utf-8" || r.mime == "UTF8_STRING")
         .map(|r| r.data.clone());
     if let Some(data) = utf8 {
         for alias in TEXT_PREFERENCE {
-            if !reps.iter().any(|r| r.mime == *alias) {
-                reps.push(crate::Representation {
-                    mime: (*alias).to_owned(),
-                    data: data.clone(),
-                });
-            }
+            add(&mut reps, alias, &data);
+        }
+    }
+
+    let uris = reps.iter().find(|r| r.mime == "text/uri-list").map(|r| r.data.clone());
+    if let Some(data) = uris {
+        add(&mut reps, "application/x-kde4-urilist", &data);
+        let list: Vec<&str> = std::str::from_utf8(&data)
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        if !list.is_empty() && list.iter().all(|u| u.starts_with("file://")) {
+            let cut = reps.iter().any(|r| r.mime == "application/x-kde-cutselection" && r.data == b"1");
+            let gnome = format!("{}\n{}", if cut { "cut" } else { "copy" }, list.join("\n"));
+            add(&mut reps, "x-special/gnome-copied-files", gnome.as_bytes());
         }
     }
     reps
@@ -97,13 +121,36 @@ mod tests {
 
     #[test]
     fn text_aliases_added_once() {
-        let reps = with_text_aliases(vec![crate::Representation {
+        let reps = with_aliases(vec![crate::Representation {
             mime: "text/plain;charset=utf-8".into(),
             data: b"hi".to_vec(),
         }]);
         let mimes: Vec<_> = reps.iter().map(|r| r.mime.as_str()).collect();
         assert_eq!(mimes, TEXT_PREFERENCE);
         assert!(reps.iter().all(|r| r.data == b"hi"));
+    }
+
+    #[test]
+    fn file_list_aliases() {
+        let reps = with_aliases(vec![crate::Representation {
+            mime: "text/uri-list".into(),
+            data: b"file:///a/b.jpg\r\nfile:///c%20d.txt\r\n".to_vec(),
+        }]);
+        let get = |m: &str| reps.iter().find(|r| r.mime == m).map(|r| r.data.clone());
+        assert_eq!(get("application/x-kde4-urilist"), get("text/uri-list"));
+        assert_eq!(
+            get("x-special/gnome-copied-files").unwrap(),
+            b"copy\nfile:///a/b.jpg\nfile:///c%20d.txt"
+        );
+    }
+
+    #[test]
+    fn web_urls_get_no_gnome_alias() {
+        let reps = with_aliases(vec![crate::Representation {
+            mime: "text/uri-list".into(),
+            data: b"https://example.org/\r\n".to_vec(),
+        }]);
+        assert!(!reps.iter().any(|r| r.mime == "x-special/gnome-copied-files"));
     }
 
     #[test]
