@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use qlip_proto::{Entry, EntrySummary, Kind, ListParams, ListResult};
+use qlip_proto::{Entry, EntrySummary, Kind, ListParams, ListResult, Origin};
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
 
 /// Representations larger than this are stored as files under `blobs/`.
@@ -29,13 +29,6 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
-
-/// Which selection an entry was first captured from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Origin {
-    Clipboard = 0,
-    Primary = 1,
-}
 
 /// A fully prepared entry, ready to store.
 #[derive(Debug, Clone)]
@@ -96,7 +89,7 @@ pub struct Store {
 }
 
 const SUMMARY_COLUMNS: &str =
-    "e.id, e.kind, e.preview, e.source_url, e.created_at, e.last_used_at, e.use_count, e.pinned, e.size_bytes";
+    "e.id, e.kind, e.preview, e.source_url, e.created_at, e.last_used_at, e.use_count, e.pinned, e.size_bytes, e.origin";
 
 fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
     let kind: String = row.get(1)?;
@@ -110,7 +103,19 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         use_count: row.get(6)?,
         pinned: row.get(7)?,
         size_bytes: row.get(8)?,
+        origin: origin_from(row.get(9)?),
     })
+}
+
+fn origin_code(o: Origin) -> i64 {
+    match o {
+        Origin::Clipboard => 0,
+        Origin::Primary => 1,
+    }
+}
+
+fn origin_from(code: i64) -> Origin {
+    if code == 1 { Origin::Primary } else { Origin::Clipboard }
 }
 
 /// Preferred text representations, best first.
@@ -183,11 +188,15 @@ impl Store {
     // ------------------------------------------------------------ writes
 
     /// Insert `entry`, or bump the existing entry with the same hash.
+    ///
+    /// Copying content that was first seen as a mouse selection promotes the
+    /// entry to `Origin::Clipboard`.
     pub fn insert(&mut self, entry: NewEntry, now: i64) -> Result<InsertOutcome> {
         if let Some(id) = self.find_by_hash(&entry.hash)? {
             self.conn.execute(
-                "UPDATE entries SET last_used_at = ?2, use_count = use_count + 1 WHERE id = ?1",
-                params![id, now],
+                "UPDATE entries SET last_used_at = ?2, use_count = use_count + 1, origin = min(origin, ?3)
+                 WHERE id = ?1",
+                params![id, now, origin_code(entry.origin)],
             )?;
             return Ok(InsertOutcome::Bumped(self.summary(id)?.expect("row exists")));
         }
@@ -214,7 +223,7 @@ impl Store {
                 entry.kind.as_str(),
                 entry.preview,
                 entry.source_url,
-                entry.origin as i64,
+                origin_code(entry.origin),
                 size,
                 now
             ],
@@ -461,6 +470,10 @@ impl Store {
             let marks = vec!["?"; p.kinds.len()].join(",");
             conds.push(format!("e.kind IN ({marks})"));
             args.extend(p.kinds.iter().map(|k| Value::Text(k.as_str().into())));
+        }
+        if let Some(origin) = p.origin {
+            conds.push("e.origin = ?".into());
+            args.push(Value::Integer(origin_code(origin)));
         }
         if let Some(pinned) = p.pinned {
             conds.push("e.pinned = ?".into());

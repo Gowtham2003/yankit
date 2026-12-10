@@ -7,7 +7,7 @@ use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
     ActivateParams, Client, ClientError, CountResult, Entry, EntrySummary, IdParams, IdsParams, Kind, ListParams,
-    ListResult, PausedResult, ReadParams, ReadResult, Stats, Target, method,
+    ListResult, Origin, PausedResult, ReadParams, ReadResult, Stats, Target, method,
 };
 use serde_json::json;
 
@@ -35,6 +35,8 @@ enum Cmd {
         /// Only pinned entries.
         #[arg(short, long)]
         pinned: bool,
+        #[command(flatten)]
+        origin: OriginArgs,
         #[arg(long)]
         json: bool,
     },
@@ -60,6 +62,8 @@ enum Cmd {
         /// How many recent entries to offer.
         #[arg(short = 'n', long, default_value_t = 5000)]
         limit: u32,
+        #[command(flatten)]
+        origin: OriginArgs,
         #[command(flatten)]
         target: TargetArgs,
     },
@@ -90,6 +94,26 @@ enum Cmd {
     },
     /// Print history changes as they happen (JSON lines).
     Watch,
+}
+
+#[derive(clap::Args)]
+struct OriginArgs {
+    /// Only entries that were copied (hide mouse selections).
+    #[arg(short, long, conflicts_with = "selections")]
+    clipboard_only: bool,
+    /// Only mouse selections.
+    #[arg(short, long)]
+    selections: bool,
+}
+
+impl OriginArgs {
+    fn origin(&self) -> Option<Origin> {
+        match (self.clipboard_only, self.selections) {
+            (true, _) => Some(Origin::Clipboard),
+            (_, true) => Some(Origin::Primary),
+            _ => None,
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -132,8 +156,15 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn run(cmd: Cmd) -> Result<ExitCode> {
     let mut c = Client::connect()?;
     match cmd {
-        Cmd::List { query, limit, offset, kind, pinned, json } => {
-            let params = ListParams { offset, limit, query, kinds: kind, pinned: pinned.then_some(true) };
+        Cmd::List { query, limit, offset, kind, pinned, origin, json } => {
+            let params = ListParams {
+                offset,
+                limit,
+                query,
+                kinds: kind,
+                pinned: pinned.then_some(true),
+                origin: origin.origin(),
+            };
             let res: ListResult = c.call(method::LIST, &params)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
@@ -179,7 +210,9 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
         Cmd::Copy { id, target } => {
             let _: EntrySummary = c.call(method::ACTIVATE, ActivateParams { id, target: target.target() })?;
         }
-        Cmd::Pick { query, limit, target } => return pick(&mut c, query, limit, target.target()),
+        Cmd::Pick { query, limit, origin, target } => {
+            return pick(&mut c, query, limit, origin.origin(), target.target());
+        }
         Cmd::Pin { id } => {
             let _: EntrySummary = c.call(method::PIN, IdParams { id })?;
         }
@@ -228,13 +261,13 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
 }
 
 /// Feed entries to a picker (one `ID<TAB>preview` line each) and copy the chosen one.
-fn pick(c: &mut Client, query: Option<String>, limit: u32, target: Target) -> Result<ExitCode> {
+fn pick(c: &mut Client, query: Option<String>, limit: u32, origin: Option<Origin>, target: Target) -> Result<ExitCode> {
     let mut lines = String::new();
     let mut offset = 0;
     while offset < limit {
         let page: ListResult = c.call(
             method::LIST,
-            ListParams { offset, limit: (limit - offset).min(1000), query: query.clone(), ..Default::default() },
+            ListParams { offset, limit: (limit - offset).min(1000), query: query.clone(), origin, ..Default::default() },
         )?;
         for e in &page.items {
             lines.push_str(&format!("{}\t{}{}\n", e.id, star(e), e.preview.replace('\t', " ")));

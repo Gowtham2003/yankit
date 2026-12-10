@@ -29,6 +29,9 @@ pub struct History {
     pub skip_whitespace: bool,
     /// A primary selection must stay unchanged this long before it is stored.
     pub primary_settle_ms: u64,
+    /// A mouse selection made within this many seconds that contains, or is
+    /// contained in, the previous one replaces it (0 = never merge).
+    pub primary_merge_secs: u64,
     #[serde(deserialize_with = "size")]
     pub max_text_size: u64,
     #[serde(deserialize_with = "size")]
@@ -46,6 +49,7 @@ impl Default for History {
             prevent_empty: true,
             skip_whitespace: true,
             primary_settle_ms: 400,
+            primary_merge_secs: 10,
             max_text_size: 5 << 20,
             max_image_size: 50 << 20,
         }

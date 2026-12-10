@@ -156,6 +156,28 @@ fn pause_retention_and_stats() {
 }
 
 #[test]
+fn adjusted_mouse_selections_merge() {
+    let h = Harness::new(Config::default());
+    let sel = |t: &str| h.capture(Selection::Primary, &[("text/plain;charset=utf-8", t.as_bytes())]);
+    sel("First-level");
+    sel("the First-level Security"); // extended → replaces
+    sel("Security"); // trimmed (case-insensitive) → replaces
+    sel("Today, we are releasing"); // unrelated → new entry
+    h.text("copied text");
+    sel("copied"); // part of a clipboard entry, but the last *selection* is unrelated
+    let mut c = h.client();
+    let list: ListResult = c.call(method::LIST, json!({})).unwrap();
+    assert_eq!(previews(&list), ["copied", "copied text", "Today, we are releasing", "Security"]);
+
+    // Pinned selections are never replaced.
+    let id = list.items[0].id;
+    let _: EntrySummary = c.call(method::PIN, IdParams { id }).unwrap();
+    sel("copied tex");
+    let list: ListResult = c.call(method::LIST, json!({ "origin": "primary" })).unwrap();
+    assert_eq!(previews(&list), ["copied tex", "copied", "Today, we are releasing", "Security"]);
+}
+
+#[test]
 fn ignore_primary_and_klipper_reoffer() {
     let mut cfg = Config::default();
     cfg.history.ignore_primary = true;

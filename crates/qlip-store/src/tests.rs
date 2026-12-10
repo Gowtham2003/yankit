@@ -1,4 +1,5 @@
 use super::*;
+use qlip_proto::Origin;
 
 fn text_entry(text: &str) -> NewEntry {
     NewEntry {
@@ -152,6 +153,30 @@ fn retention_by_count_age_and_size_keeps_pinned() {
         .unwrap();
     assert_eq!(removed, vec![ids[8]]);
     assert_eq!(list(&s, None), ["item 09", "item 00"]);
+}
+
+#[test]
+fn origin_filter_and_promotion() {
+    let (_d, mut s) = store();
+    let mut sel = text_entry("selected");
+    sel.origin = Origin::Primary;
+    s.insert(sel.clone(), 1).unwrap();
+    s.insert(text_entry("copied"), 2).unwrap();
+    let only = |s: &Store, o| {
+        s.list(&ListParams { limit: 10, origin: Some(o), ..Default::default() })
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|e| e.preview)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(only(&s, Origin::Clipboard), ["copied"]);
+    assert_eq!(only(&s, Origin::Primary), ["selected"]);
+    // Selecting again keeps it primary; copying it promotes it.
+    s.insert(sel, 3).unwrap();
+    assert_eq!(only(&s, Origin::Primary), ["selected"]);
+    s.insert(text_entry("selected"), 4).unwrap();
+    assert_eq!(only(&s, Origin::Clipboard), ["selected", "copied"]);
 }
 
 #[test]

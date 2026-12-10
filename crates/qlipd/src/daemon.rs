@@ -33,6 +33,19 @@ struct Runtime {
     paused: bool,
     /// Entry currently on the clipboard as far as qlip knows (for prevent-empty).
     clipboard_entry: Option<i64>,
+    /// The last stored mouse selection, for merging adjusted selections.
+    last_selection: Option<LastSelection>,
+}
+
+struct LastSelection {
+    id: i64,
+    text: String,
+    at: std::time::Instant,
+}
+
+/// Whether two selections look like one selection being adjusted.
+fn same_selection(old: &str, new: &str) -> bool {
+    !old.is_empty() && !new.is_empty() && (new.contains(old) || old.contains(new))
 }
 
 pub struct Daemon {
@@ -170,6 +183,19 @@ impl Daemon {
         };
         let is_reoffer = c.offered.iter().any(|m| m == KLIPPER_REOFFER_MIME);
         let selection = c.selection;
+
+        // A mouse selection that extends or trims the previous one (made moments
+        // ago and not used since) replaces it instead of adding a fragment.
+        let textual = !matches!(entry.kind, qlip_proto::Kind::Image | qlip_proto::Kind::Files);
+        let selection_text = (selection == Selection::Primary && textual).then(|| entry.search_text.to_lowercase());
+        let merge_window = std::time::Duration::from_secs(self.cfg.history.primary_merge_secs);
+        let merge_with = match (&selection_text, &self.rt.lock().unwrap().last_selection) {
+            (Some(new), Some(last)) if last.at.elapsed() < merge_window && same_selection(&last.text, new) => {
+                Some(last.id)
+            }
+            _ => None,
+        };
+
         let retention = self.cfg.retention();
         let now = self.tick();
         let result = self
@@ -181,14 +207,29 @@ impl Daemon {
                     }
                 let outcome = s.insert(entry, now)?;
                 let id = outcome.summary().id;
-                let removed = s.enforce_retention(&retention, now)?;
+                let mut removed = Vec::new();
+                if let Some(old) = merge_with.filter(|&old| old != id)
+                    && let Some(o) = s.summary(old)?
+                    && o.origin == qlip_proto::Origin::Primary
+                    && o.use_count == 0
+                    && !o.pinned
+                {
+                    removed.extend(s.delete(&[old])?);
+                }
+                removed.extend(s.enforce_retention(&retention, now)?);
                 Ok((Some(outcome), Some(id), removed))
             })
             .await;
         match result {
             Ok((outcome, id, removed)) => {
-                if selection == Selection::Clipboard {
-                    self.rt.lock().unwrap().clipboard_entry = id;
+                {
+                    let mut rt = self.rt.lock().unwrap();
+                    if selection == Selection::Clipboard {
+                        rt.clipboard_entry = id;
+                    }
+                    if let (Some(text), Some(id)) = (selection_text, id) {
+                        rt.last_selection = Some(LastSelection { id, text, at: std::time::Instant::now() });
+                    }
                 }
                 match outcome {
                     Some(InsertOutcome::Inserted(s)) => {

@@ -21,6 +21,7 @@ This builds `target/release/qlipd` (the daemon) and `target/release/qlip` (the C
 qlipd &              # or install data/qlipd.service as a systemd user unit
 qlip list            # recent history: ID, kind, age, preview
 qlip list -q ssh     # substring search
+qlip list -c         # copies only, without mouse selections (-s: only selections)
 qlip pick            # choose with fzf (or $QLIP_PICKER; it can call "$QLIP_BIN" get ID) and copy
 qlip copy 42         # put entry 42 back on the clipboard
 qlip get 42          # print it
@@ -52,6 +53,7 @@ ignore_images     = false
 prevent_empty     = true     # restore the clipboard when its owner app exits
 skip_whitespace   = true
 primary_settle_ms = 400      # a mouse selection must stay unchanged this long
+primary_merge_secs = 10      # an adjusted selection replaces the previous one
 max_text_size     = "5MiB"
 max_image_size    = "50MiB"
 ```

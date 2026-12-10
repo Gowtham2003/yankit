@@ -1,8 +1,8 @@
 //! Turn a raw capture into a storable entry (DESIGN.md §6): size limits,
 //! whitespace filter, kind classification, preview, dedupe hash, source URL.
 
-use qlip_proto::Kind;
-use qlip_store::{NewEntry, Origin};
+use qlip_proto::{Kind, Origin};
+use qlip_store::NewEntry;
 use qlip_wayland::{Capture, Selection};
 
 use crate::config::History;

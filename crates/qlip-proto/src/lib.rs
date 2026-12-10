@@ -171,6 +171,15 @@ impl Kind {
     }
 }
 
+/// Where an entry came from: an explicit copy, or a mouse selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    #[default]
+    Clipboard,
+    Primary,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
@@ -187,6 +196,9 @@ pub struct EntrySummary {
     pub kind: Kind,
     /// Single line, at most ~200 characters.
     pub preview: String,
+    /// `primary` until the same content is also copied to the clipboard.
+    #[serde(default)]
+    pub origin: Origin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
     /// Unix time in milliseconds.
@@ -230,6 +242,9 @@ pub struct ListParams {
     /// `Some(true)` = only pinned, `Some(false)` = only unpinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    /// Only entries from this origin (e.g. `clipboard` hides mouse selections).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
