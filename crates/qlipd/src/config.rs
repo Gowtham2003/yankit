@@ -44,7 +44,8 @@ impl Default for History {
             max_entries: 25_000,
             max_total_size: 2 << 30,
             max_age: 0,
-            ignore_primary: false,
+            // Highlighting text is not copying: record mouse selections only on request.
+            ignore_primary: true,
             ignore_images: false,
             prevent_empty: true,
             skip_whitespace: true,
@@ -161,6 +162,7 @@ mod tests {
         let c = Config::parse("").unwrap();
         assert_eq!(c.history.max_entries, 25_000);
         assert!(c.history.prevent_empty);
+        assert!(c.history.ignore_primary, "mouse selections are not recorded by default");
         assert_eq!(c.retention().max_age_ms, None);
     }
 
@@ -172,7 +174,7 @@ mod tests {
             max_total_size = "1.5GiB"
             max_age = "30d"
             max_text_size = 1024
-            ignore_primary = true
+            ignore_primary = false
             [ui]
             width = 900
             "#,
@@ -181,7 +183,7 @@ mod tests {
         assert_eq!(c.history.max_total_size, 1_610_612_736);
         assert_eq!(c.history.max_age, 30 * 86_400_000);
         assert_eq!(c.history.max_text_size, 1024);
-        assert!(c.history.ignore_primary);
+        assert!(!c.history.ignore_primary);
     }
 
     #[test]

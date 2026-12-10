@@ -327,6 +327,22 @@ pub enum DaemonEvent {
     EntryUpdated { entry: EntrySummary },
     EntriesRemoved { ids: Vec<i64> },
     PausedChanged { paused: bool },
+    /// Show the popup if hidden, hide it if shown (sent to UI subscribers).
+    UiToggle,
+    UiShow,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubscribeParams {
+    /// Register as a popup UI, the target of `ui.toggle` / `ui.show`.
+    #[serde(default)]
+    pub ui: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiResult {
+    /// How many running UIs received the request (0 = none is running).
+    pub delivered: u64,
 }
 
 /// Method names.
@@ -343,6 +359,8 @@ pub mod method {
     pub const PAUSE: &str = "pause";
     pub const RESUME: &str = "resume";
     pub const SUBSCRIBE: &str = "subscribe";
+    pub const UI_TOGGLE: &str = "ui.toggle";
+    pub const UI_SHOW: &str = "ui.show";
 }
 
 #[cfg(test)]

@@ -1,0 +1,50 @@
+import QtQuick
+import QtQuick.Window
+import dev.qlip
+
+// Fallback when LayerShellQt (Qt 6) is unavailable, e.g. on Plasma 5:
+// a frameless window that the compositor places, hidden when it loses focus.
+Window {
+    id: win
+    required property ClipModel clips
+
+    title: "qlip"
+    width: 940
+    height: 600
+    flags: Qt.FramelessWindowHint | Qt.Dialog
+    color: "transparent"
+    visible: false
+
+    onActiveChanged: if (!active && visible) hidePanel()
+    onClosing: close => {
+        close.accepted = false;
+        hidePanel();
+    }
+
+    function showPanel() {
+        if (!visible) {
+            panel.prepare();
+            visible = true;
+        }
+        raise();
+        requestActivate();
+        panel.focusSearch();
+    }
+    function hidePanel() {
+        visible = false;
+    }
+    function togglePanel() {
+        if (visible)
+            hidePanel();
+        else
+            showPanel();
+    }
+
+    QlipPanel {
+        id: panel
+        anchors.fill: parent
+        clips: win.clips
+        overlay: false
+        onCloseRequested: win.hidePanel()
+    }
+}

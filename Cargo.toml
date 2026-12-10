@@ -7,7 +7,7 @@ members = [
     "crates/qlip-lua",
     "crates/qlipd",
     "crates/qlip-cli",
-    # "crates/qlip-ui",   # M2: cxx-qt + QML (needs Qt 6 dev packages)
+    "crates/qlip-ui",
 ]
 
 [workspace.package]

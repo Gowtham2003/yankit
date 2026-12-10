@@ -1,0 +1,40 @@
+import QtQuick
+import dev.qlip
+
+// Root object: owns the model, picks the window type, routes show/toggle.
+QtObject {
+    id: root
+
+    readonly property ClipModel clips: ClipModel {}
+    property var window: null
+
+    readonly property Connections requests: Connections {
+        target: root.clips
+        function onToggleRequested() {
+            if (root.window)
+                root.window.togglePanel();
+        }
+        function onShowRequested() {
+            if (root.window)
+                root.window.showPanel();
+        }
+    }
+
+    Component.onCompleted: {
+        Theme.apply(clips.themeJson);
+        let component = Qt.createComponent(Qt.resolvedUrl("LayerPopup.qml"));
+        if (component.status !== Component.Ready) {
+            console.warn("qlip: layer-shell is unavailable; using a normal window.", component.errorString().trim());
+            component = Qt.createComponent(Qt.resolvedUrl("PlainPopup.qml"));
+        }
+        window = component.createObject(null, { clips: clips });
+        if (!window) {
+            console.error("qlip: cannot create the popup:", component.errorString());
+            Qt.exit(1);
+            return;
+        }
+        clips.start();
+        if (clips.startVisible)
+            window.showPanel();
+    }
+}

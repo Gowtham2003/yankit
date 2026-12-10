@@ -157,7 +157,9 @@ fn pause_retention_and_stats() {
 
 #[test]
 fn adjusted_mouse_selections_merge() {
-    let h = Harness::new(Config::default());
+    let mut cfg = Config::default();
+    cfg.history.ignore_primary = false;
+    let h = Harness::new(cfg);
     let sel = |t: &str| h.capture(Selection::Primary, &[("text/plain;charset=utf-8", t.as_bytes())]);
     sel("First-level");
     sel("the First-level Security"); // extended → replaces
@@ -178,10 +180,36 @@ fn adjusted_mouse_selections_merge() {
 }
 
 #[test]
+fn ui_toggle_reaches_only_ui_subscribers() {
+    let h = Harness::new(Config::default());
+    let mut c = h.client();
+    let r: qlip_proto::UiResult = c.call(method::UI_TOGGLE, json!({})).unwrap();
+    assert_eq!(r.delivered, 0, "no UI yet");
+
+    let mut ui = h.client();
+    let _: serde_json::Value = ui.call(method::SUBSCRIBE, json!({ "ui": true })).unwrap();
+    let r: qlip_proto::UiResult = c.call(method::UI_TOGGLE, json!({})).unwrap();
+    assert_eq!(r.delivered, 1);
+    assert_eq!(ui.next_notification().unwrap().method, "ui_toggle");
+
+    drop(ui);
+    // The server notices the closed connection asynchronously. Use `stats` to
+    // poll: it emits no event, so only the hang-up itself can free the slot.
+    let mut delivered = 1;
+    for _ in 0..100 {
+        let _: Stats = c.call(method::STATS, json!({})).unwrap();
+        delivered = h.daemon.ui_clients.load(std::sync::atomic::Ordering::SeqCst) as u64;
+        if delivered == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(delivered, 0);
+}
+
+#[test]
 fn ignore_primary_and_klipper_reoffer() {
-    let mut cfg = Config::default();
-    cfg.history.ignore_primary = true;
-    let h = Harness::new(cfg);
+    let h = Harness::new(Config::default()); // ignore_primary is the default
     h.capture(Selection::Primary, &[("text/plain", b"selected text")]);
     h.text("copied");
     h.text("other");

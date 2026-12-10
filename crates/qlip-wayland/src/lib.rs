@@ -149,6 +149,8 @@ pub(crate) struct State {
     sources: HashMap<ObjectId, (Source, Arc<Vec<Representation>>)>,
     own_mime: String,
     finished: bool,
+    /// Whether each selection had content after the last processed change.
+    occupied: HashMap<Selection, bool>,
 }
 
 /// Wakes a thread blocked in [`Clipboard::wait_timeout`]. Cheap to clone.
@@ -201,6 +203,7 @@ impl Clipboard {
             sources: HashMap::new(),
             own_mime: format!("{OWN_MIME_PREFIX};pid={}", std::process::id()),
             finished: false,
+            occupied: HashMap::new(),
         };
         // Receive the initial selection state so the first `wait` starts clean.
         queue.roundtrip(&mut state)?;
@@ -341,6 +344,26 @@ impl Clipboard {
         Ok(())
     }
 
+    /// Take `selection` only if it is still empty (prevent-empty refill).
+    ///
+    /// A round-trip first collects selection changes the compositor already
+    /// sent, so a copy made while the refill was being prepared is not
+    /// overwritten. Returns whether the selection was set; any changes seen
+    /// stay queued for the next [`wait`](Self::wait).
+    pub fn set_if_empty(&mut self, selection: Selection, reps: Vec<Representation>) -> Result<bool> {
+        self.queue.roundtrip(&mut self.state)?;
+        let latest = self.state.pending.iter().rev().find(|(s, _)| *s == selection);
+        let empty = match latest {
+            Some((_, offer)) => offer.is_none(),
+            None => !self.state.occupied.get(&selection).copied().unwrap_or(false),
+        };
+        if !empty {
+            return Ok(false);
+        }
+        self.set(selection, reps)?;
+        Ok(true)
+    }
+
     /// Number of sources qlip currently serves (for diagnostics).
     pub fn live_sources(&self) -> usize {
         self.state.sources.len()
@@ -364,6 +387,7 @@ impl Clipboard {
 
         let mut events = Vec::new();
         for (selection, offer_id) in latest {
+            self.state.occupied.insert(selection, offer_id.is_some());
             if selection == Selection::Primary && !opts.primary {
                 if let Some(id) = offer_id {
                     self.drop_offer(&id);
@@ -386,13 +410,34 @@ impl Clipboard {
         Ok(events)
     }
 
+    /// Dispatch whatever events are available without blocking. Selection
+    /// changes are only queued (handled by the next `wait`); source requests
+    /// (`send`, `cancelled`) are served immediately.
+    fn pump(&mut self) {
+        let _ = self.conn.flush();
+        if let Some(guard) = self.queue.prepare_read() {
+            let readable = {
+                let fd = guard.connection_fd();
+                let mut fds = [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)];
+                let zero = rustix::event::Timespec { tv_sec: 0, tv_nsec: 0 };
+                matches!(rustix::event::poll(&mut fds, Some(&zero)), Ok(n) if n > 0)
+            };
+            if readable {
+                let _ = guard.read();
+            }
+        }
+        if let Err(e) = self.queue.dispatch_pending(&mut self.state) {
+            tracing::warn!("dispatch while reading an offer failed: {e}");
+        }
+    }
+
     fn drop_offer(&mut self, id: &ObjectId) {
         if let Some(info) = self.state.offers.remove(id) {
             info.obj.destroy();
         }
     }
 
-    fn read_offer(&self, selection: Selection, info: &OfferInfo, opts: &ReadOptions) -> Event {
+    fn read_offer(&mut self, selection: Selection, info: &OfferInfo, opts: &ReadOptions) -> Event {
         let offered = info.mimes.clone();
         let ignored = |reason| Event::Ignored {
             selection,
@@ -437,7 +482,7 @@ impl Clipboard {
     /// Read several representations of one offer concurrently, bounded by
     /// `max_bytes` each and `timeout` overall.
     fn read_mimes(
-        &self,
+        &mut self,
         offer: &Offer,
         mimes: &[String],
         max_bytes: usize,
@@ -478,14 +523,28 @@ impl Clipboard {
 
         // A thread whose source never closes the pipe is left behind; it ends
         // when the source closes it or exits.
+        //
+        // While waiting, keep dispatching Wayland events: the source may itself
+        // be reading a selection *we* own, and serving it needs our event loop.
+        // Blocking here would deadlock both sides until the timeout.
         let deadline = Instant::now() + timeout;
         let mut results: Vec<Option<Vec<u8>>> = vec![None; mimes.len()];
-        for _ in 0..started {
+        let mut received = 0;
+        while received < started {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(remaining) {
-                Ok((idx, Ok(data))) => results[idx] = Some(data),
-                Ok((idx, Err(e))) => skipped.push((mimes[idx].clone(), e)),
-                Err(_) => break,
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining.min(Duration::from_millis(5))) {
+                Ok((idx, result)) => {
+                    received += 1;
+                    match result {
+                        Ok(data) => results[idx] = Some(data),
+                        Err(e) => skipped.push((mimes[idx].clone(), e)),
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => self.pump(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
 

@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use qlip_proto::{Notification, Request, Response, RpcError, method};
+use qlip_proto::{Notification, Request, Response, RpcError, SubscribeParams, method};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -61,7 +61,8 @@ async fn connection(stream: UnixStream, daemon: Arc<Daemon>) -> std::io::Result<
         }
     });
 
-    let mut subscribed = false;
+    let mut forwarder: Option<tokio::task::JoinHandle<()>> = None;
+    let mut ui_guard: Option<UiGuard> = None;
     let mut buf = Vec::new();
     loop {
         buf.clear();
@@ -85,9 +86,12 @@ async fn connection(stream: UnixStream, daemon: Arc<Daemon>) -> std::io::Result<
             }
         };
         let result = if req.method == method::SUBSCRIBE {
-            if !subscribed {
-                subscribed = true;
-                tokio::spawn(forward(daemon.subscribe(), out_tx.clone()));
+            let p: SubscribeParams = serde_json::from_value(req.params).unwrap_or_default();
+            if forwarder.is_none() {
+                forwarder = Some(tokio::spawn(forward(daemon.subscribe(), out_tx.clone())));
+            }
+            if p.ui && ui_guard.is_none() {
+                ui_guard = Some(UiGuard::new(Arc::clone(&daemon)));
             }
             Ok(json!({ "subscribed": true }))
         } else {
@@ -102,9 +106,31 @@ async fn connection(stream: UnixStream, daemon: Arc<Daemon>) -> std::io::Result<
             send(&out_tx, &resp);
         }
     }
+    // The client hung up: stop forwarding events (the forwarder holds a sender,
+    // which would otherwise keep the writer alive until the next event).
+    drop(ui_guard);
+    if let Some(f) = forwarder {
+        f.abort();
+    }
     drop(out_tx);
     let _ = writer.await;
     Ok(())
+}
+
+/// Counts a connected popup UI for as long as its connection lives.
+struct UiGuard(Arc<Daemon>);
+
+impl UiGuard {
+    fn new(d: Arc<Daemon>) -> Self {
+        d.ui_clients.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(d)
+    }
+}
+
+impl Drop for UiGuard {
+    fn drop(&mut self) {
+        self.0.ui_clients.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 async fn forward(mut rx: broadcast::Receiver<qlip_proto::DaemonEvent>, out: mpsc::UnboundedSender<String>) {

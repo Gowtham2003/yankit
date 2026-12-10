@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use qlip_proto::{
-    ActivateParams, ClearParams, CountResult, DaemonEvent, IdParams, IdsParams, ListParams, PausedResult, ReadParams,
+    ActivateParams, ClearParams, UiResult, CountResult, DaemonEvent, IdParams, IdsParams, ListParams, PausedResult, ReadParams,
     ReadResult, RpcError, Stats, Target, method,
 };
 use qlip_store::{InsertOutcome, RepData, Store};
@@ -49,6 +49,8 @@ fn same_selection(old: &str, new: &str) -> bool {
 }
 
 pub struct Daemon {
+    /// Connected popup UIs (subscribers with `ui: true`).
+    pub ui_clients: std::sync::atomic::AtomicUsize,
     /// Last timestamp handed out; keeps recency strictly increasing.
     clock: std::sync::atomic::AtomicI64,
     store: Arc<Mutex<Store>>,
@@ -83,6 +85,7 @@ impl Daemon {
         let (events, _) = broadcast::channel(256);
         Arc::new(Self {
             clock: std::sync::atomic::AtomicI64::new(0),
+            ui_clients: std::sync::atomic::AtomicUsize::new(0),
             store: Arc::new(Mutex::new(store)),
             cfg,
             wl,
@@ -266,7 +269,7 @@ impl Daemon {
         if let Ok(Some((id, reps))) = reps {
             tracing::debug!(id, "clipboard emptied; re-offering");
             self.rt.lock().unwrap().clipboard_entry = Some(id);
-            wl.send(Command::Set(Selection::Clipboard, to_reps(reps)));
+            wl.send(Command::Refill(Selection::Clipboard, to_reps(reps)));
         }
     }
 
@@ -346,6 +349,13 @@ impl Daemon {
                     self.emit(DaemonEvent::PausedChanged { paused });
                 }
                 json(PausedResult { paused })
+            }
+            method::UI_TOGGLE | method::UI_SHOW => {
+                let delivered = self.ui_clients.load(std::sync::atomic::Ordering::SeqCst) as u64;
+                if delivered > 0 {
+                    self.emit(if method == method::UI_SHOW { DaemonEvent::UiShow } else { DaemonEvent::UiToggle });
+                }
+                json(UiResult { delivered })
             }
             other => Err(RpcError::new(RpcError::METHOD_NOT_FOUND, format!("unknown method {other:?}"))),
         }

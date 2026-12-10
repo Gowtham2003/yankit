@@ -1,0 +1,19 @@
+use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
+
+fn main() {
+    CxxQtBuilder::new_qml_module(QmlModule::new("dev.qlip").qml_files([
+        QmlFile::from("qml/Main.qml"),
+        QmlFile::from("qml/Theme.qml").singleton(true),
+        QmlFile::from("qml/QlipPanel.qml"),
+        QmlFile::from("qml/EntryRow.qml"),
+        QmlFile::from("qml/PreviewPane.qml"),
+        QmlFile::from("qml/Chip.qml"),
+        QmlFile::from("qml/TonalButton.qml"),
+        QmlFile::from("qml/KindIcon.qml"),
+        QmlFile::from("qml/LayerPopup.qml"),
+        QmlFile::from("qml/PlainPopup.qml"),
+    ]))
+    .qt_module("Quick")
+    .files(["src/model.rs"])
+    .build();
+}

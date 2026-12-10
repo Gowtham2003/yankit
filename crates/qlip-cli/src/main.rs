@@ -7,7 +7,7 @@ use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
     ActivateParams, Client, ClientError, CountResult, Entry, EntrySummary, IdParams, IdsParams, Kind, ListParams,
-    ListResult, Origin, PausedResult, ReadParams, ReadResult, Stats, Target, method,
+    ListResult, Origin, PausedResult, UiResult, ReadParams, ReadResult, Stats, Target, method,
 };
 use serde_json::json;
 
@@ -83,6 +83,10 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
+    /// Show the popup, or hide it if it is open (starts qlip-ui if needed).
+    Toggle,
+    /// Show the popup (starts qlip-ui if needed).
+    Show,
     /// Stop recording the clipboard.
     Pause,
     /// Resume recording.
@@ -227,6 +231,13 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             let r: CountResult = c.call(method::CLEAR, json!({ "keep_pinned": !all }))?;
             eprintln!("deleted {}", r.count);
         }
+        Cmd::Toggle | Cmd::Show => {
+            let m = if matches!(cmd, Cmd::Toggle) { method::UI_TOGGLE } else { method::UI_SHOW };
+            let r: UiResult = c.call(m, json!({}))?;
+            if r.delivered == 0 {
+                launch_ui()?;
+            }
+        }
         Cmd::Pause => {
             let _: PausedResult = c.call(method::PAUSE, json!({}))?;
         }
@@ -258,6 +269,23 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Start `qlip-ui --show` in the background: next to this binary if present, else from PATH.
+fn launch_ui() -> Result<()> {
+    let sibling = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("qlip-ui")));
+    let program = match sibling {
+        Some(p) if p.exists() => p,
+        _ => "qlip-ui".into(),
+    };
+    Command::new(&program)
+        .arg("--show")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+    Ok(())
 }
 
 /// Feed entries to a picker (one `ID<TAB>preview` line each) and copy the chosen one.

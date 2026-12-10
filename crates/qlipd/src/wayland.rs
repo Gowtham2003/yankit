@@ -9,6 +9,8 @@ use tokio::sync::mpsc as tmpsc;
 
 pub enum Command {
     Set(Selection, Vec<Representation>),
+    /// Prevent-empty refill: set only if the selection is still empty.
+    Refill(Selection, Vec<Representation>),
 }
 
 #[derive(Clone)]
@@ -69,6 +71,11 @@ pub fn spawn(opts: ReadOptions) -> Result<(WaylandHandle, tmpsc::UnboundedReceiv
                                 tracing::warn!(?sel, "cannot set selection: {e}");
                             }
                         }
+                        Command::Refill(sel, reps) => match cb.set_if_empty(sel, reps) {
+                            Ok(true) => {}
+                            Ok(false) => tracing::debug!(?sel, "refill skipped: something new was copied"),
+                            Err(e) => tracing::warn!(?sel, "cannot refill selection: {e}"),
+                        },
                     }
                 }
             }
