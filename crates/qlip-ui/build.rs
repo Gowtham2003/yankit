@@ -12,6 +12,10 @@ fn main() {
         QmlFile::from("qml/KindIcon.qml"),
         QmlFile::from("qml/LayerPopup.qml"),
         QmlFile::from("qml/PlainPopup.qml"),
+        QmlFile::from("qml/ActionMenu.qml"),
+        QmlFile::from("qml/ManagerWindow.qml"),
+        QmlFile::from("qml/ManagerRow.qml"),
+        QmlFile::from("qml/ConfirmDialog.qml"),
     ]))
     .qt_module("Quick")
     .files(["src/model.rs"])

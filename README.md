@@ -29,6 +29,7 @@ install -Dm755 target/release/{qlipd,qlip,qlip-ui} -t ~/.local/bin
 ```sh
 qlipd &              # or install data/qlipd.service as a systemd user unit
 qlip toggle          # open/close the popup (starts qlip-ui on first use)
+qlip manager         # history manager window: multi-select, bulk pin/delete, stats, import
 qlip list            # recent history: ID, kind, age, preview
 qlip list -q ssh     # substring search
 qlip list -s         # only mouse selections, if you enabled them (-c: only copies)

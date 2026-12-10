@@ -223,7 +223,7 @@ Rectangle {
                 selectionColor: Theme.primaryContainer
                 selectedTextColor: Theme.fgPrimaryContainer
                 font.pixelSize: 13
-                font.family: pane.kind === "code" || pane.kind === "files" ? Theme.monoFamily : ""
+                font.family: pane.kind === "code" || pane.kind === "files" ? Theme.monoFamily : Qt.application.font.family
 
                 Keys.onPressed: event => {
                     if (!pane.editing)

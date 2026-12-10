@@ -1,7 +1,8 @@
 import QtQuick
 import dev.qlip
 
-// Root object: owns the model, picks the window type, routes show/toggle.
+// Root object: owns the model, picks the window type (popup, or the manager
+// window with --manager), routes show/toggle.
 QtObject {
     id: root
 
@@ -22,6 +23,19 @@ QtObject {
 
     Component.onCompleted: {
         Theme.apply(clips.themeJson);
+        if (clips.manager) {
+            // `--manager`: a normal window instead of the popup.
+            const manager = Qt.createComponent(Qt.resolvedUrl("ManagerWindow.qml"));
+            window = manager.createObject(null, { clips: clips });
+            if (!window) {
+                console.error("qlip: cannot create the manager window:", manager.errorString());
+                Qt.exit(1);
+                return;
+            }
+            clips.start();
+            window.visible = true;
+            return;
+        }
         let component = Qt.createComponent(Qt.resolvedUrl("LayerPopup.qml"));
         if (component.status !== Component.Ready) {
             console.warn("qlip: layer-shell is unavailable; using a normal window.", component.errorString().trim());

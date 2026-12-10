@@ -50,7 +50,7 @@ Item {
         elide: Text.ElideRight
         maximumLineCount: 1
         font.pixelSize: 14
-        font.family: row.kind === "code" ? Theme.monoFamily : ""
+        font.family: row.kind === "code" ? Theme.monoFamily : Qt.application.font.family
         color: row.current ? Theme.fgSecondaryContainer : Theme.fgSurface
     }
 

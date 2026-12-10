@@ -1,0 +1,1100 @@
+import QtQuick
+import QtQuick.Window
+import dev.qlip
+
+// The manager window (`qlip-ui --manager`, DESIGN.md §9.3): a normal
+// top-level window for browsing and bulk-editing the whole history.
+//
+// Selection is kept by entry id, so it survives live updates and rows
+// moving. The "current" entry (shown in the details pane, outlined in the
+// list) is tracked by id too.
+Window {
+    id: win
+    required property ClipModel clips
+
+    title: "qlip — Clipboard history"
+    width: 1100
+    height: 720
+    minimumWidth: 820
+    minimumHeight: 480
+    color: Theme.surface
+    visible: false
+
+    onClosing: Qt.quit()
+
+    // Column widths shared by the header and the rows ("Created" is dropped
+    // when the list gets narrow, so the content keeps most of the width).
+    readonly property bool wideList: listCard.width >= 720
+    readonly property var cols: ({ origin: 76, size: 70, uses: 48, created: wideList ? 112 : 0, lastUsed: 76, pin: 36 })
+
+    readonly property var filters: [
+        { label: "All", value: "" },
+        { label: "Text", value: "text" },
+        { label: "Links", value: "url" },
+        { label: "Code", value: "code" },
+        { label: "Images", value: "image" },
+        { label: "Files", value: "files" },
+        { label: "Colors", value: "color" },
+        { label: "Pinned", value: "pinned" }
+    ]
+    readonly property var origins: [
+        { label: "Any source", value: "" },
+        { label: "Clipboard", value: "clipboard" },
+        { label: "Mouse selection", value: "primary" }
+    ]
+
+    // ------------------------------------------------------------ selection
+    property var selection: ({}) // entry id -> true
+    property int selectedCount: 0
+    property var anchorId: null // where Shift+click ranges start
+    property var currentId: null
+
+    function setSelection(map) {
+        selection = map;
+        selectedCount = Object.keys(map).length;
+    }
+    function selectedIds() {
+        return Object.keys(selection).map(Number);
+    }
+    function idAt(row) {
+        const ids = JSON.parse(clips.idsBetween(row, row));
+        return ids.length > 0 ? ids[0] : null;
+    }
+    function setCurrent(row) {
+        list.currentIndex = row;
+        currentId = row >= 0 ? idAt(row) : null;
+        if (row >= 0)
+            list.positionViewAtIndex(row, ListView.Contain);
+    }
+
+    // A click (or arrow key) on `row` with keyboard `modifiers`.
+    function selectRow(row, modifiers) {
+        if (row < 0 || row >= list.count)
+            return;
+        const id = idAt(row);
+        if (id === null)
+            return;
+        const ctrl = modifiers & Qt.ControlModifier;
+        const shift = modifiers & Qt.ShiftModifier;
+        if (shift) {
+            let from = anchorId !== null ? clips.rowOfId(anchorId) : -1;
+            if (from < 0) {
+                from = row;
+                anchorId = id;
+            }
+            const map = ctrl ? Object.assign({}, selection) : {};
+            for (const i of JSON.parse(clips.idsBetween(from, row)))
+                map[i] = true;
+            setSelection(map);
+        } else if (ctrl) {
+            const map = Object.assign({}, selection);
+            if (map[id])
+                delete map[id];
+            else
+                map[id] = true;
+            setSelection(map);
+            anchorId = id;
+        } else {
+            const map = {};
+            map[id] = true;
+            setSelection(map);
+            anchorId = id;
+        }
+        setCurrent(row);
+    }
+
+    function selectAll() {
+        if (list.count === 0)
+            return;
+        const map = {};
+        for (const i of JSON.parse(clips.idsBetween(0, list.count - 1)))
+            map[i] = true;
+        setSelection(map);
+    }
+
+    function clearSelection() {
+        setSelection({});
+        anchorId = null;
+    }
+
+    // After rows were inserted, removed or reset: drop selected ids that are
+    // gone and find the current entry's new row.
+    function syncAfterChange() {
+        if (selectedCount > 0) {
+            const map = {};
+            for (const i of JSON.parse(clips.presentIds(JSON.stringify(selectedIds()))))
+                map[i] = true;
+            if (Object.keys(map).length !== selectedCount)
+                setSelection(map);
+        }
+        if (currentId !== null) {
+            const row = clips.rowOfId(currentId);
+            if (row < 0)
+                currentId = null;
+            if (list.currentIndex !== row)
+                list.currentIndex = row;
+        } else if (list.currentIndex !== -1) {
+            list.currentIndex = -1;
+        }
+    }
+
+    Connections {
+        target: win.clips
+        function onRowsInserted() {
+            Qt.callLater(win.syncAfterChange);
+        }
+        function onRowsRemoved() {
+            Qt.callLater(win.syncAfterChange);
+        }
+        function onModelReset() {
+            Qt.callLater(win.syncAfterChange);
+        }
+        function onHistoryTouched() {
+            statsTimer.restart();
+        }
+        function onConnectedChanged() {
+            statsTimer.restart();
+        }
+    }
+
+    // ------------------------------------------------------------ operations
+    property string statusText: "" // last successful operation
+    property string errorText: "" // last failed operation
+
+    function report(ok, success) {
+        if (ok) {
+            errorText = "";
+            statusText = success;
+        } else {
+            statusText = "";
+            errorText = clips.opError || "The operation failed";
+        }
+    }
+
+    function deleteSelection() {
+        const ids = selectedIds();
+        if (ids.length === 0)
+            return;
+        // Move on to the first unselected row after (or else before) the selection.
+        const rows = ids.map(i => clips.rowOfId(i)).filter(r => r >= 0);
+        let next = null;
+        if (rows.length > 0) {
+            const lo = Math.min(...rows), hi = Math.max(...rows);
+            for (let r = hi + 1; r < list.count && next === null; r++) {
+                const id = idAt(r);
+                if (!selection[id])
+                    next = id;
+            }
+            for (let r = lo - 1; r >= 0 && next === null; r--) {
+                const id = idAt(r);
+                if (!selection[id])
+                    next = id;
+            }
+        }
+        if (!clips.deleteIds(JSON.stringify(ids))) {
+            report(false);
+            return;
+        }
+        report(true, ids.length === 1 ? "Deleted 1 entry" : "Deleted " + ids.length + " entries");
+        const map = {};
+        if (next !== null)
+            map[next] = true;
+        setSelection(map);
+        anchorId = next;
+        currentId = next;
+        Qt.callLater(syncAfterChange);
+    }
+
+    function pinSelection(pinned) {
+        const ids = selectedIds();
+        if (ids.length === 0)
+            return;
+        const n = ids.length === 1 ? "1 entry" : ids.length + " entries";
+        report(clips.setPinnedIds(JSON.stringify(ids), pinned), (pinned ? "Pinned " : "Unpinned ") + n);
+    }
+
+    function copyCurrent() {
+        // The bulk bar copies the single selected entry; keys copy the current one.
+        const id = selectedCount === 1 ? selectedIds()[0] : currentId;
+        const row = id !== null ? clips.rowOfId(id) : -1;
+        if (row < 0)
+            return;
+        report(clips.activate(row, false), "Copied to the clipboard");
+    }
+
+    function togglePinCurrent() {
+        if (list.currentIndex >= 0)
+            clips.togglePin(list.currentIndex);
+    }
+
+    function setFilter(value) {
+        if (clips.kindFilter === value)
+            return;
+        clips.kindFilter = value;
+        reloadView();
+    }
+    function setOrigin(value) {
+        if (clips.originFilter === value)
+            return;
+        clips.originFilter = value;
+        reloadView();
+    }
+    function reloadView() {
+        clearSelection();
+        currentId = null;
+        clips.reload();
+        list.currentIndex = -1;
+        list.positionViewAtBeginning();
+    }
+
+    Timer {
+        id: searchTimer
+        interval: 120
+        onTriggered: {
+            win.clips.query = search.text;
+            win.reloadView();
+        }
+    }
+
+    // ------------------------------------------------------------ actions menu
+    property bool menuOpen: false
+    property var actionList: []
+
+    function openActions() {
+        if (list.currentIndex < 0 || preview.editing)
+            return;
+        if (menuOpen) {
+            closeMenu();
+            return;
+        }
+        try {
+            actionList = JSON.parse(clips.actions(list.currentIndex));
+        } catch (e) {
+            actionList = [];
+        }
+        if (actionList.length === 0 && clips.opError !== "")
+            report(false);
+        menuOpen = true;
+        actionMenu.open();
+    }
+    function closeMenu() {
+        menuOpen = false;
+        list.forceActiveFocus();
+    }
+    function runAction(index) {
+        const a = actionList[index];
+        if (!a)
+            return;
+        menuOpen = false;
+        report(clips.runAction(list.currentIndex, a.id), a.name + ": done");
+        list.forceActiveFocus();
+    }
+
+    // ------------------------------------------------------------ statistics
+    property var stats: ({})
+
+    function human(n) {
+        n = Number(n) || 0;
+        if (n < 1024)
+            return n + " B";
+        if (n < 1024 * 1024)
+            return (n / 1024).toFixed(1) + " KB";
+        if (n < 1024 * 1024 * 1024)
+            return (n / 1024 / 1024).toFixed(1) + " MB";
+        return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+    }
+    function count(n) {
+        return Number(n || 0).toLocaleString(Qt.locale(), "f", 0);
+    }
+
+    Timer {
+        id: statsTimer
+        interval: 250
+        onTriggered: {
+            try {
+                win.stats = JSON.parse(win.clips.stats());
+            } catch (e) {
+                win.stats = {};
+            }
+        }
+    }
+
+    function startImport() {
+        importDialog.busy = true;
+        importRun.start(); // let the dialog repaint before the blocking call
+    }
+    Timer {
+        id: importRun
+        interval: 50
+        onTriggered: {
+            let r = {};
+            try {
+                r = JSON.parse(win.clips.importKlipper());
+            } catch (e) {
+                r = { error: true };
+            }
+            importDialog.close();
+            if (r.error) {
+                win.report(false);
+            } else {
+                win.report(true, "Klipper import: " + r.imported + " imported, " + r.merged + " merged, " + r.skipped + " skipped, " + (r.expired || 0) + " expired by history limits");
+            }
+            list.forceActiveFocus();
+        }
+    }
+
+    property bool clearKeepPinned: true
+
+    Component.onCompleted: {
+        statsTimer.start();
+        list.forceActiveFocus();
+    }
+
+    // ------------------------------------------------------------ shortcuts
+    readonly property bool modal: importDialog.visible || clearDialog.visible
+    readonly property bool listKeys: !modal && !preview.editing && !search.activeFocus && !menuOpen && clips.connected
+
+    Shortcut {
+        sequences: [StandardKey.Find]
+        enabled: !win.modal && !preview.editing
+        onActivated: {
+            search.forceActiveFocus();
+            search.selectAll();
+        }
+    }
+    Shortcut {
+        sequences: [StandardKey.SelectAll]
+        enabled: win.listKeys
+        onActivated: win.selectAll()
+    }
+    Shortcut {
+        sequences: [StandardKey.Delete]
+        enabled: win.listKeys
+        onActivated: win.deleteSelection()
+    }
+    Shortcut {
+        sequences: [StandardKey.Copy]
+        enabled: win.listKeys
+        onActivated: win.copyCurrent()
+    }
+    Shortcut {
+        sequence: "Ctrl+P"
+        enabled: win.listKeys
+        onActivated: win.togglePinCurrent()
+    }
+    Shortcut {
+        sequence: "Ctrl+E"
+        enabled: !win.modal && !preview.editing && list.currentIndex >= 0
+        onActivated: preview.startEdit()
+    }
+    Shortcut {
+        sequence: "Ctrl+O"
+        enabled: !win.modal && !preview.editing && list.currentIndex >= 0
+        onActivated: win.openActions()
+    }
+    Shortcut {
+        sequence: "Ctrl+Q"
+        enabled: !win.modal && !preview.editing && list.currentIndex >= 0
+        onActivated: preview.toggleQr()
+    }
+    Shortcut {
+        sequence: "Ctrl+W"
+        onActivated: win.close()
+    }
+    Shortcut {
+        sequence: "Esc"
+        enabled: win.listKeys
+        onActivated: {
+            if (preview.qrVisible)
+                preview.qrVisible = false;
+            else if (win.errorText !== "" || win.statusText !== "") {
+                win.errorText = "";
+                win.statusText = "";
+                if (win.selectedCount > 0)
+                    win.clearSelection();
+            } else
+                win.clearSelection();
+        }
+    }
+
+    // ------------------------------------------------------------ layout
+    Item {
+        id: content
+        anchors.fill: parent
+
+        // ---------------------------------------------------------- toolbar
+        Rectangle {
+            id: searchBar
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: 16
+            height: 48
+            radius: height / 2
+            color: Theme.surfaceContainerHigh
+
+            Text {
+                id: searchIcon
+                anchors.left: parent.left
+                anchors.leftMargin: 20
+                anchors.verticalCenter: parent.verticalCenter
+                text: "⌕"
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 20
+            }
+
+            TextInput {
+                id: search
+                anchors.left: searchIcon.right
+                anchors.leftMargin: 12
+                anchors.right: totalText.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                color: Theme.fgSurface
+                selectionColor: Theme.primaryContainer
+                selectedTextColor: Theme.fgPrimaryContainer
+                font.pixelSize: 15
+                clip: true
+                selectByMouse: true
+                onTextEdited: searchTimer.restart()
+
+                Text {
+                    anchors.fill: parent
+                    verticalAlignment: Text.AlignVCenter
+                    visible: search.text === ""
+                    text: "Search clipboard history  (Ctrl+F)"
+                    color: Theme.fgSurfaceVariant
+                    font.pixelSize: 15
+                }
+
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_Escape) {
+                        if (search.text !== "") {
+                            search.text = "";
+                            searchTimer.stop();
+                            searchTimer.triggered();
+                        } else {
+                            list.forceActiveFocus();
+                        }
+                    } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (searchTimer.running) {
+                            searchTimer.stop();
+                            searchTimer.triggered();
+                        }
+                        list.forceActiveFocus();
+                        if (list.currentIndex < 0 && list.count > 0)
+                            win.selectRow(0, 0);
+                    } else {
+                        return;
+                    }
+                    event.accepted = true;
+                }
+            }
+
+            Text {
+                id: totalText
+                anchors.right: parent.right
+                anchors.rightMargin: 20
+                anchors.verticalCenter: parent.verticalCenter
+                text: win.clips.connected ? win.count(win.clips.total) + (win.clips.total === 1 ? " entry" : " entries") + (search.text !== "" || win.clips.kindFilter !== "" || win.clips.originFilter !== "" ? " match" : "") : ""
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 13
+            }
+        }
+
+        Row {
+            id: chips
+            anchors.top: searchBar.bottom
+            anchors.topMargin: 12
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            spacing: 8
+            Repeater {
+                model: win.filters
+                Chip {
+                    required property var modelData
+                    label: modelData.label
+                    selected: win.clips.kindFilter === modelData.value
+                    onClicked: win.setFilter(modelData.value)
+                }
+            }
+        }
+
+        Row {
+            id: originChips
+            anchors.verticalCenter: chips.verticalCenter
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            spacing: 8
+            visible: chips.width + width + 56 < content.width
+            Repeater {
+                model: win.origins
+                Chip {
+                    required property var modelData
+                    label: modelData.label
+                    selected: win.clips.originFilter === modelData.value
+                    onClicked: win.setOrigin(modelData.value)
+                }
+            }
+        }
+
+        // ---------------------------------------------------------- main area
+        Rectangle {
+            id: listCard
+            anchors.top: chips.bottom
+            anchors.topMargin: 12
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            anchors.right: preview.left
+            anchors.rightMargin: 12
+            anchors.bottom: messageBar.visible ? messageBar.top : footer.top
+            anchors.bottomMargin: 12
+            radius: Theme.radiusLarge - 8
+            color: Theme.surfaceContainer
+            clip: true
+
+            // Bulk bar (replaces the column header while entries are selected).
+            Rectangle {
+                id: bulkBar
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 8
+                height: 44
+                radius: height / 2
+                color: win.selectedCount > 0 && win.clips.connected ? Theme.secondaryContainer : "transparent"
+                Behavior on color { ColorAnimation { duration: Theme.animFast } }
+
+                // Column header.
+                Item {
+                    anchors.fill: parent
+                    visible: win.selectedCount === 0 && win.clips.connected
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 62
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Content"
+                        color: Theme.fgSurfaceVariant
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    Row {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        Repeater {
+                            model: [
+                                { t: "Source", w: win.cols.origin, r: false },
+                                { t: "Size", w: win.cols.size, r: true },
+                                { t: "Uses", w: win.cols.uses, r: true },
+                                { t: win.wideList ? "Created" : "", w: win.cols.created, r: false },
+                                { t: "Last used", w: win.cols.lastUsed, r: false },
+                                { t: "★", w: win.cols.pin, r: false }
+                            ]
+                            Text {
+                                required property var modelData
+                                width: modelData.w
+                                text: modelData.t
+                                horizontalAlignment: modelData.t === "★" ? Text.AlignHCenter : (modelData.r ? Text.AlignRight : Text.AlignLeft)
+                                rightPadding: modelData.r ? 16 : 0
+                                color: Theme.fgSurfaceVariant
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                            }
+                        }
+                    }
+                }
+
+                // Selection actions.
+                Item {
+                    anchors.fill: parent
+                    visible: win.selectedCount > 0 && win.clips.connected
+                    Text {
+                        id: clearSel
+                        anchors.left: parent.left
+                        anchors.leftMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "✕"
+                        color: Theme.fgSecondaryContainer
+                        font.pixelSize: 15
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -8
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.clearSelection()
+                        }
+                    }
+                    Text {
+                        anchors.left: clearSel.right
+                        anchors.leftMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: win.count(win.selectedCount) + " selected"
+                        color: Theme.fgSecondaryContainer
+                        font.pixelSize: 14
+                        font.weight: Font.Medium
+                    }
+                    Row {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
+                        TonalButton {
+                            text: "Copy"
+                            enabled: win.selectedCount === 1
+                            color: Theme.surfaceContainerHighest
+                            onClicked: win.copyCurrent()
+                        }
+                        TonalButton {
+                            text: "Pin"
+                            color: Theme.surfaceContainerHighest
+                            onClicked: win.pinSelection(true)
+                        }
+                        TonalButton {
+                            text: "Unpin"
+                            color: Theme.surfaceContainerHighest
+                            onClicked: win.pinSelection(false)
+                        }
+                        TonalButton {
+                            text: "Delete"
+                            danger: true
+                            onClicked: win.deleteSelection()
+                        }
+                    }
+                }
+            }
+
+            ListView {
+                id: list
+                anchors.top: bulkBar.bottom
+                anchors.topMargin: 4
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 8
+                clip: true
+                model: win.clips
+                currentIndex: -1
+                highlightMoveDuration: 0
+                boundsBehavior: Flickable.StopAtBounds
+                cacheBuffer: 480
+                reuseItems: true
+                keyNavigationEnabled: false
+                focus: true
+                // While qlipd is unreachable, hide the stale rows behind the empty state.
+                interactive: win.clips.connected
+                Binding {
+                    target: list.contentItem
+                    property: "visible"
+                    value: win.clips.connected
+                }
+
+                delegate: ManagerRow {
+                    width: ListView.view.width
+                    cols: win.cols
+                    selected: win.selection[entryId] === true
+                    onClicked: mods => {
+                        list.forceActiveFocus();
+                        win.selectRow(index, mods);
+                    }
+                    onDoubleClicked: {
+                        win.selectRow(index, 0);
+                        win.copyCurrent();
+                    }
+                    onPinClicked: win.clips.togglePin(index)
+                }
+
+                Keys.onPressed: event => {
+                    const mods = event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier);
+                    const shift = event.modifiers & Qt.ShiftModifier;
+                    const page = Math.max(1, Math.floor(list.height / 48) - 1);
+                    let target = -1;
+                    const cur = list.currentIndex;
+                    if (event.key === Qt.Key_Down)
+                        target = cur < 0 ? 0 : Math.min(list.count - 1, cur + 1);
+                    else if (event.key === Qt.Key_Up)
+                        target = Math.max(0, cur - 1);
+                    else if (event.key === Qt.Key_PageDown)
+                        target = Math.min(list.count - 1, Math.max(cur, 0) + page);
+                    else if (event.key === Qt.Key_PageUp)
+                        target = Math.max(0, cur - page);
+                    else if (event.key === Qt.Key_Home)
+                        target = 0;
+                    else if (event.key === Qt.Key_End)
+                        target = list.count - 1;
+                    else if (event.key === Qt.Key_Space && cur >= 0) {
+                        win.selectRow(cur, Qt.ControlModifier);
+                        event.accepted = true;
+                        return;
+                    } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && cur >= 0) {
+                        win.copyCurrent();
+                        event.accepted = true;
+                        return;
+                    } else
+                        return;
+                    if (target >= 0) {
+                        // Ctrl+arrow moves without selecting; Shift extends.
+                        if (mods & Qt.ControlModifier && !shift)
+                            win.setCurrent(target);
+                        else
+                            win.selectRow(target, shift ? Qt.ShiftModifier : 0);
+                    }
+                    event.accepted = true;
+                }
+
+                // Scroll indicator (draggable).
+                Rectangle {
+                    visible: win.clips.connected && list.contentHeight > list.height
+                    anchors.right: parent.right
+                    anchors.rightMargin: 2
+                    width: 6
+                    radius: 3
+                    color: Theme.outlineVariant
+                    opacity: scrollDrag.pressed || scrollDrag.containsMouse ? 1 : 0.7
+                    y: list.visibleArea.yPosition * list.height
+                    height: Math.max(24, list.visibleArea.heightRatio * list.height)
+                    MouseArea {
+                        id: scrollDrag
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        hoverEnabled: true
+                        property real startY
+                        property real startContentY
+                        onPressed: mouse => {
+                            startY = mapToItem(list, mouse.x, mouse.y).y;
+                            startContentY = list.contentY;
+                        }
+                        onPositionChanged: mouse => {
+                            if (!pressed)
+                                return;
+                            const dy = mapToItem(list, mouse.x, mouse.y).y - startY;
+                            const maxY = list.contentHeight - list.height + list.originY;
+                            list.contentY = Math.max(list.originY, Math.min(maxY, startContentY + dy / list.visibleArea.heightRatio));
+                        }
+                    }
+                }
+
+                // Empty states.
+                Column {
+                    anchors.centerIn: parent
+                    spacing: 10
+                    visible: list.count === 0 || !win.clips.connected
+                    width: Math.min(parent.width - 48, 420)
+                    Text {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: !win.clips.connected ? "⚠" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.originFilter !== "" ? "⌕" : "▤")
+                        color: Theme.fgSurfaceVariant
+                        font.pixelSize: 40
+                    }
+                    Text {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: !win.clips.connected ? "qlipd is not running" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.originFilter !== "" ? "No matches" : "Nothing copied yet")
+                        color: Theme.fgSurface
+                        font.pixelSize: 18
+                        font.weight: Font.Medium
+                    }
+                    Text {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: !win.clips.connected ? "Start it with “qlipd &” (or enable its systemd user service). This window reconnects automatically." : (search.text !== "" ? "Try fewer or shorter words." : "Copied text, links, images and files show up here.")
+                        color: Theme.fgSurfaceVariant
+                        font.pixelSize: 13
+                        lineHeight: 1.15
+                    }
+                }
+            }
+        }
+
+        PreviewPane {
+            id: preview
+            clips: win.clips
+            anchors.top: chips.bottom
+            anchors.topMargin: 12
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.bottom: listCard.bottom
+            width: Math.round(Math.min(420, Math.max(300, content.width * 0.28)))
+            color: Theme.surfaceContainer
+            clip: true
+            row: list.currentIndex
+            item: win.clips.connected ? list.currentItem : null
+            onCopyRequested: {
+                win.report(win.clips.activate(list.currentIndex, false), "Copied to the clipboard");
+            }
+            onPinRequested: win.togglePinCurrent()
+            onDeleteRequested: {
+                if (win.currentId === null)
+                    return;
+                const map = {};
+                map[win.currentId] = true;
+                win.setSelection(map);
+                win.deleteSelection();
+            }
+            onActionsRequested: win.openActions()
+            onFocusRequested: list.forceActiveFocus()
+            onEdited: newRow => {
+                if (newRow >= 0)
+                    win.selectRow(newRow, 0);
+                else {
+                    win.clearSelection();
+                    win.currentId = null;
+                }
+                win.report(true, "Saved the edited entry");
+            }
+        }
+
+        ActionMenu {
+            id: actionMenu
+            visible: win.menuOpen
+            actions: win.actionList
+            x: preview.x + preview.width - width - 12
+            y: preview.y + preview.height - height - 104
+            onRun: index => win.runAction(index)
+            onDismissed: win.closeMenu()
+            onFocusLost: win.menuOpen = false
+        }
+
+        // ---------------------------------------------------------- messages
+        Rectangle {
+            id: messageBar
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: footer.top
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
+            anchors.bottomMargin: 4
+            readonly property bool isError: win.errorText !== ""
+            visible: isError || win.statusText !== ""
+            height: msgText.implicitHeight + 16
+            radius: Theme.radiusSmall + 4
+            color: isError ? Theme.errorContainer : Theme.secondaryContainer
+            Text {
+                id: msgText
+                anchors.left: parent.left
+                anchors.right: msgClose.left
+                anchors.leftMargin: 16
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                text: messageBar.isError ? win.errorText : win.statusText
+                color: messageBar.isError ? Theme.fgErrorContainer : Theme.fgSecondaryContainer
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+            }
+            Text {
+                id: msgClose
+                anchors.right: parent.right
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                text: "✕"
+                color: msgText.color
+                font.pixelSize: 13
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -8
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        win.errorText = "";
+                        win.statusText = "";
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------- footer
+        Item {
+            id: footer
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: 20
+            anchors.rightMargin: 16
+            height: 56
+
+            Row {
+                id: statsRow
+                anchors.left: parent.left
+                anchors.right: footerButtons.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 10
+                clip: true
+
+                Rectangle {
+                    // Recording indicator.
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: win.clips.connected
+                    width: recLabel.implicitWidth + 36
+                    height: 26
+                    radius: 13
+                    color: win.clips.paused ? Theme.errorContainer : Theme.tertiaryContainer
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 8
+                        height: 8
+                        radius: 4
+                        color: win.clips.paused ? Theme.fgErrorContainer : Theme.fgTertiaryContainer
+                    }
+                    Text {
+                        id: recLabel
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: win.clips.paused ? "Paused" : "Recording"
+                        color: win.clips.paused ? Theme.fgErrorContainer : Theme.fgTertiaryContainer
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: statsRow.width - x
+                    elide: Text.ElideRight
+                    text: {
+                        if (!win.clips.connected)
+                            return "Not connected to qlipd";
+                        const s = win.stats;
+                        if (s.entries === undefined)
+                            return "";
+                        return [
+                            win.count(s.entries) + " entries",
+                            win.count(s.pinned) + " pinned",
+                            win.human(s.total_bytes) + " content",
+                            win.human(s.db_bytes + s.blob_bytes) + " on disk",
+                            s.protocol === "none" ? "no clipboard protocol" : s.protocol
+                        ].join("  ·  ");
+                    }
+                    color: Theme.fgSurfaceVariant
+                    font.pixelSize: 12
+                }
+            }
+
+            Row {
+                id: footerButtons
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+                TonalButton {
+                    text: win.clips.paused ? "Resume recording" : "Pause recording"
+                    enabled: win.clips.connected
+                    onClicked: win.report(win.clips.pauseRecording(!win.clips.paused), win.clips.paused ? "Recording paused" : "Recording resumed")
+                }
+                TonalButton {
+                    text: "Import from Klipper…"
+                    enabled: win.clips.connected
+                    onClicked: importDialog.open()
+                }
+                TonalButton {
+                    text: "Clear history…"
+                    danger: true
+                    enabled: win.clips.connected
+                    onClicked: {
+                        win.clearKeepPinned = true;
+                        clearDialog.open();
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------- dialogs
+        ConfirmDialog {
+            id: importDialog
+            title: "Import from Klipper?"
+            text: "Copies the history of KDE's clipboard (Klipper) from ~/.local/share/klipper into qlip. Entries qlip already has are merged, not duplicated, and Klipper's own history is left unchanged."
+            confirmText: "Import"
+            onAccepted: win.startImport()
+            onRejected: {
+                close();
+                list.forceActiveFocus();
+            }
+        }
+
+        ConfirmDialog {
+            id: clearDialog
+            title: "Clear clipboard history?"
+            text: "This permanently deletes entries from qlip's history."
+            confirmText: win.clearKeepPinned ? "Clear unpinned" : "Clear everything"
+            danger: true
+            onAccepted: {
+                const keep = win.clearKeepPinned;
+                const ok = win.clips.clear(keep);
+                close();
+                win.clearSelection();
+                win.currentId = null;
+                win.report(ok, keep ? "Cleared the history (pinned entries kept)" : "Cleared the whole history");
+                list.forceActiveFocus();
+            }
+            onRejected: {
+                close();
+                list.forceActiveFocus();
+            }
+
+            Repeater {
+                model: [
+                    { keep: true, label: "Keep pinned entries", sub: "Delete everything except pinned entries" },
+                    { keep: false, label: "Delete everything", sub: "Pinned entries are deleted too" }
+                ]
+                Rectangle {
+                    id: option
+                    required property var modelData
+                    readonly property bool chosen: win.clearKeepPinned === modelData.keep
+                    width: parent ? parent.width : 0
+                    height: 56
+                    radius: Theme.radiusMedium
+                    color: chosen ? Theme.secondaryContainer : (optArea.containsMouse ? Theme.surfaceContainerHighest : "transparent")
+                    Rectangle {
+                        id: radio
+                        anchors.left: parent.left
+                        anchors.leftMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 20
+                        height: 20
+                        radius: 10
+                        color: "transparent"
+                        border.width: 2
+                        border.color: option.chosen ? Theme.primary : Theme.outline
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 10
+                            height: 10
+                            radius: 5
+                            color: Theme.primary
+                            visible: option.chosen
+                        }
+                    }
+                    Column {
+                        anchors.left: radio.right
+                        anchors.leftMargin: 14
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+                        Text {
+                            text: option.modelData.label
+                            color: option.chosen ? Theme.fgSecondaryContainer : Theme.fgSurface
+                            font.pixelSize: 14
+                            font.weight: Font.Medium
+                        }
+                        Text {
+                            text: option.modelData.sub
+                            color: option.chosen ? Theme.fgSecondaryContainer : Theme.fgSurfaceVariant
+                            font.pixelSize: 12
+                        }
+                    }
+                    MouseArea {
+                        id: optArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: win.clearKeepPinned = option.modelData.keep
+                    }
+                }
+            }
+        }
+    }
+}

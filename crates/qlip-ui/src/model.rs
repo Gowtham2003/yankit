@@ -36,6 +36,12 @@ pub mod qobject {
         #[qproperty(bool, start_visible)]
         /// Message of the last failed edit / action (empty after a success).
         #[qproperty(QString, op_error)]
+        /// "" (any), "clipboard" or "primary" (mouse selections).
+        #[qproperty(QString, origin_filter)]
+        /// Started as the manager window (`--manager`): not a `qlip toggle` target.
+        #[qproperty(bool, manager)]
+        /// Whether qlipd's recording is paused (kept current by events).
+        #[qproperty(bool, paused)]
         type ClipModel = super::ClipModelRust;
     }
 
@@ -116,6 +122,40 @@ pub mod qobject {
         #[qinvokable]
         fn qr_source(self: &ClipModel, row: i32) -> QString;
 
+        /// Row of entry `id` among the loaded rows, or -1.
+        #[qinvokable]
+        fn row_of_id(self: &ClipModel, id: i64) -> i32;
+        /// Ids of the loaded rows `from..=to` (clamped), as a JSON array.
+        #[qinvokable]
+        fn ids_between(self: &ClipModel, from: i32, to: i32) -> QString;
+        /// The ids of the JSON array `ids` that are still loaded, as a JSON array.
+        #[qinvokable]
+        fn present_ids(self: &ClipModel, ids: &QString) -> QString;
+        /// Delete the entries in the JSON array `ids` with one `delete` call.
+        /// False on failure, with the message in `op_error`.
+        #[qinvokable]
+        fn delete_ids(self: Pin<&mut ClipModel>, ids: &QString) -> bool;
+        /// Pin (or unpin) every entry in the JSON array `ids`.
+        #[qinvokable]
+        fn set_pinned_ids(self: Pin<&mut ClipModel>, ids: &QString, pinned: bool) -> bool;
+        /// qlipd's `stats` as a JSON object ("{}" if unavailable); also
+        /// refreshes `paused`.
+        #[qinvokable]
+        fn stats(self: Pin<&mut ClipModel>) -> QString;
+        /// Pause or resume recording.
+        #[qinvokable]
+        fn pause_recording(self: Pin<&mut ClipModel>, paused: bool) -> bool;
+        /// Import Klipper's history (default location). Returns the
+        /// `ImportResult` as JSON, or `{"error": "..."}`.
+        #[qinvokable]
+        fn import_klipper(self: Pin<&mut ClipModel>) -> QString;
+        /// Clear the history (all of it unless `keep_pinned`).
+        #[qinvokable]
+        fn clear(self: Pin<&mut ClipModel>, keep_pinned: bool) -> bool;
+
+        /// The history or recording state changed (refresh statistics).
+        #[qsignal]
+        fn history_touched(self: Pin<&mut ClipModel>);
         /// A UI request from `qlip toggle` / `qlip show`.
         #[qsignal]
         fn toggle_requested(self: Pin<&mut ClipModel>);
@@ -127,15 +167,15 @@ pub mod qobject {
 }
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    ActionsResult, ActivateParams, Client, ClientError, EditParams, Entry, EntrySummary, IdParams, IdsParams, Kind,
-    ListParams, ListResult, Notification, ReadParams, ReadResult, RunActionParams, RunActionResult, SubscribeParams,
-    Target, method,
+    ActionsResult, ActivateParams, ClearParams, Client, ClientError, EditParams, Entry, EntrySummary, IdParams,
+    IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin, PausedResult,
+    ReadParams, ReadResult, RunActionParams, RunActionResult, Stats, SubscribeParams, Target, method,
 };
 
 const PAGE: u32 = 200;
@@ -153,6 +193,9 @@ mod role {
     pub const SIZE: i32 = 0x106;
     pub const THUMB: i32 = 0x107;
     pub const USES: i32 = 0x108;
+    pub const ORIGIN: i32 = 0x109;
+    pub const CREATED: i32 = 0x10a;
+    pub const LAST_USED: i32 = 0x10b;
 }
 
 pub struct ClipModelRust {
@@ -164,6 +207,9 @@ pub struct ClipModelRust {
     theme_json: QString,
     start_visible: bool,
     op_error: QString,
+    origin_filter: QString,
+    manager: bool,
+    paused: bool,
 
     items: Vec<EntrySummary>,
     /// Request connection used from the Qt thread (reconnected on demand).
@@ -171,6 +217,9 @@ pub struct ClipModelRust {
     /// Image sources by entry id (data: URLs are costly to rebuild).
     images: RefCell<HashMap<i64, String>>,
     started: bool,
+    /// Rows are being removed: views must not fetch pages in between, as
+    /// offsets and the total are only consistent again afterwards.
+    removing: bool,
 }
 
 impl Default for ClipModelRust {
@@ -184,10 +233,14 @@ impl Default for ClipModelRust {
             theme_json: QString::from(crate::theme::load().as_str()),
             start_visible: std::env::args().any(|a| a == "--show"),
             op_error: QString::default(),
+            origin_filter: QString::default(),
+            manager: std::env::args().any(|a| a == "--manager"),
+            paused: false,
             items: Vec::new(),
             client: RefCell::new(None),
             images: RefCell::new(HashMap::new()),
             started: false,
+            removing: false,
         }
     }
 }
@@ -221,7 +274,15 @@ impl ClipModelRust {
             query: (!query.trim().is_empty()).then_some(query),
             kinds: Kind::parse(&filter).into_iter().collect(),
             pinned: (filter == "pinned").then_some(true),
-            origin: None,
+            origin: self.origin(),
+        }
+    }
+
+    fn origin(&self) -> Option<Origin> {
+        match self.origin_filter.to_string().as_str() {
+            "clipboard" => Some(Origin::Clipboard),
+            "primary" => Some(Origin::Primary),
+            _ => None,
         }
     }
 
@@ -229,6 +290,9 @@ impl ClipModelRust {
     fn matches_view(&self, e: &EntrySummary) -> bool {
         if !self.query.to_string().trim().is_empty() {
             return false; // search results are only refreshed by reload()
+        }
+        if self.origin().is_some_and(|o| o != e.origin) {
+            return false;
         }
         match self.kind_filter.to_string().as_str() {
             "" => true,
@@ -274,6 +338,14 @@ fn human(n: i64) -> String {
     }
 }
 
+fn json_qs(v: &impl serde::Serialize) -> QString {
+    QString::from(serde_json::to_string(v).unwrap_or_default().as_str())
+}
+
+fn parse_ids(ids: &QString) -> Vec<i64> {
+    serde_json::from_str(&ids.to_string()).unwrap_or_default()
+}
+
 fn qs(s: &str) -> QVariant {
     QVariant::from(&QString::from(s))
 }
@@ -293,6 +365,12 @@ impl qobject::ClipModel {
             role::SIZE => qs(&human(e.size_bytes)),
             role::USES => QVariant::from(&e.use_count),
             role::THUMB if e.kind == Kind::Image => qs(&self.image_for(e.id)),
+            role::ORIGIN => qs(match e.origin {
+                Origin::Clipboard => "clipboard",
+                Origin::Primary => "primary",
+            }),
+            role::CREATED => QVariant::from(&(e.created_at as f64)),
+            role::LAST_USED => QVariant::from(&(e.last_used_at as f64)),
             _ => QVariant::default(),
         }
     }
@@ -309,6 +387,9 @@ impl qobject::ClipModel {
             (role::SIZE, "sizeText"),
             (role::THUMB, "thumb"),
             (role::USES, "uses"),
+            (role::ORIGIN, "origin"),
+            (role::CREATED, "createdMs"),
+            (role::LAST_USED, "lastUsedMs"),
         ] {
             roles.insert(id, QByteArray::from(name));
         }
@@ -320,7 +401,7 @@ impl qobject::ClipModel {
     }
 
     fn can_fetch_more(&self, parent: &QModelIndex) -> bool {
-        !parent.is_valid() && (self.items.len() as i32) < self.total
+        !parent.is_valid() && !self.removing && (self.items.len() as i32) < self.total
     }
 
     fn fetch_more(mut self: Pin<&mut Self>, _parent: &QModelIndex) {
@@ -344,7 +425,7 @@ impl qobject::ClipModel {
             return;
         }
         self.as_mut().rust_mut().get_mut().started = true;
-        spawn_subscriber(self.qt_thread());
+        spawn_subscriber(self.qt_thread(), !self.manager);
         self.reload();
     }
 
@@ -404,9 +485,10 @@ impl qobject::ClipModel {
 
     fn remove(mut self: Pin<&mut Self>, row: i32) {
         let Some(id) = self.id_at(row) else { return };
-        // The daemon's entries_removed event removes the row.
-        if let Err(e) = self.call::<serde_json::Value>(method::DELETE, IdsParams { ids: vec![id] }) {
-            self.as_mut().set_failure(&e);
+        // Removed here, not on the entries_removed event (see delete_ids).
+        match self.call::<serde_json::Value>(method::DELETE, IdsParams { ids: vec![id] }) {
+            Ok(_) => self.remove_ids(&HashSet::from([id])),
+            Err(e) => self.as_mut().set_failure(&e),
         }
     }
 
@@ -526,22 +608,30 @@ impl qobject::ClipModel {
         match n.method.as_str() {
             "entry_added" | "entry_updated" => {
                 let Ok(entry) = serde_json::from_value::<EntrySummary>(n.params["entry"].clone()) else { return };
-                self.upsert(entry, n.method == "entry_added");
+                self.as_mut().upsert(entry, n.method == "entry_added");
+                self.history_touched();
             }
             "entries_removed" => {
                 let ids: Vec<i64> = serde_json::from_value(n.params["ids"].clone()).unwrap_or_default();
-                for id in ids {
-                    if let Some(row) = self.row_of(id) {
-                        self.as_mut().remove_row(row);
-                        let total = self.total - 1;
-                        self.as_mut().set_total(total.max(0));
+                {
+                    let mut images = self.images.borrow_mut();
+                    for id in &ids {
+                        images.remove(id);
                     }
-                    self.images.borrow_mut().remove(&id);
                 }
+                self.as_mut().remove_ids(&ids.into_iter().collect());
+                self.history_touched();
             }
             "history_changed" => {
                 self.images.borrow_mut().clear();
-                self.reload();
+                self.as_mut().reload();
+                self.history_touched();
+            }
+            "paused_changed" => {
+                if let Some(p) = n.params["paused"].as_bool() {
+                    self.as_mut().set_paused(p);
+                }
+                self.history_touched();
             }
             "ui_toggle" => self.toggle_requested(),
             "ui_show" => self.show_requested(),
@@ -591,9 +681,145 @@ impl qobject::ClipModel {
         unsafe { self.as_mut().end_remove_rows() };
     }
 
+    /// Remove the loaded rows whose ids are in `ids`, in contiguous runs.
+    fn remove_ids(mut self: Pin<&mut Self>, ids: &HashSet<i64>) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut removed = 0;
+        self.as_mut().rust_mut().get_mut().removing = true;
+        let mut row = self.items.len();
+        while row > 0 {
+            if !ids.contains(&self.items[row - 1].id) {
+                row -= 1;
+                continue;
+            }
+            let end = row; // exclusive
+            while row > 0 && ids.contains(&self.items[row - 1].id) {
+                row -= 1;
+            }
+            unsafe { self.as_mut().begin_remove_rows(&QModelIndex::default(), row as i32, end as i32 - 1) };
+            self.as_mut().rust_mut().get_mut().items.drain(row..end);
+            unsafe { self.as_mut().end_remove_rows() };
+            removed += end - row;
+        }
+        self.as_mut().rust_mut().get_mut().removing = false;
+        if removed > 0 {
+            let total = (self.total - removed as i32).max(0);
+            self.as_mut().set_total(total);
+            // Views fetch more when scrolled to the end; refill a short list here.
+            if self.items.len() < PAGE as usize && self.can_fetch_more(&QModelIndex::default()) {
+                self.fetch_more(&QModelIndex::default());
+            }
+        }
+    }
+
+    fn row_of_id(&self, id: i64) -> i32 {
+        self.row_of(id).map_or(-1, |r| r as i32)
+    }
+
+    fn ids_between(&self, from: i32, to: i32) -> QString {
+        let (a, b) = (from.min(to).max(0) as usize, from.max(to).max(0) as usize);
+        let ids: Vec<i64> = self.items.iter().skip(a).take((b + 1).saturating_sub(a)).map(|e| e.id).collect();
+        json_qs(&ids)
+    }
+
+    fn present_ids(&self, ids: &QString) -> QString {
+        let wanted: HashSet<i64> = parse_ids(ids).into_iter().collect();
+        let ids: Vec<i64> = self.items.iter().map(|e| e.id).filter(|id| wanted.contains(id)).collect();
+        json_qs(&ids)
+    }
+
+    /// Record the outcome of a management call in `op_error`.
+    fn op_result<T>(mut self: Pin<&mut Self>, r: Result<T, ClientError>) -> Option<T> {
+        match r {
+            Ok(v) => {
+                self.set_op_error(QString::default());
+                Some(v)
+            }
+            Err(e) => {
+                if matches!(e, ClientError::Connect(..) | ClientError::Io(_)) {
+                    self.as_mut().set_failure(&e);
+                }
+                self.set_op_error(QString::from(e.to_string().as_str()));
+                None
+            }
+        }
+    }
+
+    fn delete_ids(mut self: Pin<&mut Self>, ids: &QString) -> bool {
+        let ids = parse_ids(ids);
+        if ids.is_empty() {
+            return true;
+        }
+        let r = self.call::<serde_json::Value>(method::DELETE, IdsParams { ids: ids.clone() });
+        if self.as_mut().op_result(r).is_none() {
+            return false;
+        }
+        // Remove the rows now rather than on the entries_removed event: a page
+        // fetched in between would already miss them and the total would be
+        // counted down twice. The event then finds nothing left to remove.
+        self.remove_ids(&ids.into_iter().collect());
+        true
+    }
+
+    fn set_pinned_ids(mut self: Pin<&mut Self>, ids: &QString, pinned: bool) -> bool {
+        let m = if pinned { method::PIN } else { method::UNPIN };
+        for id in parse_ids(ids) {
+            // entry_updated events update the rows.
+            let r = self.call::<EntrySummary>(m, IdParams { id });
+            if self.as_mut().op_result(r).is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn stats(mut self: Pin<&mut Self>) -> QString {
+        match self.call::<Stats>(method::STATS, serde_json::json!({})) {
+            Ok(st) => {
+                self.as_mut().set_paused(st.paused);
+                json_qs(&st)
+            }
+            Err(_) => QString::from("{}"),
+        }
+    }
+
+    fn pause_recording(mut self: Pin<&mut Self>, paused: bool) -> bool {
+        let m = if paused { method::PAUSE } else { method::RESUME };
+        let r = self.call::<PausedResult>(m, serde_json::json!({}));
+        match self.as_mut().op_result(r) {
+            Some(p) => {
+                self.set_paused(p.paused);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn import_klipper(self: Pin<&mut Self>) -> QString {
+        let r = self.call::<ImportResult>(method::IMPORT_KLIPPER, ImportParams { path: None });
+        match self.op_result(r) {
+            Some(res) => json_qs(&res),
+            None => json_qs(&serde_json::json!({ "error": "failed" })),
+        }
+    }
+
+    fn clear(mut self: Pin<&mut Self>, keep_pinned: bool) -> bool {
+        let r = self.call::<serde_json::Value>(method::CLEAR, ClearParams { keep_pinned });
+        if self.as_mut().op_result(r).is_none() {
+            return false;
+        }
+        // Rows not loaded yet were removed too; start over for a correct total.
+        self.as_mut().images.borrow_mut().clear();
+        self.reload();
+        true
+    }
+
     fn on_connection(mut self: Pin<&mut Self>, up: bool) {
         if up {
-            self.reload(); // catch up on anything missed while disconnected
+            self.as_mut().reload(); // catch up on anything missed while disconnected
+            self.history_touched();
         } else {
             self.as_mut().set_connected(false);
             self.set_error_text(QString::from("Lost connection to qlipd; retrying…"));
@@ -631,7 +857,7 @@ fn qr_data_url(text: &str) -> Option<String> {
 
 /// Keep a `subscribe` connection open (reconnecting with backoff) and queue
 /// every event onto the Qt thread.
-fn spawn_subscriber(qt: cxx_qt::CxxQtThread<qobject::ClipModel>) {
+fn spawn_subscriber(qt: cxx_qt::CxxQtThread<qobject::ClipModel>, ui: bool) {
     std::thread::Builder::new()
         .name("qlip-subscribe".into())
         .spawn(move || {
@@ -639,7 +865,7 @@ fn spawn_subscriber(qt: cxx_qt::CxxQtThread<qobject::ClipModel>) {
             loop {
                 let session = (|| -> Result<(), ClientError> {
                     let mut c = Client::connect()?;
-                    let _: serde_json::Value = c.call(method::SUBSCRIBE, SubscribeParams { ui: true })?;
+                    let _: serde_json::Value = c.call(method::SUBSCRIBE, SubscribeParams { ui })?;
                     if !was_up {
                         let _ = qt.queue(|m| m.on_connection(true));
                     }
