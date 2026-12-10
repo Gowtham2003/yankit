@@ -11,6 +11,8 @@ pub enum Command {
     Set(Selection, Vec<Representation>),
     /// Prevent-empty refill: set only if the selection is still empty.
     Refill(Selection, Vec<Representation>),
+    /// New settings: what to read from now on.
+    Options(ReadOptions),
 }
 
 #[derive(Clone)]
@@ -36,7 +38,7 @@ pub enum WlMessage {
     Fatal(String),
 }
 
-pub fn spawn(opts: ReadOptions) -> Result<(WaylandHandle, tmpsc::UnboundedReceiver<WlMessage>), qlip_wayland::Error> {
+pub fn spawn(mut opts: ReadOptions) -> Result<(WaylandHandle, tmpsc::UnboundedReceiver<WlMessage>), qlip_wayland::Error> {
     let mut cb = Clipboard::connect()?;
     let protocol = match cb.protocol() {
         qlip_wayland::Protocol::Ext => "ext-data-control-v1".to_owned(),
@@ -76,6 +78,7 @@ pub fn spawn(opts: ReadOptions) -> Result<(WaylandHandle, tmpsc::UnboundedReceiv
                             Ok(false) => tracing::debug!(?sel, "refill skipped: something new was copied"),
                             Err(e) => tracing::warn!(?sel, "cannot refill selection: {e}"),
                         },
+                        Command::Options(o) => opts = o,
                     }
                 }
             }

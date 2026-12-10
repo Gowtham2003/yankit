@@ -25,8 +25,9 @@ pub struct Action {
 pub enum Run {
     /// Open the URL or the first file with the desktop's default app.
     Open,
-    /// Replace the text with `f(text)` as a new entry, and copy it.
-    Transform(fn(&str) -> String),
+    /// Replace the text with `apply(text)` as a new entry, and copy it.
+    /// `changes` is a cheap test for whether `apply` would change anything.
+    Transform { apply: fn(&str) -> String, changes: fn(&str) -> bool },
     Command { command: String, output: ActionOutput },
 }
 
@@ -48,10 +49,30 @@ pub enum ActionError {
     Timeout,
     #[error("the command printed nothing")]
     NoOutput,
+    #[error("the command printed more than {0} bytes")]
+    TooMuchOutput(usize),
+    #[error("the text is too large for %s or $QLIP_TEXT ({} KiB at most); read it from stdin", ENV_TEXT_LIMIT >> 10)]
+    TextTooLarge,
 }
+
+/// Larger texts are not put in `$QLIP_TEXT`: Linux limits one environment
+/// string (and one argument) to 128 KiB.
+pub const ENV_TEXT_LIMIT: usize = 100 << 10;
 
 fn join_lines(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn joinable(t: &str) -> bool {
+    let mut prev_space = true; // leading whitespace counts as a change
+    for c in t.chars() {
+        let space = c.is_whitespace();
+        if space && (c != ' ' || prev_space) {
+            return true;
+        }
+        prev_space = space;
+    }
+    prev_space && !t.is_empty()
 }
 
 /// Build the action list: built-ins first, then the configured ones.
@@ -66,10 +87,25 @@ pub fn build(configured: &[ActionConfig]) -> Result<Vec<Action>, String> {
     };
     let mut actions = vec![
         builtin("open", "Open", vec![Kind::Url, Kind::Files], Run::Open),
-        builtin("trim", "Trim whitespace", text_kinds.clone(), Run::Transform(|t| t.trim().to_owned())),
-        builtin("join-lines", "Join lines", text_kinds.clone(), Run::Transform(join_lines)),
-        builtin("upper", "UPPER CASE", text_kinds.clone(), Run::Transform(str::to_uppercase)),
-        builtin("lower", "lower case", text_kinds, Run::Transform(str::to_lowercase)),
+        builtin(
+            "trim",
+            "Trim whitespace",
+            text_kinds.clone(),
+            Run::Transform { apply: |t| t.trim().to_owned(), changes: |t| t.trim().len() != t.len() },
+        ),
+        builtin("join-lines", "Join lines", text_kinds.clone(), Run::Transform { apply: join_lines, changes: joinable }),
+        builtin(
+            "upper",
+            "UPPER CASE",
+            text_kinds.clone(),
+            Run::Transform { apply: str::to_uppercase, changes: |t| t.chars().any(char::is_lowercase) },
+        ),
+        builtin(
+            "lower",
+            "lower case",
+            text_kinds,
+            Run::Transform { apply: str::to_lowercase, changes: |t| t.chars().any(char::is_uppercase) },
+        ),
     ];
     for (i, a) in configured.iter().enumerate() {
         let regex = a
@@ -101,7 +137,7 @@ impl Action {
         }
         match (&self.run, text) {
             (Run::Open, Some(_)) => true,
-            (Run::Transform(f), Some(t)) => f(t) != t,
+            (Run::Transform { changes, .. }, Some(t)) => changes(t),
             (Run::Command { .. }, Some(t)) => self.regex.as_ref().is_none_or(|r| r.is_match(t)),
             // Without text only kind-filtered commands without a regex apply (images).
             (Run::Command { .. }, None) => self.regex.is_none() && !self.kinds.is_empty(),
@@ -110,22 +146,29 @@ impl Action {
     }
 
     /// Run for entry `id` (exported to commands as `$QLIP_ID`, so they can
-    /// fetch other representations with `qlip get`).
-    pub async fn run(&self, id: i64, text: &str) -> Result<Outcome, ActionError> {
+    /// fetch other representations with `qlip get`). `max_output` caps what
+    /// an `output = "copy"` command may print.
+    pub async fn run(&self, id: i64, text: &str, max_output: usize) -> Result<Outcome, ActionError> {
         match &self.run {
-            Run::Transform(f) => Ok(Outcome::Copy(f(text))),
+            Run::Transform { apply, .. } => Ok(Outcome::Copy(apply(text))),
             Run::Open => {
                 let target = open_target(text).ok_or_else(|| ActionError::Spawn("nothing to open".into()))?;
                 spawn_detached(tokio::process::Command::new("xdg-open").arg(target))?;
                 Ok(Outcome::Nothing)
             }
             Run::Command { command, output } => {
+                let env_ok = text.len() <= ENV_TEXT_LIMIT && !text.contains('\0');
+                let script = expand(command);
+                if !env_ok && script.contains("$QLIP_TEXT") {
+                    return Err(ActionError::TextTooLarge);
+                }
                 let mut cmd = tokio::process::Command::new("sh");
-                cmd.arg("-c")
-                    .arg(expand(command, text))
-                    .env("QLIP_TEXT", text)
-                    .env("QLIP_ID", id.to_string())
-                    .stdin(std::process::Stdio::piped());
+                cmd.arg("-c").arg(&script).env("QLIP_ID", id.to_string()).stdin(std::process::Stdio::piped());
+                if env_ok {
+                    cmd.env("QLIP_TEXT", text);
+                } else {
+                    cmd.env_remove("QLIP_TEXT");
+                }
                 match output {
                     ActionOutput::Ignore => {
                         let mut child = cmd
@@ -137,27 +180,37 @@ impl Action {
                         Ok(Outcome::Nothing)
                     }
                     ActionOutput::Copy => {
+                        // Its own process group, so a timeout kills pipelines too.
                         let mut child = cmd
                             .stdout(std::process::Stdio::piped())
                             .stderr(std::process::Stdio::piped())
+                            .process_group(0)
                             .kill_on_drop(true)
                             .spawn()
                             .map_err(|e| ActionError::Spawn(format!("sh: {e}")))?;
                         feed_stdin(&mut child, text.to_owned());
-                        let out = tokio::time::timeout(COMMAND_TIMEOUT, child.wait_with_output())
-                            .await
-                            .map_err(|_| ActionError::Timeout)?
-                            .map_err(|e| ActionError::Spawn(e.to_string()))?;
-                        if !out.status.success() {
-                            let err = String::from_utf8_lossy(&out.stderr);
+                        let pgid = child.id();
+                        let result = tokio::time::timeout(COMMAND_TIMEOUT, collect(&mut child, max_output)).await;
+                        let result = match result {
+                            Ok(r) => r,
+                            Err(_) => Err(ActionError::Timeout),
+                        };
+                        if result.is_err()
+                            && let Some(pgid) = pgid.and_then(|p| rustix::process::Pid::from_raw(p as i32))
+                        {
+                            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+                        }
+                        let (status, stdout, stderr) = result?;
+                        if !status.success() {
+                            let err = String::from_utf8_lossy(&stderr);
                             let err = err.trim();
                             return Err(ActionError::Failed(if err.is_empty() {
-                                out.status.to_string()
+                                status.to_string()
                             } else {
                                 err.chars().take(300).collect()
                             }));
                         }
-                        let text = String::from_utf8_lossy(&out.stdout);
+                        let text = String::from_utf8_lossy(&stdout);
                         let text = text.strip_suffix('\n').unwrap_or(&text);
                         if text.trim().is_empty() {
                             return Err(ActionError::NoOutput);
@@ -170,11 +223,57 @@ impl Action {
     }
 }
 
+/// Wait for the command to exit while reading at most `max` bytes of stdout
+/// (and a little stderr). Output still open after the exit (a background
+/// grandchild holding the pipe) gets a short grace period, not the timeout.
+async fn collect(
+    child: &mut tokio::process::Child,
+    max: usize,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), ActionError> {
+    use tokio::io::AsyncReadExt;
+    let mut stdout = child.stdout.take().expect("piped").take(max as u64 + 1);
+    let mut stderr = child.stderr.take().expect("piped").take(4096);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = {
+        let read_out = stdout.read_to_end(&mut out);
+        let read_err = stderr.read_to_end(&mut err);
+        tokio::pin!(read_out, read_err);
+        let (mut out_done, mut err_done) = (false, false);
+        let status = loop {
+            tokio::select! {
+                r = &mut read_out, if !out_done => {
+                    out_done = true;
+                    if r.unwrap_or(0) > max {
+                        return Err(ActionError::TooMuchOutput(max));
+                    }
+                }
+                _ = &mut read_err, if !err_done => err_done = true,
+                s = child.wait() => break s.map_err(|e| ActionError::Spawn(e.to_string()))?,
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_millis(200), async {
+            if !out_done {
+                let _ = (&mut read_out).await;
+            }
+            if !err_done {
+                let _ = (&mut read_err).await;
+            }
+        })
+        .await;
+        status
+    };
+    if out.len() > max {
+        return Err(ActionError::TooMuchOutput(max));
+    }
+    Ok((status, out, err))
+}
+
 fn feed_stdin(child: &mut tokio::process::Child, text: String) {
     if let Some(mut stdin) = child.stdin.take() {
         // A command that ignores stdin closes it early; that is not an error.
+        // A grandchild that keeps stdin open must not pin this task forever.
         tokio::spawn(async move {
-            let _ = stdin.write_all(text.as_bytes()).await;
+            let _ = tokio::time::timeout(COMMAND_TIMEOUT, stdin.write_all(text.as_bytes())).await;
         });
     }
 }
@@ -190,36 +289,60 @@ fn spawn_detached(cmd: &mut tokio::process::Command) -> Result<(), ActionError> 
     Ok(())
 }
 
-/// The URL in a URL entry, or the first URI of a file list.
-fn open_target(text: &str) -> Option<&str> {
-    text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))
+/// The URL in a URL entry, or the first URI of a file list. `www.` links get
+/// a scheme, or xdg-open would take them for file names.
+fn open_target(text: &str) -> Option<String> {
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?;
+    Some(if first.starts_with("www.") { format!("https://{first}") } else { first.to_owned() })
 }
 
-/// Replace `%s` with the quoted text and `%%` with `%` (Klipper's syntax).
-pub fn expand(command: &str, text: &str) -> String {
-    let mut out = String::with_capacity(command.len());
+/// Klipper's placeholders: `%s` becomes the text and `%%` becomes `%`. The
+/// text itself is never spliced into the script, only a reference to
+/// `$QLIP_TEXT`, quoted for where `%s` sits (bare, in `"…"` or in `'…'`), so
+/// it is one word and cannot inject shell code.
+pub fn expand(command: &str) -> String {
+    #[derive(PartialEq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+    let mut out = String::with_capacity(command.len() + 16);
+    let mut quote = Quote::None;
     let mut chars = command.chars();
     while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('s') => out.push_str(&shell_quote(text)),
-            Some('%') => out.push('%'),
-            Some(other) => {
-                out.push('%');
-                out.push(other);
+        match c {
+            '%' => match chars.next() {
+                Some('s') => out.push_str(match quote {
+                    Quote::None => "\"$QLIP_TEXT\"",
+                    Quote::Double => "$QLIP_TEXT",
+                    Quote::Single => "'\"$QLIP_TEXT\"'",
+                }),
+                Some('%') => out.push('%'),
+                Some(other) => {
+                    out.push('%');
+                    out.push(other);
+                }
+                None => out.push('%'),
+            },
+            '\\' if quote != Quote::Single => {
+                out.push(c);
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
             }
-            None => out.push('%'),
+            '\'' if quote != Quote::Double => {
+                quote = if quote == Quote::Single { Quote::None } else { Quote::Single };
+                out.push(c);
+            }
+            '"' if quote != Quote::Single => {
+                quote = if quote == Quote::Double { Quote::None } else { Quote::Double };
+                out.push(c);
+            }
+            _ => out.push(c),
         }
     }
     out
-}
-
-/// Quote for `sh`: `'…'`, with embedded quotes as `'\''`.
-pub fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
@@ -249,26 +372,68 @@ mod tests {
     }
 
     #[test]
-    fn quoting() {
-        assert_eq!(shell_quote("it's"), r"'it'\''s'");
-        assert_eq!(expand("echo %s %%s 100% %", "a b"), "echo 'a b' %s 100% %");
+    fn placeholders() {
+        assert_eq!(expand("echo %s %%s 100% %"), "echo \"$QLIP_TEXT\" %s 100% %");
+        assert_eq!(expand("a \"x %s\" 'y %s' \\' %s"), "a \"x $QLIP_TEXT\" 'y '\"$QLIP_TEXT\"'' \\' \"$QLIP_TEXT\"");
+        assert_eq!(open_target("www.kde.org").as_deref(), Some("https://www.kde.org"));
+        assert_eq!(open_target("# c\nfile:///a\nfile:///b").as_deref(), Some("file:///a"));
+        assert!(joinable("a\nb") && joinable(" a") && joinable("a ") && joinable("a  b"));
+        assert!(!joinable("a b c") && !joinable(""));
     }
 
     #[tokio::test]
     async fn commands_and_transforms() {
         let a = build(&[
-            cfg("rev", None, vec![], "printf %s \"$QLIP_TEXT\" | rev", ActionOutput::Copy),
+            cfg("rev", None, vec![], "printf %%s \"$QLIP_TEXT\" | rev", ActionOutput::Copy),
             cfg("arg", None, vec![], "printf '[%%s]' %s", ActionOutput::Copy),
             cfg("stdin", None, vec![], "tr a-z A-Z", ActionOutput::Copy),
             cfg("fail", None, vec![], "echo nope >&2; exit 3", ActionOutput::Copy),
         ])
         .unwrap();
         let by = |id: &str| a.iter().find(|x| x.id == id).unwrap();
-        assert_eq!(by("builtin:join-lines").run(1, " a\n b ").await.unwrap(), Outcome::Copy("a b".into()));
-        assert_eq!(by("config:0").run(1, "abc").await.unwrap(), Outcome::Copy("cba".into()));
-        assert_eq!(by("config:1").run(1, "it's $HOME").await.unwrap(), Outcome::Copy("[it's $HOME]".into()));
-        assert_eq!(by("config:2").run(1, "abc").await.unwrap(), Outcome::Copy("ABC".into()));
-        let e = by("config:3").run(1, "x").await.unwrap_err();
+        assert_eq!(by("builtin:join-lines").run(1, " a\n b ", 100).await.unwrap(), Outcome::Copy("a b".into()));
+        assert_eq!(by("config:0").run(1, "abc", 100).await.unwrap(), Outcome::Copy("cba".into()));
+        assert_eq!(by("config:1").run(1, "it's $HOME", 100).await.unwrap(), Outcome::Copy("[it's $HOME]".into()));
+        assert_eq!(by("config:2").run(1, "abc", 100).await.unwrap(), Outcome::Copy("ABC".into()));
+        let e = by("config:3").run(1, "x", 100).await.unwrap_err();
         assert_eq!(e.to_string(), "the command failed: nope");
+    }
+
+    #[tokio::test]
+    async fn text_cannot_inject_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("pwned");
+        let evil = format!("$(touch {m}) `touch {m}` '; touch {m}; '\" ; touch {m}; \"", m = marker.display());
+        for command in ["printf '%%s' %s", "printf '%%s' '%s'", "printf '%%s' \"%s\""] {
+            let a = build(&[cfg("x", None, vec![], command, ActionOutput::Copy)]).unwrap();
+            let out = a.last().unwrap().run(1, &evil, 1 << 20).await;
+            assert!(!marker.exists(), "{command} ran code from the text");
+            assert_eq!(out.unwrap(), Outcome::Copy(evil.clone()), "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn limits() {
+        let a = build(&[
+            cfg("yes", None, vec![], "yes", ActionOutput::Copy),
+            cfg("bg", None, vec![], "sleep 60 & echo done", ActionOutput::Copy),
+            cfg("count", None, vec![], "wc -c | tr -d ' '", ActionOutput::Copy),
+            cfg("env", None, vec![], "printf %%s %s", ActionOutput::Copy),
+        ])
+        .unwrap();
+        let by = |id: &str| a.iter().find(|x| x.id == id).unwrap();
+        let e = by("config:0").run(1, "", 1000).await.unwrap_err();
+        assert!(matches!(e, ActionError::TooMuchOutput(1000)), "{e}");
+
+        // A background grandchild holding stdout must not turn success into a timeout.
+        let t = std::time::Instant::now();
+        assert_eq!(by("config:1").run(1, "", 100).await.unwrap(), Outcome::Copy("done".into()));
+        assert!(t.elapsed() < Duration::from_secs(5));
+
+        // Text over the environment limit still reaches stdin...
+        let big = "x".repeat(ENV_TEXT_LIMIT * 3);
+        assert_eq!(by("config:2").run(1, &big, 100).await.unwrap(), Outcome::Copy(big.len().to_string()));
+        // ...but cannot be used through %s.
+        assert!(matches!(by("config:3").run(1, &big, 1 << 20).await, Err(ActionError::TextTooLarge)));
     }
 }

@@ -6,4 +6,5 @@ pub mod daemon;
 pub mod import;
 pub mod ingest;
 pub mod server;
+pub mod settings;
 pub mod wayland;

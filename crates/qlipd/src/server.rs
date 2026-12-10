@@ -12,7 +12,8 @@ use tokio::sync::{broadcast, mpsc};
 use crate::daemon::Daemon;
 
 /// Largest request line accepted (requests are small; this bounds memory).
-const MAX_LINE: usize = 1 << 20;
+/// Room for an `edit` of `max_text_size` text even if JSON escaping grows it.
+const MAX_LINE: usize = 64 << 20;
 
 pub fn bind(path: &Path) -> std::io::Result<UnixListener> {
     use std::os::unix::fs::PermissionsExt;

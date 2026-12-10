@@ -38,8 +38,9 @@ fn main() {
 }
 
 fn run(args: Args) -> Result<(), String> {
-    let cfg = match args.config.or_else(Config::default_path) {
-        Some(path) => Config::load(&path)?,
+    let config_path = args.config.or_else(Config::default_path);
+    let cfg = match &config_path {
+        Some(path) => Config::load(path)?,
         None => Config::default(),
     };
     qlipd::actions::build(&cfg.actions)?; // reject a bad regex at startup
@@ -61,12 +62,7 @@ fn run(args: Args) -> Result<(), String> {
     let (wl, wl_rx) = if args.no_wayland {
         (None, None)
     } else {
-        let opts = qlip_wayland::ReadOptions {
-            max_bytes: cfg.history.max_text_size.max(cfg.history.max_image_size) as usize,
-            // `sync = "both"` follows the selection even when it is not recorded.
-            primary: !cfg.history.ignore_primary || cfg.history.sync == qlipd::config::Sync::Both,
-            ..Default::default()
-        };
+        let opts = cfg.read_options();
         let (h, rx) = wayland::spawn(opts).map_err(|e| e.to_string())?;
         tracing::info!(protocol = %h.protocol, primary = h.supports_primary, "watching the clipboard");
         (Some(h), Some(rx))
@@ -78,6 +74,7 @@ fn run(args: Args) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let result = rt.block_on(async move {
         let daemon = Daemon::new(store, cfg, wl);
+        daemon.set_config_path(config_path);
         let listener = server::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
         tracing::info!(socket = %socket.display(), data = %data_dir.display(), "qlipd ready");
         tokio::spawn(server::serve(listener, Arc::clone(&daemon)));
@@ -90,6 +87,16 @@ fn run(args: Args) -> Result<(), String> {
         };
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .map_err(|e| e.to_string())?;
+        // SIGHUP re-reads config.toml (e.g. after editing it by hand).
+        let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).map_err(|e| e.to_string())?;
+        let reloader = Arc::clone(&daemon);
+        tokio::spawn(async move {
+            while hup.recv().await.is_some() {
+                if let Err(e) = reloader.reload_config() {
+                    tracing::error!("cannot reload settings: {e}");
+                }
+            }
+        });
         let outcome = tokio::select! {
             r = ingest => r,
             _ = tokio::signal::ctrl_c() => Ok(()),

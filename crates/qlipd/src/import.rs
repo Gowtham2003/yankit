@@ -56,10 +56,29 @@ fn keep_wanted(reps: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
 
 // ------------------------------------------------------------ history3.sqlite
 
-fn sqlite(db: &Path) -> rusqlite::Result<Vec<Item>> {
-    use rusqlite::OpenFlags;
-    let conn = rusqlite::Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    let data_dir = db.with_file_name("data");
+/// Read from a private copy of the database and its WAL: SQLite would
+/// otherwise create `-wal`/`-shm` files next to Klipper's database even when
+/// opened read-only, and could hit SQLITE_BUSY while Klipper writes.
+fn sqlite(db: &Path) -> Result<Vec<Item>, String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let copy = tmp.path().join("history3.sqlite");
+    std::fs::copy(db, &copy).map_err(|e| e.to_string())?;
+    for side in ["-wal", "-shm"] {
+        let mut from = db.as_os_str().to_owned();
+        from.push(side);
+        let mut to = copy.as_os_str().to_owned();
+        to.push(side);
+        match std::fs::copy(&from, &to) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", Path::new(&from).display())),
+        }
+    }
+    read_sqlite(&copy, &db.with_file_name("data")).map_err(|e| e.to_string())
+}
+
+fn read_sqlite(db: &Path, data_dir: &Path) -> rusqlite::Result<Vec<Item>> {
+    let conn = rusqlite::Connection::open(db)?;
     let mut entries = conn.prepare(
         "SELECT uuid, added_time, last_used_time, text, coalesce(starred, 0) FROM main ORDER BY added_time DESC",
     )?;
@@ -167,8 +186,21 @@ impl<'a> Stream<'a> {
 }
 
 /// Parse `history2.lst`. Its items carry no timestamps, so they get
-/// `newest_ms`, `newest_ms - 1`, … to keep their order.
+/// `newest_ms`, `newest_ms - 1`, … to keep their order. Like Klipper, a
+/// damaged item ends the list but keeps the items before it.
 pub fn history2(file: &[u8], newest_ms: i64) -> Result<Vec<Item>, ParseError> {
+    let mut items = Vec::new();
+    match history2_into(file, newest_ms, &mut items) {
+        Err(e) if !items.is_empty() => {
+            tracing::warn!("history2.lst: {e} after {} items; importing those", items.len());
+            Ok(items)
+        }
+        Err(e) => Err(e),
+        Ok(()) => Ok(items),
+    }
+}
+
+fn history2_into(file: &[u8], newest_ms: i64, items: &mut Vec<Item>) -> Result<(), ParseError> {
     let mut outer = Stream { data: file, pos: 0 };
     let crc = outer.u32()?;
     let body = outer.bytes()?;
@@ -177,7 +209,6 @@ pub fn history2(file: &[u8], newest_ms: i64) -> Result<Vec<Item>, ParseError> {
     }
     let mut s = Stream { data: body, pos: 0 };
     let _version = s.bytes()?; // e.g. "6.2.5\0"
-    let mut items = Vec::new();
     while !s.at_end() {
         let kind = s.string()?;
         let reps = match kind.as_str() {
@@ -207,7 +238,7 @@ pub fn history2(file: &[u8], newest_ms: i64) -> Result<Vec<Item>, ParseError> {
         let t = newest_ms - items.len() as i64;
         items.push(Item { reps, created_ms: t, last_used_ms: t, pinned: false });
     }
-    Ok(items)
+    Ok(())
 }
 
 /// CRC-32 (IEEE), as `KZip`/zlib compute it for Klipper's checksum.
@@ -272,7 +303,13 @@ mod tests {
         let mut damaged = file.clone();
         *damaged.last_mut().unwrap() ^= 1;
         assert!(matches!(history2(&damaged, 0), Err(ParseError::Checksum)));
-        assert!(matches!(history2(&file[..20], 0), Err(ParseError::Eof)));
+        assert!(matches!(history2(&file[..20], 0), Err(ParseError::Checksum | ParseError::Eof)));
+
+        // A damaged item keeps the ones before it (the checksum is valid here).
+        let mut body2 = body.clone();
+        body2.extend(qstring("mystery"));
+        let file2 = [crc32(&body2).to_be_bytes().to_vec(), qbytes(&body2)].concat();
+        assert_eq!(history2(&file2, 1000).unwrap().len(), 3);
     }
 
     #[test]
@@ -301,7 +338,10 @@ mod tests {
         std::fs::write(dir.path().join("data/b/d1"), png()).unwrap();
         std::fs::write(dir.path().join("data/b/d2"), b"1").unwrap();
 
+        let before: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         let items = klipper(dir.path()).unwrap();
+        let after: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(before, after, "nothing is written next to Klipper's files");
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].reps, [("image/png".to_owned(), png())]);
         assert_eq!((items[0].created_ms, items[0].last_used_ms, items[0].pinned), (300_000, 300_000, false));

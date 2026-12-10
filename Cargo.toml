@@ -30,6 +30,7 @@ regex = "1"
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
 toml = "1"
+toml_edit = "0.25"
 dirs = "7"
 tempfile = "3"
 qlip-proto = { path = "crates/qlip-proto" }

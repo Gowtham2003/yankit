@@ -91,8 +91,9 @@ in `history3.sqlite`: timestamps and stars (as pins) are imported too. Plasma 5 
 Plasma 6.0–6.2 use `history2.lst`, which has no timestamps, so those entries get the
 file's modification time and keep their order. Entries already in qlip are merged
 rather than duplicated. The usual filters and size limits apply, so some entries may be
-skipped; the command prints how many were imported, merged and skipped. History limits
-such as `max_entries` still apply to the result.
+skipped. History limits such as `max_entries` and `max_age` still apply, so old Klipper
+entries can be dropped right away; the command prints how many were imported, merged,
+skipped and dropped by those limits.
 
 Klipper also keeps clipboard history and re-offers the clipboard. qlip handles Klipper's
 re-offers, but running only one of them avoids duplicate work. To use qlip alone, remove
@@ -118,8 +119,19 @@ max_image_size    = "50MiB"
 sync              = "off"    # "to_selection" or "both"; see below
 ```
 
-The file is read when qlipd starts; restart it after a change. qlipd refuses to start if
-the file is invalid (for example a bad `regex`).
+Changes apply without a restart. Change settings with `qlip config` (or the settings
+page, once it lands); it edits the file in place and keeps your comments:
+
+```sh
+qlip config                              # effective settings (JSON; sizes in bytes, max_age in seconds)
+qlip config set history.max_age 30d
+qlip config set history.sync to_selection
+qlip config reset history.max_age        # remove the key: back to the default
+```
+
+After editing the file by hand, run `qlip config reload` (or `systemctl --user reload
+qlipd`, which sends it `SIGHUP`). An invalid file is refused and the current settings stay;
+at startup an invalid file (for example a bad `regex`) stops qlipd.
 
 ### Highlights and sync
 
@@ -163,12 +175,16 @@ command = "kate --stdin"
   `image`, `files`, `other`). An action with `kinds` and no `regex` can apply to
   entries without text, such as images.
 - `command`: run with `sh -c`. The entry's text is on stdin and in `$QLIP_TEXT`, and its
-  ID in `$QLIP_ID` (so `qlip get "$QLIP_ID" --mime image/png` works). `%s` is replaced
-  by the shell-quoted text and `%%` by `%`, so write `%%s` for a literal `%s`
-  (for example in `printf`).
+  ID in `$QLIP_ID` (so `qlip get "$QLIP_ID" --mime image/png` works). `%s` stands for
+  the text as one word, bare or inside `"…"` or `'…'`; copied text can never run as
+  shell code. `%%` is a literal `%`, so write `%%s` for a literal `%s` (for example in
+  `printf`). Text over 100 KiB is only on stdin: `$QLIP_TEXT` and `%s` are then not
+  available (Linux limits each environment string to 128 KiB).
 - `output`: `"ignore"` (default) starts the command and leaves it running.
   `"copy"` waits up to 30 s and stores its output as a new entry, then copies it. One
-  trailing newline is removed. A non-zero exit or empty output is reported as an error.
+  trailing newline is removed. A non-zero exit, empty output, or output larger than
+  `max_text_size` is reported as an error; on a timeout the whole command (pipelines
+  included) is stopped.
 
 Data lives in `~/.local/share/qlip/` (`qlip.db`, plus `blobs/` for large items).
 Clipboard content that a password manager marks as secret (`x-kde-passwordManagerHint`)

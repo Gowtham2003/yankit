@@ -347,6 +347,27 @@ pub struct RunActionParams {
     pub action: String,
 }
 
+/// `config.get` / `config.set` / `config.reload` result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigResult {
+    /// The config file the daemon reads and writes, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The effective settings: `{history: {...}, privacy: {...}, actions: [...]}`.
+    /// Sizes are bytes, `max_age` is seconds (0 = keep forever).
+    pub config: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigSetParams {
+    /// `{section: {key: value}}`; `null` removes the key (back to its default).
+    #[serde(default)]
+    pub values: serde_json::Value,
+    /// Replace every `[[actions]]` entry with these, if given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<serde_json::Value>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunActionResult {
     /// The entry the action produced and copied, if it produces one.
@@ -368,6 +389,10 @@ pub struct ImportResult {
     pub merged: u64,
     /// Empty, unreadable or filtered out (secrets, size limits, whitespace).
     pub skipped: u64,
+    /// Imported but at once removed by the history limits (`max_age`,
+    /// `max_entries`, `max_total_size`); not counted in `imported`.
+    #[serde(default)]
+    pub expired: u64,
 }
 
 /// Events pushed to subscribers. Serialized with the method name in `event`.
@@ -380,6 +405,8 @@ pub enum DaemonEvent {
     PausedChanged { paused: bool },
     /// Many entries changed at once (import): reload any list you show.
     HistoryChanged,
+    /// The daemon's settings changed (`config.set`, `config.reload`, SIGHUP).
+    ConfigChanged,
     /// Show the popup if hidden, hide it if shown (sent to UI subscribers).
     UiToggle,
     UiShow,
@@ -416,6 +443,9 @@ pub mod method {
     pub const ACTIONS: &str = "actions";
     pub const RUN_ACTION: &str = "run_action";
     pub const IMPORT_KLIPPER: &str = "import.klipper";
+    pub const CONFIG_GET: &str = "config.get";
+    pub const CONFIG_SET: &str = "config.set";
+    pub const CONFIG_RELOAD: &str = "config.reload";
     pub const UI_TOGGLE: &str = "ui.toggle";
     pub const UI_SHOW: &str = "ui.show";
 }

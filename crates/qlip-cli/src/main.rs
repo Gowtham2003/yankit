@@ -6,7 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
-    ActionsResult, ActivateParams, Client, ClientError, CountResult, EditParams, Entry, EntrySummary, IdParams,
+    ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PausedResult, ReadParams, ReadResult,
     RunActionParams, RunActionResult, Stats, Target, UiResult, method,
 };
@@ -111,6 +111,13 @@ enum Cmd {
     Toggle,
     /// Show the popup (starts qlip-ui if needed).
     Show,
+    /// Open the history manager window (bulk delete/pin, stats, Klipper import).
+    Manager,
+    /// Show or change qlipd's settings (config.toml; comments are kept).
+    Config {
+        #[command(subcommand)]
+        cmd: Option<ConfigCmd>,
+    },
     /// Stop recording the clipboard.
     Pause,
     /// Resume recording.
@@ -181,6 +188,25 @@ fn main() -> ExitCode {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Print the effective settings as JSON (the default).
+    Show,
+    /// Print the config file's path.
+    Path,
+    /// Set SECTION.KEY to VALUE, e.g. `history.max_age 30d` or `history.sync to_selection`.
+    Set { key: String, value: String },
+    /// Remove SECTION.KEY from the file, so it takes its default.
+    Reset { key: String },
+    /// Re-read config.toml after editing it by hand.
+    Reload,
+}
+
+fn config_patch(key: &str, value: serde_json::Value) -> Result<serde_json::Value> {
+    let (section, name) = key.split_once('.').ok_or("use SECTION.KEY, e.g. history.max_entries")?;
+    Ok(json!({ "values": { section: { name: value } } }))
+}
+
 /// Edit `text` in $VISUAL/$EDITOR (default vi) through a private temp file.
 fn edit_in_editor(text: &str) -> Result<String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -199,6 +225,11 @@ fn edit_in_editor(text: &str) -> Result<String> {
 }
 
 fn run(cmd: Cmd) -> Result<ExitCode> {
+    // The manager shows its own "qlipd is not running" state, so it needs no connection here.
+    if matches!(cmd, Cmd::Manager) {
+        launch_ui("--manager")?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut c = Client::connect()?;
     match cmd {
         Cmd::List { query, limit, offset, kind, pinned, origin, json } => {
@@ -279,7 +310,14 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 None => {
                     let e: Entry = c.call(method::GET, IdParams { id })?;
                     let old = e.text.ok_or("this entry has no text to edit")?;
-                    let new = edit_in_editor(&old)?;
+                    let mut new = edit_in_editor(&old)?;
+                    // vi and nano end saved files with a newline; don't add one the text lacked.
+                    if !old.ends_with('\n') && new.ends_with('\n') {
+                        new.pop();
+                        if new.ends_with('\r') && !old.ends_with('\r') {
+                            new.pop();
+                        }
+                    }
                     if new == old {
                         eprintln!("unchanged");
                         return Ok(ExitCode::SUCCESS);
@@ -313,12 +351,37 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             let path = path.map(|p| std::path::absolute(p).map(|p| p.to_string_lossy().into_owned())).transpose()?;
             let r: ImportResult = c.call(method::IMPORT_KLIPPER, ImportParams { path })?;
             eprintln!("imported {}, merged {} already in qlip, skipped {}", r.imported, r.merged, r.skipped);
+            if r.expired > 0 {
+                eprintln!("{} more were dropped at once by the history limits (max_age, max_entries, max_total_size)", r.expired);
+            }
+        }
+        Cmd::Manager => unreachable!("handled before connecting"),
+        Cmd::Config { cmd } => {
+            let r: ConfigResult = match cmd.unwrap_or(ConfigCmd::Show) {
+                ConfigCmd::Show => c.call(method::CONFIG_GET, json!({}))?,
+                ConfigCmd::Path => {
+                    let r: ConfigResult = c.call(method::CONFIG_GET, json!({}))?;
+                    println!("{}", r.path.as_deref().unwrap_or("(none)"));
+                    return Ok(ExitCode::SUCCESS);
+                }
+                ConfigCmd::Set { key, value } => {
+                    // Numbers and booleans as such; anything else ("30d", "both") as a string.
+                    let v = serde_json::from_str::<serde_json::Value>(&value)
+                        .ok()
+                        .filter(|v| v.is_number() || v.is_boolean())
+                        .unwrap_or(serde_json::Value::String(value));
+                    c.call(method::CONFIG_SET, config_patch(&key, v)?)?
+                }
+                ConfigCmd::Reset { key } => c.call(method::CONFIG_SET, config_patch(&key, serde_json::Value::Null)?)?,
+                ConfigCmd::Reload => c.call(method::CONFIG_RELOAD, json!({}))?,
+            };
+            println!("{}", serde_json::to_string_pretty(&r.config)?);
         }
         Cmd::Toggle | Cmd::Show => {
             let m = if matches!(cmd, Cmd::Toggle) { method::UI_TOGGLE } else { method::UI_SHOW };
             let r: UiResult = c.call(m, json!({}))?;
             if r.delivered == 0 {
-                launch_ui()?;
+                launch_ui("--show")?;
             }
         }
         Cmd::Pause => {
@@ -355,14 +418,15 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
 }
 
 /// Start `qlip-ui --show` in the background: next to this binary if present, else from PATH.
-fn launch_ui() -> Result<()> {
+/// Start qlip-ui (the binary next to this one, else from PATH) with `mode`.
+fn launch_ui(mode: &str) -> Result<()> {
     let sibling = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("qlip-ui")));
     let program = match sibling {
         Some(p) if p.exists() => p,
         _ => "qlip-ui".into(),
     };
     Command::new(&program)
-        .arg("--show")
+        .arg(mode)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

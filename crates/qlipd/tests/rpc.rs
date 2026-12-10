@@ -299,7 +299,7 @@ fn import_klipper_history3() {
     let mut c = h.client();
     let r: qlip_proto::ImportResult =
         c.call(method::IMPORT_KLIPPER, json!({ "path": k.path().to_str().unwrap() })).unwrap();
-    assert_eq!(r, qlip_proto::ImportResult { imported: 2, merged: 1, skipped: 1 });
+    assert_eq!(r, qlip_proto::ImportResult { imported: 2, merged: 1, skipped: 1, expired: 0 });
 
     let all: ListResult = c.call(method::LIST, json!({})).unwrap();
     assert_eq!(previews(&all), ["already here", "https://kde.org", "old note"]);
@@ -308,4 +308,89 @@ fn import_klipper_history3() {
 
     let err = c.call::<qlip_proto::ImportResult>(method::IMPORT_KLIPPER, json!({ "path": "/nonexistent" })).unwrap_err();
     assert!(matches!(err, ClientError::Rpc(RpcError { code: RpcError::IMPORT_FAILED, .. })));
+}
+
+#[test]
+fn edit_refuses_non_text_entries() {
+    let h = Harness::new(Config::default());
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89";
+    h.capture(Selection::Clipboard, &[("image/png", png)]);
+    let mut c = h.client();
+    let id = c.call::<ListResult>(method::LIST, json!({})).unwrap().items[0].id;
+    let err = c.call::<EntrySummary>(method::EDIT, json!({ "id": id, "text": "oops" })).unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(RpcError { code: RpcError::INVALID_PARAMS, .. })));
+    assert_eq!(c.call::<ListResult>(method::LIST, json!({})).unwrap().total, 1, "the image is kept");
+}
+
+#[test]
+fn import_reports_items_dropped_by_limits() {
+    let h = Harness::new(Config::parse("[history]\nmax_age = \"30d\"").unwrap());
+    let k = tempfile::tempdir().unwrap();
+    let conn = rusqlite::Connection::open(k.path().join("history3.sqlite")).unwrap();
+    let recent = qlipd::daemon::now_ms() as f64 / 1000.0 - 60.0;
+    conn.execute_batch(&format!(
+        "CREATE TABLE main (uuid char(40) PRIMARY KEY, added_time REAL NOT NULL, last_used_time REAL,
+                            mimetypes TEXT NOT NULL, text NTEXT, starred BOOLEAN);
+         CREATE TABLE aux (uuid char(40) NOT NULL, mimetype TEXT NOT NULL, data_uuid char(40) NOT NULL,
+                           PRIMARY KEY (uuid, mimetype));
+         INSERT INTO main VALUES ('a', 1000.0, 1000.0, 'text/plain', 'ancient', 0);
+         INSERT INTO main VALUES ('b', {recent}, {recent}, 'text/plain', 'recent', 0);"
+    ))
+    .unwrap();
+    drop(conn);
+    let r: qlip_proto::ImportResult =
+        h.client().call(method::IMPORT_KLIPPER, json!({ "path": k.path().to_str().unwrap() })).unwrap();
+    assert_eq!(r, qlip_proto::ImportResult { imported: 1, merged: 0, skipped: 0, expired: 1 });
+}
+
+#[test]
+fn config_get_set_reload() {
+    let h = Harness::new(Config::default());
+    let path = h._dir.path().join("config.toml");
+    std::fs::write(&path, "# mine\n[history]\nmax_entries = 50 # small\n").unwrap();
+    h.daemon.set_config_path(Some(path.clone()));
+    h.daemon.reload_config().unwrap();
+    let mut c = h.client();
+    let mut sub = h.client();
+    let _: serde_json::Value = sub.call(method::SUBSCRIBE, json!({})).unwrap();
+
+    let r: qlip_proto::ConfigResult = c.call(method::CONFIG_GET, json!({})).unwrap();
+    assert_eq!(r.config["history"]["max_entries"], 50);
+    assert_eq!(r.path.as_deref(), Some(path.to_str().unwrap()));
+
+    let r: qlip_proto::ConfigResult = c
+        .call(
+            method::CONFIG_SET,
+            json!({ "values": { "history": { "max_entries": 3, "max_age": 3600 } },
+                    "actions": [{ "name": "Rev", "command": "rev", "output": "copy" }] }),
+        )
+        .unwrap();
+    assert_eq!(r.config["history"]["max_entries"], 3);
+    assert_eq!(r.config["history"]["max_age"], 3600);
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(file.starts_with("# mine\n") && file.contains("max_entries = 3 # small"), "{file}");
+    let n = sub.next_notification().unwrap();
+    assert_eq!(n.method, "config_changed");
+
+    // The new settings are live: retention and the configured action.
+    for t in ["a", "b", "c", "d"] {
+        h.text(t);
+    }
+    let all: ListResult = c.call(method::LIST, json!({})).unwrap();
+    assert_eq!(previews(&all), ["d", "c", "b"]);
+    let a: qlip_proto::ActionsResult = c.call(method::ACTIONS, IdParams { id: all.items[0].id }).unwrap();
+    assert!(a.actions.iter().any(|x| x.name == "Rev"));
+
+    // Invalid changes are refused and leave the file alone.
+    let err = c.call::<qlip_proto::ConfigResult>(method::CONFIG_SET, json!({ "values": { "history": { "sync": "sideways" } } }));
+    assert!(matches!(err, Err(ClientError::Rpc(RpcError { code: RpcError::INVALID_PARAMS, .. }))));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), file);
+
+    // Hand edits are picked up by reload; a broken file keeps the settings.
+    std::fs::write(&path, "[history]\nmax_entries = 9\n").unwrap();
+    let r: qlip_proto::ConfigResult = c.call(method::CONFIG_RELOAD, json!({})).unwrap();
+    assert_eq!(r.config["history"]["max_entries"], 9);
+    std::fs::write(&path, "[history\n").unwrap();
+    assert!(c.call::<qlip_proto::ConfigResult>(method::CONFIG_RELOAD, json!({})).is_err());
+    assert_eq!(h.daemon.settings().cfg.history.max_entries, 9);
 }

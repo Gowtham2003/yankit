@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use qlip_proto::{
-    ActionsResult, ActivateParams, ClearParams, CountResult, DaemonEvent, EditParams, EntrySummary, IdParams, IdsParams,
+    ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, EntrySummary, IdParams, IdsParams,
     ImportParams, ImportResult, Kind, ListParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
     RunActionResult, Stats, Target, UiResult, method,
 };
@@ -38,7 +38,13 @@ struct Runtime {
     clipboard_entry: Option<i64>,
     /// The last stored mouse selection, for merging adjusted selections.
     last_selection: Option<LastSelection>,
+    /// What sync last copied, and when: the same content coming back soon
+    /// after is another tool echoing it, not a new copy (loop guard).
+    last_synced: Option<([u8; 32], std::time::Instant)>,
 }
+
+/// How long synced content is remembered by the loop guard.
+const SYNC_ECHO_WINDOW: Duration = Duration::from_secs(2);
 
 struct LastSelection {
     id: i64,
@@ -51,14 +57,20 @@ fn same_selection(old: &str, new: &str) -> bool {
     !old.is_empty() && !new.is_empty() && (new.contains(old) || old.contains(new))
 }
 
+/// Settings in effect; replaced as a whole on reload.
+pub struct Settings {
+    pub cfg: Config,
+    pub actions: Vec<Action>,
+}
+
 pub struct Daemon {
     /// Connected popup UIs (subscribers with `ui: true`).
     pub ui_clients: std::sync::atomic::AtomicUsize,
     /// Last timestamp handed out; keeps recency strictly increasing.
     clock: std::sync::atomic::AtomicI64,
     store: Arc<Mutex<Store>>,
-    cfg: Config,
-    actions: Vec<Action>,
+    settings: std::sync::RwLock<Arc<Settings>>,
+    config_path: Mutex<Option<std::path::PathBuf>>,
     wl: Option<WaylandHandle>,
     events: broadcast::Sender<DaemonEvent>,
     rt: Mutex<Runtime>,
@@ -92,12 +104,13 @@ impl Daemon {
             tracing::error!("{e}; using only the built-in actions");
             actions::build(&[]).expect("built-ins are valid")
         });
+        let settings = std::sync::RwLock::new(Arc::new(Settings { cfg, actions }));
         Arc::new(Self {
             clock: std::sync::atomic::AtomicI64::new(0),
             ui_clients: std::sync::atomic::AtomicUsize::new(0),
             store: Arc::new(Mutex::new(store)),
-            cfg,
-            actions,
+            settings,
+            config_path: Mutex::new(None),
             wl,
             events,
             rt: Mutex::new(Runtime::default()),
@@ -114,6 +127,65 @@ impl Daemon {
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| Some(now.max(last + 1)))
             .expect("closure always returns Some");
         now.max(prev + 1)
+    }
+
+    /// The settings in effect now.
+    pub fn settings(&self) -> Arc<Settings> {
+        Arc::clone(&self.settings.read().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// The config file `config.set` writes and `config.reload` reads.
+    pub fn set_config_path(&self, path: Option<std::path::PathBuf>) {
+        *self.config_path.lock().unwrap() = path;
+    }
+
+    fn apply_config(&self, cfg: Config) -> Result<(), String> {
+        let actions = actions::build(&cfg.actions)?;
+        if let Some(wl) = &self.wl {
+            wl.send(Command::Options(cfg.read_options()));
+        }
+        *self.settings.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(Settings { cfg, actions });
+        self.emit(DaemonEvent::ConfigChanged);
+        Ok(())
+    }
+
+    /// Re-read the config file (`config.reload`, SIGHUP). A bad file keeps the
+    /// current settings.
+    pub fn reload_config(&self) -> Result<(), String> {
+        let path = self.config_path.lock().unwrap().clone().ok_or("qlipd has no config file")?;
+        let cfg = Config::load(&path)?;
+        self.apply_config(cfg)?;
+        tracing::info!(path = %path.display(), "settings reloaded");
+        Ok(())
+    }
+
+    fn config_result(&self) -> RpcResult {
+        json(ConfigResult {
+            path: self.config_path.lock().unwrap().as_ref().map(|p| p.to_string_lossy().into_owned()),
+            config: serde_json::to_value(&self.settings().cfg).map_err(internal)?,
+        })
+    }
+
+    async fn set_config(&self, p: ConfigSetParams) -> RpcResult {
+        let path = self
+            .config_path
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| RpcError::new(RpcError::INVALID_PARAMS, "qlipd has no config file"))?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(internal(format!("{}: {e}", path.display()))),
+        };
+        let (new_text, cfg) = crate::settings::apply(&text, &p.values, p.actions.as_deref())
+            .map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e))?;
+        if new_text != text {
+            crate::settings::write(&path, &new_text).map_err(|e| internal(format!("{}: {e}", path.display())))?;
+            tracing::info!(path = %path.display(), "settings changed");
+        }
+        self.apply_config(cfg).map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e))?;
+        self.config_result()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<DaemonEvent> {
@@ -144,22 +216,37 @@ impl Daemon {
     /// Consume Wayland events until the Wayland thread stops. Primary-selection
     /// captures are held until they settle, so drag-selections store once.
     pub async fn run_ingest(self: Arc<Self>, mut rx: mpsc::UnboundedReceiver<WlMessage>) -> String {
-        let settle = Duration::from_millis(self.cfg.history.primary_settle_ms);
-        let mut pending_primary: Option<(Capture, Instant)> = None;
+        // A settling selection, and whether it may still be synced to the
+        // clipboard: not once the clipboard changed after it (a quick Ctrl+C
+        // must not be overwritten by the older highlight) or the selection
+        // itself went away.
+        let mut pending_primary: Option<(Capture, Instant, bool)> = None;
         loop {
-            let deadline = pending_primary.as_ref().map(|(_, d)| *d);
+            let deadline = pending_primary.as_ref().map(|(_, d, _)| *d);
             tokio::select! {
                 msg = rx.recv() => match msg {
                     Some(WlMessage::Event(Event::Captured(c))) if c.selection == Selection::Primary => {
-                        pending_primary = Some((c, Instant::now() + settle));
+                        let settle = Duration::from_millis(self.settings().cfg.history.primary_settle_ms);
+                        pending_primary = Some((c, Instant::now() + settle, true));
                     }
-                    Some(WlMessage::Event(e)) => self.handle_event(e).await,
+                    Some(WlMessage::Event(e)) => {
+                        if let Some(p) = pending_primary.as_mut() {
+                            match &e {
+                                // A secret highlight replaces the pending one: forget both.
+                                Event::Ignored { selection: Selection::Primary, reason: IgnoreReason::Secret, .. } => {
+                                    pending_primary = None;
+                                }
+                                _ => p.2 = false,
+                            }
+                        }
+                        self.handle_event(e).await
+                    }
                     Some(WlMessage::Fatal(e)) => return e,
                     None => return "Wayland thread exited".into(),
                 },
                 _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                    if let Some((c, _)) = pending_primary.take() {
-                        self.ingest_capture(c).await;
+                    if let Some((c, _, sync)) = pending_primary.take() {
+                        self.ingest(c, sync).await;
                     }
                 }
             }
@@ -169,7 +256,7 @@ impl Daemon {
     async fn handle_event(&self, e: Event) {
         match e {
             Event::Captured(c) => self.ingest_capture(c).await,
-            Event::Cleared(Selection::Clipboard) if self.cfg.history.prevent_empty => self.refill_clipboard().await,
+            Event::Cleared(Selection::Clipboard) if self.settings().cfg.history.prevent_empty => self.refill_clipboard().await,
             Event::Cleared(sel) => tracing::debug!(?sel, "selection cleared"),
             Event::Ignored { selection, reason, offered } => match reason {
                 IgnoreReason::OwnSource => {}
@@ -181,15 +268,22 @@ impl Daemon {
 
     /// Store one capture (public so tests can feed synthetic captures).
     pub async fn ingest_capture(&self, c: Capture) {
+        self.ingest(c, true).await
+    }
+
+    async fn ingest(&self, c: Capture, may_sync: bool) {
         // Paused (e.g. while copying something sensitive) also stops syncing.
         if self.rt.lock().unwrap().paused {
             return;
         }
-        self.sync_selections(&c);
-        if c.selection == Selection::Primary && self.cfg.history.ignore_primary {
+        let st = self.settings();
+        if may_sync {
+            self.sync_selections(&c, &st.cfg);
+        }
+        if c.selection == Selection::Primary && st.cfg.history.ignore_primary {
             return;
         }
-        let entry = match ingest::prepare(&c, &self.cfg.history) {
+        let entry = match ingest::prepare(&c, &st.cfg.history) {
             Ok(e) => e,
             Err(skip) => {
                 tracing::debug!(?skip, selection = ?c.selection, "capture not stored");
@@ -203,7 +297,7 @@ impl Daemon {
         // ago and not used since) replaces it instead of adding a fragment.
         let textual = !matches!(entry.kind, qlip_proto::Kind::Image | qlip_proto::Kind::Files);
         let selection_text = (selection == Selection::Primary && textual).then(|| entry.search_text.to_lowercase());
-        let merge_window = std::time::Duration::from_secs(self.cfg.history.primary_merge_secs);
+        let merge_window = std::time::Duration::from_secs(st.cfg.history.primary_merge_secs);
         let merge_with = match (&selection_text, &self.rt.lock().unwrap().last_selection) {
             (Some(new), Some(last)) if last.at.elapsed() < merge_window && same_selection(&last.text, new) => {
                 Some(last.id)
@@ -211,7 +305,7 @@ impl Daemon {
             _ => None,
         };
 
-        let retention = self.cfg.retention();
+        let retention = st.cfg.retention();
         let now = self.tick();
         let result = self
             .db(move |s| {
@@ -265,15 +359,29 @@ impl Daemon {
     /// `history.sync`: copy a new clipboard to the selection, and (with
     /// `both`) a settled selection to the clipboard. Our own sets are not
     /// captured again, so this cannot loop.
-    fn sync_selections(&self, c: &Capture) {
+    fn sync_selections(&self, c: &Capture, cfg: &Config) {
         let Some(wl) = self.wl.as_ref().filter(|w| w.supports_primary) else { return };
-        let target = match (self.cfg.history.sync, c.selection) {
+        let target = match (cfg.history.sync, c.selection) {
             (Sync::ToSelection | Sync::Both, Selection::Clipboard) => Selection::Primary,
             (Sync::Both, Selection::Primary) => Selection::Clipboard,
             _ => return,
         };
         if c.reps.is_empty() || c.offered.iter().any(|m| m == KLIPPER_REOFFER_MIME) {
             return;
+        }
+        let mut h = blake3::Hasher::new();
+        for r in &c.reps {
+            h.update(&(r.mime.len() as u64).to_le_bytes()).update(r.mime.as_bytes());
+            h.update(&(r.data.len() as u64).to_le_bytes()).update(&r.data);
+        }
+        let hash = *h.finalize().as_bytes();
+        {
+            let mut rt = self.rt.lock().unwrap();
+            if rt.last_synced.is_some_and(|(last, at)| last == hash && at.elapsed() < SYNC_ECHO_WINDOW) {
+                tracing::debug!(?c.selection, "not syncing an echo of what was just synced");
+                return;
+            }
+            rt.last_synced = Some((hash, std::time::Instant::now()));
         }
         wl.send(Command::Set(target, c.reps.clone()));
     }
@@ -385,7 +493,7 @@ impl Daemon {
             method::ACTIONS => {
                 let IdParams { id } = params(p)?;
                 let (kind, text) = self.entry_text(id).await?;
-                let actions = self.actions.iter().filter(|a| a.applies(kind, text.as_deref())).map(Action::info).collect();
+                let actions = self.settings().actions.iter().filter(|a| a.applies(kind, text.as_deref())).map(Action::info).collect();
                 json(ActionsResult { actions })
             }
             method::RUN_ACTION => {
@@ -395,6 +503,12 @@ impl Daemon {
             method::IMPORT_KLIPPER => {
                 let ImportParams { path } = params(p)?;
                 self.import_klipper(path).await
+            }
+            method::CONFIG_GET => self.config_result(),
+            method::CONFIG_SET => self.set_config(params(p)?).await,
+            method::CONFIG_RELOAD => {
+                self.reload_config().map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e))?;
+                self.config_result()
             }
             method::UI_TOGGLE | method::UI_SHOW => {
                 let delivered = self.ui_clients.load(std::sync::atomic::Ordering::SeqCst) as u64;
@@ -416,16 +530,23 @@ impl Daemon {
     /// Store `text` as an entry (or bump the identical one), and copy it if `copy`.
     async fn add_text(&self, text: String, copy: bool) -> Result<EntrySummary, RpcError> {
         let reps = vec![("text/plain;charset=utf-8".to_owned(), text.into_bytes())];
-        let entry = ingest::prepare(&synthetic_capture(reps.clone()), &self.cfg.history)
-            .map_err(|skip| RpcError::new(RpcError::INVALID_PARAMS, format!("the text cannot be stored ({skip:?})")))?;
         let now = self.tick();
-        let retention = self.cfg.retention();
-        let (outcome, removed) = self
+        let st = self.settings();
+        let retention = st.cfg.retention();
+        let hist = st.cfg.history.clone();
+        let capture = synthetic_capture(reps);
+        // Hashing and previewing large text happens off the async thread.
+        let (outcome, removed, reps) = self
             .db(move |s| {
+                let entry = match ingest::prepare(&capture, &hist) {
+                    Ok(e) => e,
+                    Err(skip) => return Ok(Err(skip)),
+                };
                 let outcome = s.insert(entry, now)?;
-                Ok((outcome, s.enforce_retention(&retention, now)?))
+                Ok(Ok((outcome, s.enforce_retention(&retention, now)?, capture.reps)))
             })
-            .await?;
+            .await?
+            .map_err(|skip| RpcError::new(RpcError::INVALID_PARAMS, format!("the text cannot be stored ({skip:?})")))?;
         let summary = outcome.summary().clone();
         match outcome {
             InsertOutcome::Inserted(s) => self.emit(DaemonEvent::EntryAdded { entry: s }),
@@ -435,7 +556,7 @@ impl Daemon {
             self.emit(DaemonEvent::EntriesRemoved { ids: removed });
         }
         if copy && let Some(wl) = &self.wl {
-            self.set_clipboard(wl, summary.id, to_reps(reps));
+            self.set_clipboard(wl, summary.id, reps);
         }
         Ok(summary)
     }
@@ -443,7 +564,14 @@ impl Daemon {
     /// Replace entry `id` with `text`. The new entry keeps the pin, and is
     /// copied if the old one was the clipboard's content.
     async fn edit(&self, id: i64, text: String) -> RpcResult {
-        let old = self.db(move |s| s.summary(id)).await?.ok_or_else(|| not_found(id))?;
+        let entry = self.db(move |s| s.get(id)).await?.ok_or_else(|| not_found(id))?;
+        if entry.text.is_none() || matches!(entry.summary.kind, Kind::Image | Kind::Files) {
+            return Err(RpcError::new(
+                RpcError::INVALID_PARAMS,
+                format!("entry {id} is not text ({}) and cannot be edited", entry.summary.kind.as_str()),
+            ));
+        }
+        let old = entry.summary;
         let was_clipboard = self.rt.lock().unwrap().clipboard_entry == Some(id);
         let mut new = self.add_text(text, was_clipboard).await?;
         if new.id != id {
@@ -465,7 +593,8 @@ impl Daemon {
 
     async fn run_action(&self, id: i64, action_id: &str) -> RpcResult {
         let (kind, text) = self.entry_text(id).await?;
-        let action = self
+        let st = self.settings();
+        let action = st
             .actions
             .iter()
             .find(|a| a.id == action_id)
@@ -478,7 +607,7 @@ impl Daemon {
         }
         tracing::info!(id, action = %action.id, "running action");
         let outcome = action
-            .run(id, text.as_deref().unwrap_or(""))
+            .run(id, text.as_deref().unwrap_or(""), st.cfg.history.max_text_size as usize)
             .await
             .map_err(|e| RpcError::new(RpcError::ACTION_FAILED, format!("{}: {e}", action.name)))?;
         let entry = match outcome {
@@ -493,30 +622,37 @@ impl Daemon {
             .map(std::path::PathBuf::from)
             .or_else(import::default_dir)
             .ok_or_else(|| RpcError::new(RpcError::IMPORT_FAILED, "no data directory"))?;
-        let hist = self.cfg.history.clone();
-        let retention = self.cfg.retention();
+        let st = self.settings();
+        let hist = st.cfg.history.clone();
+        let retention = st.cfg.retention();
+        // Read Klipper's files without holding the store.
+        let items = tokio::task::spawn_blocking(move || import::klipper(&path))
+            .await
+            .map_err(internal)?
+            .map_err(|e| RpcError::new(RpcError::IMPORT_FAILED, e))?;
         let now = self.tick();
         let (result, removed) = self
             .db(move |s| {
-                let items = match import::klipper(&path) {
-                    Ok(items) => items,
-                    Err(e) => return Ok(Err(e)),
-                };
                 let mut r = ImportResult::default();
+                let mut inserted = std::collections::HashSet::new();
                 // Oldest first, so equal timestamps keep Klipper's order.
                 for item in items.into_iter().rev() {
                     match ingest::prepare(&synthetic_capture(item.reps), &hist) {
                         Err(_) => r.skipped += 1,
                         Ok(entry) => match s.import(entry, item.created_ms, item.last_used_ms, item.pinned)? {
-                            InsertOutcome::Inserted(_) => r.imported += 1,
+                            InsertOutcome::Inserted(e) => {
+                                inserted.insert(e.id);
+                            }
                             InsertOutcome::Bumped(_) => r.merged += 1,
                         },
                     }
                 }
-                Ok(Ok((r, s.enforce_retention(&retention, now)?)))
+                let removed = s.enforce_retention(&retention, now)?;
+                r.expired = removed.iter().filter(|id| inserted.contains(id)).count() as u64;
+                r.imported = inserted.len() as u64 - r.expired;
+                Ok((r, removed))
             })
-            .await?
-            .map_err(|e| RpcError::new(RpcError::IMPORT_FAILED, e))?;
+            .await?;
         tracing::info!(?result, "imported Klipper history");
         if !removed.is_empty() {
             self.emit(DaemonEvent::EntriesRemoved { ids: removed });
@@ -527,7 +663,7 @@ impl Daemon {
 
     /// Own the clipboard with entry `id` (and the selection, with `sync`).
     fn set_clipboard(&self, wl: &WaylandHandle, id: i64, reps: Vec<Representation>) {
-        if self.cfg.history.sync != Sync::Off && wl.supports_primary {
+        if self.settings().cfg.history.sync != Sync::Off && wl.supports_primary {
             wl.send(Command::Set(Selection::Primary, reps.clone()));
         }
         wl.send(Command::Set(Selection::Clipboard, reps));

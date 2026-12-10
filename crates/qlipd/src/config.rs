@@ -4,9 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
     pub history: History,
@@ -16,7 +16,7 @@ pub struct Config {
 }
 
 /// Keep the clipboard and the primary selection (mouse highlight) in step.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sync {
     #[default]
@@ -29,7 +29,7 @@ pub enum Sync {
     Both,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionOutput {
     /// Run the command and forget it (it may keep running, like an editor).
@@ -39,15 +39,15 @@ pub enum ActionOutput {
     Copy,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionConfig {
     pub name: String,
     /// Offered only when the entry's text matches (Rust regex syntax).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regex: Option<String>,
     /// Offered only for these kinds (`text`, `url`, `code`, `color`, `image`, `files`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<qlip_proto::Kind>,
     /// Run with `sh -c`. The text is on stdin and in `$QLIP_TEXT`; `%s` is
     /// replaced by the shell-quoted text.
@@ -56,7 +56,7 @@ pub struct ActionConfig {
     pub output: ActionOutput,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct History {
     /// 0 = unlimited.
@@ -64,7 +64,8 @@ pub struct History {
     #[serde(deserialize_with = "size")]
     pub max_total_size: u64,
     /// 0 = keep forever.
-    #[serde(deserialize_with = "duration_ms")]
+    /// Written back as seconds (a plain number means seconds).
+    #[serde(deserialize_with = "duration_ms", serialize_with = "ms_as_secs")]
     pub max_age: i64,
     pub ignore_primary: bool,
     pub ignore_images: bool,
@@ -102,7 +103,7 @@ impl Default for History {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Privacy {
     pub respect_secret_hint: bool,
@@ -130,6 +131,17 @@ impl Config {
 
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
+    }
+
+    /// What the Wayland thread should read, for these settings.
+    pub fn read_options(&self) -> qlip_wayland::ReadOptions {
+        let h = &self.history;
+        qlip_wayland::ReadOptions {
+            max_bytes: h.max_text_size.max(h.max_image_size) as usize,
+            // `sync = "both"` follows the selection even when it is not recorded.
+            primary: !h.ignore_primary || h.sync == Sync::Both,
+            ..Default::default()
+        }
     }
 
     pub fn retention(&self) -> qlip_store::Retention {
@@ -180,6 +192,10 @@ fn duration_ms<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
             parse_duration_ms(&s).ok_or_else(|| serde::de::Error::custom(format!("invalid duration {s:?}")))
         }
     }
+}
+
+fn ms_as_secs<S: Serializer>(ms: &i64, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_i64(ms / 1000)
 }
 
 pub fn parse_duration_ms(s: &str) -> Option<i64> {
