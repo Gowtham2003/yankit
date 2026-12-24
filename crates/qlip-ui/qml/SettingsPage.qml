@@ -314,12 +314,10 @@ Item {
         width: Math.min(parent.width - 48, 420)
         spacing: 10
         visible: page.draft === null
-        Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            text: "⚠"
-            color: Theme.fgSurfaceVariant
-            font.pixelSize: 40
+        ThemeIcon {
+            anchors.horizontalCenter: parent.horizontalCenter
+            icon: "warning"
+            size: 48
         }
         Text {
             width: parent.width
@@ -441,7 +439,7 @@ Item {
                 SettingRow {
                     divider: false
                     label: "Style"
-                    description: page.draft?.ui.style === "glass" ? "Translucent, with the background blurred if the desktop supports it." : "Shapes, spacing and icons. Automatic uses the Plasma style in a KDE session."
+                    description: page.draft?.ui.style === "glass" ? "Translucent, with the background blurred if the desktop supports it." : "Shapes and spacing. Automatic uses the Plasma style in a KDE session."
                     SegmentedControl {
                         options: [
                             { label: "Automatic", value: "auto" },
@@ -469,6 +467,19 @@ Item {
                         ]
                         value: page.draft?.ui.palette ?? "auto"
                         onPicked: v => page.set("ui", "palette", v)
+                    }
+                }
+                SettingRow {
+                    label: "Icons"
+                    description: "Automatic uses your system icons with the Plasma style, and Phosphor icons otherwise."
+                    SegmentedControl {
+                        options: [
+                            { label: "Automatic", value: "auto" },
+                            { label: "System", value: "system" },
+                            { label: "Phosphor", value: "phosphor" }
+                        ]
+                        value: page.draft?.ui.icons ?? "auto"
+                        onPicked: v => page.set("ui", "icons", v)
                     }
                 }
             }
@@ -632,11 +643,18 @@ Item {
                         color: Theme.fgSurface
                         opacity: advArea.containsMouse ? 0.05 : 0
                     }
-                    Text {
+                    ThemeIcon {
+                        id: advCaret
                         anchors.left: parent.left
                         anchors.leftMargin: 20
                         anchors.verticalCenter: parent.verticalCenter
-                        text: (selCard.advanced ? "▾  " : "▸  ") + "Advanced"
+                        icon: selCard.advanced ? "expanded" : "collapsed"
+                    }
+                    Text {
+                        anchors.left: advCaret.right
+                        anchors.leftMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Advanced"
                         color: Theme.fgSurfaceVariant
                         font.pixelSize: 13
                         font.weight: Font.Medium
@@ -761,7 +779,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 4
                             TonalButton {
-                                text: "↑"
+                                icon: "up"
                                 width: 36
                                 color: "transparent"
                                 visible: page.draft.actions.length > 1
@@ -769,7 +787,7 @@ Item {
                                 onClicked: page.moveAction(actRow.index, -1)
                             }
                             TonalButton {
-                                text: "↓"
+                                icon: "down"
                                 width: 36
                                 color: "transparent"
                                 visible: page.draft.actions.length > 1
@@ -872,14 +890,14 @@ Item {
             wrapMode: Text.Wrap
             elide: Text.ElideRight
         }
-        Text {
+        ThemeIcon {
             id: msgClose
             anchors.right: parent.right
             anchors.rightMargin: 14
             anchors.verticalCenter: parent.verticalCenter
-            text: "✕"
+            icon: "close"
+            size: 14
             color: msgText.color
-            font.pixelSize: 13
             MouseArea {
                 anchors.fill: parent
                 anchors.margins: -8

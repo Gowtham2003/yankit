@@ -1,37 +1,56 @@
 import QtQuick
 import QtQuick.Controls.impl
 
-// A small icon: a text glyph in the Material style, the system icon theme's
-// symbolic icon in the other styles (or the glyph if the theme lacks it).
+// A one-color icon, by qlip's own name for it. Drawn from the bundled
+// Phosphor icons, or from the system icon theme (`[ui] icons`); an icon the
+// system theme lacks falls back to Phosphor.
 Item {
     id: root
-    property string glyph
-    property string icon // freedesktop icon name
-    property int size: 16 // of the themed icon
-    property int glyphSize: size
+    property string icon // a key of `names`
+    property int size: 16
     property color color: Theme.fgSurfaceVariant
-    property alias font: text.font
-    readonly property bool themed: Theme.style !== "material" && image.status === Image.Ready
 
-    implicitWidth: themed ? size : text.implicitWidth
-    implicitHeight: themed ? size : text.implicitHeight
+    // qlip name: [Phosphor file, freedesktop icon name ("": always Phosphor)]
+    readonly property var names: ({
+            "search": ["magnifying-glass", "search"],
+            "settings": ["gear-six", "configure"],
+            "back": ["arrow-left", "go-previous"],
+            "up": ["arrow-up", "go-up"],
+            "down": ["arrow-down", "go-down"],
+            "collapsed": ["caret-right", "arrow-right"],
+            "expanded": ["caret-down", "arrow-down"],
+            "check": ["check-bold", "checkmark"],
+            "close": ["x-bold", "dialog-close"],
+            "warning": ["warning", ""], // system ones are multicolored: tinting makes a blob
+            "empty": ["clipboard-text", "edit-paste"],
+            "preview": ["sidebar-simple", "sidebar-expand-right"],
+            "pin": ["push-pin", "window-pin"],
+            "pinned": ["push-pin-fill", "window-pin"],
+            // Entry kinds.
+            "text": ["text-aa", "edit-select-text"],
+            "url": ["link", "link"],
+            "code": ["code", "format-text-code"],
+            "image": ["image", "view-preview"],
+            "files": ["files", "document-multiple"],
+            "color": ["palette", "color-picker"],
+            "other": ["clipboard", "edit-paste"]
+        })
+    readonly property var entry: names[icon] ?? names.other
+    // System icons are drawn for fixed sizes and blur in between.
+    readonly property int drawnSize: Theme.systemIcons && size < 32 ? (size >= 20 ? 22 : 16) : size
+
+    implicitWidth: drawnSize
+    implicitHeight: drawnSize
 
     IconImage {
-        id: image
         anchors.centerIn: parent
-        width: root.size
-        height: root.size
-        sourceSize: Qt.size(root.size, root.size)
-        visible: root.themed
-        name: Theme.style !== "material" ? root.icon : ""
+        width: root.drawnSize
+        height: root.drawnSize
+        sourceSize: Qt.size(root.drawnSize, root.drawnSize)
+        name: Theme.systemIcons ? root.entry[1] : ""
+        source: Qt.resolvedUrl("../icons/phosphor/" + root.entry[0] + ".svg") // used if `name` is not found
         color: root.color
-    }
-    Text {
-        id: text
-        anchors.centerIn: parent
-        visible: !root.themed
-        text: root.glyph
-        color: root.color
-        font.pixelSize: root.glyphSize
+        // Phosphor's pane is on the left; ours opens on the right.
+        mirror: root.icon === "preview" && !Theme.systemIcons
     }
 }

@@ -56,12 +56,12 @@ Rectangle {
                 Row {
                     anchors.centerIn: parent
                     spacing: 6
-                    Text {
+                    ThemeIcon {
                         id: checkMark
                         visible: segment.chosen && !seg.compact
-                        text: "✓"
+                        icon: "check"
+                        size: 14
                         color: Theme.fgSecondaryContainer
-                        font.pixelSize: seg.compact ? 12 : 13
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {

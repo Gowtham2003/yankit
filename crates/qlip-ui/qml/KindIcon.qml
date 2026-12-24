@@ -32,26 +32,7 @@ Rectangle {
         anchors.centerIn: parent
         visible: !tile.isColor && !(tile.kind === "image" && tile.thumb !== "")
         color: Theme.pick(Theme.fgTertiaryContainer, Theme.fgSurface, Theme.fgSurface)
-        size: tile.width >= 28 && Theme.plasma ? 22 : 16
-        glyphSize: tile.kind === "code" ? 12 : 16
-        font.weight: Font.DemiBold
-        font.family: tile.kind === "code" ? Theme.monoFamily : Qt.application.font.family
-        icon: ({
-                "text": "edit-select-text",
-                "url": "link",
-                "code": "format-text-code",
-                "image": "view-preview",
-                "files": "document-multiple",
-                "color": "color-picker"
-            })[tile.kind] ?? "edit-copy"
-        glyph: ({
-                "text": "Aa",
-                "url": "↗",
-                "code": "</>",
-                "image": "▣",
-                "files": "▤",
-                "color": "●",
-                "other": "•"
-            })[tile.kind] ?? "•"
+        size: 20
+        icon: tile.kind
     }
 }

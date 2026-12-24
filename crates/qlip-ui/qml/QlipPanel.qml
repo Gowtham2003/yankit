@@ -243,9 +243,8 @@ Item {
                 anchors.left: parent.left
                 anchors.leftMargin: Theme.plasma ? 10 : 20
                 anchors.verticalCenter: parent.verticalCenter
-                glyph: "⌕"
                 icon: "search"
-                glyphSize: 22
+                size: Theme.plasma ? 16 : 20
             }
 
             TextInput {
@@ -346,7 +345,7 @@ Item {
                 font.pixelSize: 13
             }
 
-            // Preview toggle: a small "side pane" glyph drawn with rectangles.
+            // Preview toggle.
             Rectangle {
                 id: previewToggle
                 anchors.right: parent.right
@@ -364,25 +363,11 @@ Item {
                     color: Theme.fgSurface
                     opacity: toggleArea.pressed ? 0.16 : (toggleArea.containsMouse ? 0.08 : 0)
                 }
-                Rectangle {
-                    id: glyph
+                ThemeIcon {
                     anchors.centerIn: parent
-                    width: 18
-                    height: 14
-                    radius: 3
-                    color: "transparent"
-                    border.width: 1.5
-                    border.color: panel.previewShown ? Theme.fgSelected : Theme.fgSurfaceVariant
-                    Rectangle {
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        anchors.margins: 3
-                        width: 5
-                        radius: 1
-                        color: glyph.border.color
-                        opacity: panel.previewShown ? 1 : 0.6
-                    }
+                    icon: "preview"
+                    size: Theme.plasma ? 16 : 20
+                    color: panel.previewShown ? Theme.fgSelected : Theme.fgSurfaceVariant
                 }
                 MouseArea {
                     id: toggleArea

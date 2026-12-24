@@ -64,10 +64,8 @@ Item {
         spacing: 8
         ThemeIcon {
             visible: row.pinned
-            glyph: "★"
-            icon: "window-pin"
+            icon: "pinned"
             color: Theme.primary
-            glyphSize: 14
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {

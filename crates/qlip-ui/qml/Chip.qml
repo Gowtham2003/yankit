@@ -19,11 +19,11 @@ Rectangle {
         id: row
         anchors.centerIn: parent
         spacing: 6
-        Text {
+        ThemeIcon {
             visible: chip.selected && Theme.style === "material"
-            text: "✓"
+            icon: "check"
+            size: 14
             color: Theme.fgSelected
-            font.pixelSize: 13
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {

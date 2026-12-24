@@ -4,6 +4,7 @@ import QtQuick
 Rectangle {
     id: button
     property string text
+    property string icon // shown instead of the text (see ThemeIcon)
     property bool filled
     property bool danger
     signal clicked
@@ -30,6 +31,13 @@ Rectangle {
         font.pixelSize: 13
         font.weight: Font.Medium
         color: button.filled ? Theme.fgPrimary : (button.danger ? Theme.fgErrorContainer : Theme.fgButton)
+    }
+
+    ThemeIcon {
+        anchors.centerIn: parent
+        visible: button.icon !== ""
+        icon: button.icon
+        color: label.color
     }
 
     MouseArea {

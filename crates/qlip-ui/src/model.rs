@@ -164,7 +164,7 @@ pub mod qobject {
         #[qinvokable]
         fn config_set(self: Pin<&mut ClipModel>, params: &QString) -> QString;
         /// The look to apply, for `[ui]` in qlipd's settings (defaults if it
-        /// is unreachable): `{style, palette, colors}` as JSON. `dark` is
+        /// is unreachable): `{style, palette, icons, colors}` as JSON. `dark` is
         /// the desktop's current preference.
         #[qinvokable]
         fn load_theme(self: &ClipModel, dark: bool) -> QString;
@@ -866,7 +866,7 @@ impl qobject::ClipModel {
             .map(|r| r.config["ui"].clone())
             .unwrap_or_default();
         let get = |k: &str| ui[k].as_str().unwrap_or("auto").to_owned();
-        json_qs(&crate::theme::resolve(&get("style"), &get("palette"), dark))
+        json_qs(&crate::theme::resolve(&get("style"), &get("palette"), &get("icons"), dark))
     }
 
     fn config_get(self: Pin<&mut Self>) -> QString {

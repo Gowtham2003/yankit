@@ -1,14 +1,15 @@
 pragma Singleton
 import QtQuick
 
-// The look of every window, in two independent halves:
+// The look of every window, in independent parts:
 //
-// - style: shapes, density, frames and icons ("material", "plasma" or "glass");
+// - style: shapes, density and frames ("material", "plasma" or "glass");
 // - palette: Material 3 color roles (M3's on<Role> colors are named
 //   fg<Role>). The defaults are a dark tonal palette; apply() replaces them
 //   from Plasma's color scheme or a scheme file (Caelestia's scheme.json,
 //   matugen JSON, or a flat {"primary": "#aac7ff", ...} map; snake_case and
-//   hex without '#' are accepted).
+//   hex without '#' are accepted);
+// - icons: see ThemeIcon.
 //
 // Components take shapes and sizes from here instead of hard-coding them.
 QtObject {
@@ -18,6 +19,7 @@ QtObject {
     property string style: "material"
     readonly property bool plasma: style === "plasma"
     readonly property bool glass: style === "glass"
+    property bool systemIcons: false // else the bundled Phosphor icons
     property bool blurred: false // the compositor blurs behind our window
 
     function pick(material, plasmaValue, glassValue) {
@@ -135,7 +137,7 @@ QtObject {
         return Qt.hsla((Number(m[2]) % 360) / 360, m[4] / 100, m[6] / 100, alpha);
     }
 
-    // `text`: {style, palette, colors} from ClipModel.loadTheme().
+    // `text`: {style, palette, icons, colors} from ClipModel.loadTheme().
     function apply(text) {
         if (!text || text === applied)
             return;
@@ -148,6 +150,7 @@ QtObject {
         }
         applied = text;
         style = doc.style;
+        systemIcons = doc.icons === "system";
         applyColors(doc.colors || {}, doc.palette === "builtin");
     }
 

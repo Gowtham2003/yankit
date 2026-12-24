@@ -22,9 +22,10 @@ pub struct Config {
 pub struct Ui {
     pub style: Style,
     pub palette: Palette,
+    pub icons: Icons,
 }
 
-/// Shapes, density and icons.
+/// Shapes and density.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Style {
@@ -35,6 +36,19 @@ pub enum Style {
     Plasma,
     /// Translucent, with the background blurred where the compositor can.
     Glass,
+}
+
+/// Icon set; independent of the style.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Icons {
+    /// `system` with the Plasma style, else `phosphor`.
+    #[default]
+    Auto,
+    /// The desktop's icon theme.
+    System,
+    /// The bundled Phosphor icons.
+    Phosphor,
 }
 
 /// Colors; independent of the style.

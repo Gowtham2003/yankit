@@ -144,11 +144,9 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             ThemeIcon {
                 anchors.centerIn: parent
-                glyph: row.pinned ? "★" : "☆"
-                icon: "window-pin"
+                icon: row.pinned ? "pinned" : "pin"
                 color: row.pinned ? Theme.primary : row.fgDim
                 opacity: row.pinned || pinArea.containsMouse ? 1 : 0.35
-                glyphSize: 16
             }
         }
     }
@@ -160,7 +158,7 @@ Item {
         onClicked: mouse => row.clicked(mouse.modifiers)
         onDoubleClicked: row.doubleClicked()
     }
-    // Above the row's MouseArea, so the star toggles the pin without selecting.
+    // Above the row's MouseArea, so the pin toggles the pin without selecting.
     MouseArea {
         id: pinArea
         anchors.right: parent.right

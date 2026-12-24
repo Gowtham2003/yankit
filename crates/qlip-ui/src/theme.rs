@@ -1,22 +1,23 @@
-//! Resolve `[ui] style` and `[ui] palette` into what the QML `Theme`
-//! singleton applies: `{"style": …, "palette": …, "colors": {…}}`.
+//! Resolve `[ui] style`, `palette` and `icons` into what the QML `Theme`
+//! singleton applies: `{"style": …, "palette": …, "icons": …, "colors": {…}}`.
 //!
-//! The style (shapes, density, icons) and the palette (colors) are separate
-//! choices, and any palette works with any style:
+//! These are separate choices, and every combination works:
 //!
 //! - styles: `material`, `plasma`, `glass`; `auto` = `plasma` in a KDE session.
 //! - palettes: `system` (Plasma's color scheme), `scheme` (a theme file),
 //!   `builtin` (Theme.qml's dark palette); `auto` = the user's own theme file
 //!   if there is one, else what suits the style.
+//! - icons: `system` (the desktop's icon theme), `phosphor` (bundled); `auto` =
+//!   `system` with the Plasma style, else `phosphor`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-/// `style` and `palette` as configured; `dark` picks the fallback scheme when
+/// `style`, `palette` and `icons` as configured; `dark` picks the fallback scheme when
 /// Plasma's configuration names no colors.
-pub fn resolve(style: &str, palette: &str, dark: bool) -> Value {
+pub fn resolve(style: &str, palette: &str, icons: &str, dark: bool) -> Value {
     let own_file = || own_files().into_iter().find_map(read_json);
     let any_file = || own_file().or_else(|| caelestia_file().and_then(read_json));
 
@@ -24,6 +25,11 @@ pub fn resolve(style: &str, palette: &str, dark: bool) -> Value {
         "material" | "plasma" | "glass" => style,
         _ if is_kde() => "plasma",
         _ => "material",
+    };
+    let icons = match icons {
+        "system" | "phosphor" => icons,
+        _ if style == "plasma" => "system",
+        _ => "phosphor",
     };
     let system = || ("system", Kde::load().roles(dark));
     let (palette, colors) = match palette {
@@ -36,7 +42,7 @@ pub fn resolve(style: &str, palette: &str, dark: bool) -> Value {
             None => any_file().map_or(("builtin", json!({})), |c| ("scheme", c)),
         },
     };
-    json!({ "style": style, "palette": palette, "colors": colors })
+    json!({ "style": style, "palette": palette, "icons": icons, "colors": colors })
 }
 
 fn is_kde() -> bool {
@@ -244,12 +250,15 @@ mod tests {
 
     #[test]
     fn explicit_choices_are_kept() {
-        let r = resolve("material", "builtin", true);
+        let r = resolve("material", "builtin", "auto", true);
         assert_eq!((&r["style"], &r["palette"]), (&json!("material"), &json!("builtin")));
-        let r = resolve("plasma", "system", true);
+        let r = resolve("plasma", "system", "auto", true);
         assert_eq!((&r["style"], &r["palette"]), (&json!("plasma"), &json!("system")));
-        assert_eq!(resolve("glass", "builtin", true)["style"], "glass");
-        let r = resolve("material", "system", true);
+        assert_eq!(resolve("glass", "builtin", "auto", true)["style"], "glass");
+        let r = resolve("material", "system", "auto", true);
+        assert_eq!(r["icons"], "phosphor");
+        assert_eq!(resolve("plasma", "system", "auto", true)["icons"], "system");
+        assert_eq!(resolve("plasma", "system", "phosphor", true)["icons"], "phosphor");
         assert_eq!(r["style"], "material", "any palette works with any style");
     }
 }

@@ -1,6 +1,11 @@
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
 fn main() {
+    let icons: Vec<_> = std::fs::read_dir("icons/phosphor")
+        .expect("icons/phosphor")
+        .map(|e| e.expect("icons/phosphor").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "svg"))
+        .collect();
     CxxQtBuilder::new_qml_module(QmlModule::new("dev.qlip").qml_files([
         QmlFile::from("qml/Main.qml"),
         QmlFile::from("qml/Theme.qml").singleton(true),
@@ -26,6 +31,7 @@ fn main() {
         QmlFile::from("qml/NumberField.qml"),
         QmlFile::from("qml/SizeField.qml"),
     ]))
+    .qrc_resources(icons)
     .qt_module("Quick")
     .files(["src/model.rs"])
     .cpp_file("src/blur.cpp")

@@ -78,14 +78,14 @@ for example on Meta+V.
 
 ### Look
 
-Style and colors are separate settings, and any combination works. Pick them on the
+Style, colors and icons are separate settings, and any combination works. Pick them on the
 settings page (Appearance), with `qlip config set ui.style plasma`, or in `config.toml`;
 open windows change at once.
 
 | `[ui] style` | |
 |---|---|
 | `auto` (default) | `plasma` in a KDE session, otherwise `material` |
-| `plasma` | compact, framed, small corners, icons from the system icon theme |
+| `plasma` | compact, framed, small corners |
 | `material` | roomy, very round, Material 3 shapes |
 | `glass` | translucent over a blurred background; nearly opaque where there is no blur (it needs KWindowSystem 6 and KWin's Blur effect) |
 
@@ -95,6 +95,12 @@ open windows change at once.
 | `system` | Plasma's color scheme and accent color, light or dark |
 | `scheme` | a theme file: `$QLIP_THEME`, `~/.config/qlip/theme.json`, or Caelestia's `~/.local/state/caelestia/scheme.json` |
 | `builtin` | qlip's own dark palette |
+
+| `[ui] icons` | |
+|---|---|
+| `auto` (default) | `system` with the Plasma style, otherwise `phosphor` |
+| `system` | your desktop's icon theme |
+| `phosphor` | the bundled [Phosphor](https://phosphoricons.com) icons (MIT, `crates/qlip-ui/icons/phosphor`) |
 
 Theme files hold Material 3 color roles: flat maps
 (`{"primary": "#aac7ff", "onSurface": "#e2e2e9", …}`) and matugen JSON output both work.

@@ -45,13 +45,12 @@ Item {
         Behavior on width { NumberAnimation { duration: Theme.animFast } }
         Behavior on height { NumberAnimation { duration: Theme.animFast } }
 
-        Text {
+        ThemeIcon {
             anchors.centerIn: parent
             visible: sw.checked && !Theme.plasma
-            text: "✓"
+            icon: "check"
+            size: 14
             color: Theme.primary
-            font.pixelSize: 13
-            font.weight: Font.Bold
         }
     }
 

@@ -516,9 +516,8 @@ Window {
                 anchors.left: parent.left
                 anchors.leftMargin: Theme.plasma ? 10 : 20
                 anchors.verticalCenter: parent.verticalCenter
-                glyph: "⌕"
                 icon: "search"
-                glyphSize: 20
+                size: Theme.plasma ? 16 : 20
             }
 
             TextInput {
@@ -601,9 +600,8 @@ Window {
             }
             ThemeIcon {
                 anchors.centerIn: parent
-                glyph: "⚙"
-                icon: "configure"
-                glyphSize: 20
+                icon: "settings"
+                size: Theme.plasma ? 16 : 20
             }
             MouseArea {
                 id: settingsArea
@@ -633,10 +631,9 @@ Window {
                 color: backArea.pressed ? Theme.surfaceContainerHighest : (backArea.containsMouse ? Theme.surfaceContainerHigh : "transparent")
                 ThemeIcon {
                     anchors.centerIn: parent
-                    glyph: "←"
-                    icon: "go-previous"
+                    icon: "back"
                     color: Theme.fgSurface
-                    glyphSize: 22
+                    size: Theme.plasma ? 16 : 22
                 }
                 MouseArea {
                     id: backArea
@@ -768,13 +765,13 @@ Window {
                                 { t: "Copies", w: win.cols.uses, r: true },
                                 { t: win.wideList ? "Created" : "", w: win.cols.created, r: false },
                                 { t: "Last used", w: win.cols.lastUsed, r: false },
-                                { t: "★", w: win.cols.pin, r: false }
+                                { t: "Pin", w: win.cols.pin, r: false }
                             ]
                             Text {
                                 required property var modelData
                                 width: modelData.w
                                 text: modelData.t
-                                horizontalAlignment: modelData.t === "★" ? Text.AlignHCenter : (modelData.r ? Text.AlignRight : Text.AlignLeft)
+                                horizontalAlignment: modelData.t === "Pin" ? Text.AlignHCenter : (modelData.r ? Text.AlignRight : Text.AlignLeft)
                                 rightPadding: modelData.r ? 16 : 0
                                 color: Theme.fgSurfaceVariant
                                 font.pixelSize: 12
@@ -788,14 +785,13 @@ Window {
                 Item {
                     anchors.fill: parent
                     visible: win.selectedCount > 0 && win.clips.connected
-                    Text {
+                    ThemeIcon {
                         id: clearSel
                         anchors.left: parent.left
                         anchors.leftMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "✕"
-                        color: Theme.fgSecondaryContainer
-                        font.pixelSize: 15
+                        icon: "close"
+                        color: Theme.fgSelected
                         MouseArea {
                             anchors.fill: parent
                             anchors.margins: -8
@@ -808,7 +804,7 @@ Window {
                         anchors.leftMargin: 16
                         anchors.verticalCenter: parent.verticalCenter
                         text: win.count(win.selectedCount) + " selected"
-                        color: Theme.fgSecondaryContainer
+                        color: Theme.fgSelected
                         font.pixelSize: 14
                         font.weight: Font.Medium
                     }
@@ -958,12 +954,10 @@ Window {
                     spacing: 10
                     visible: list.count === 0 || !win.clips.connected
                     width: Math.min(parent.width - 48, 420)
-                    Text {
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        text: !win.clips.connected ? "⚠" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.originFilter !== "" ? "⌕" : "▤")
-                        color: Theme.fgSurfaceVariant
-                        font.pixelSize: 40
+                    ThemeIcon {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        icon: !win.clips.connected ? "warning" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.originFilter !== "" ? "search" : "empty")
+                        size: 48
                     }
                     Text {
                         width: parent.width
@@ -1065,14 +1059,14 @@ Window {
                 maximumLineCount: 3
                 elide: Text.ElideRight
             }
-            Text {
+            ThemeIcon {
                 id: msgClose
                 anchors.right: parent.right
                 anchors.rightMargin: 14
                 anchors.verticalCenter: parent.verticalCenter
-                text: "✕"
+                icon: "close"
+                size: 14
                 color: msgText.color
-                font.pixelSize: 13
                 MouseArea {
                     anchors.fill: parent
                     anchors.margins: -8
