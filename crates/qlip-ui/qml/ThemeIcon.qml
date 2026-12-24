@@ -26,6 +26,11 @@ Item {
             "preview": ["sidebar-simple", "sidebar-expand-right"],
             "pin": ["push-pin", "window-pin"],
             "pinned": ["push-pin-fill", "window-pin"],
+            // Keys (KeyHints).
+            "key-enter": ["arrow-elbow-down-left-bold", ""],
+            "key-shift": ["arrow-fat-up-bold", ""],
+            "key-tab": ["arrow-line-right-bold", ""],
+            "key-updown": ["arrows-down-up-bold", ""],
             // Entry kinds.
             "text": ["text-aa", "edit-select-text"],
             "url": ["link", "link"],
@@ -37,7 +42,7 @@ Item {
         })
     readonly property var entry: names[icon] ?? names.other
     // System icons are drawn for fixed sizes and blur in between.
-    readonly property int drawnSize: Theme.systemIcons && size < 32 ? (size >= 20 ? 22 : 16) : size
+    readonly property int drawnSize: Theme.systemIcons && entry[1] !== "" && size < 32 ? (size >= 20 ? 22 : 16) : size
 
     implicitWidth: drawnSize
     implicitHeight: drawnSize

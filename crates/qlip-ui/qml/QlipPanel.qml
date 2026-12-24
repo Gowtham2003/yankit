@@ -533,21 +533,17 @@ Item {
             }
         }
 
-        Text {
+        KeyHints {
             id: hints
             anchors.bottom: parent.bottom
             anchors.bottomMargin: Theme.margin - 2
             anchors.horizontalCenter: parent.horizontalCenter
-            width: Math.min(implicitWidth, card.width - 32)
-            elide: Text.ElideRight
+            maxWidth: card.width - 32
             visible: panel.errorText === ""
-            text: preview.editing ? "⌃S save   Esc cancel"
-                : panel.menuOpen ? "↑↓ choose   ↵ run   Esc back"
-                : panel.previewShown ? "↵ copy   ⇧↵ primary   ⇥ filter   ⌃P pin   ⌃E edit   ⌃O actions   ⌃Q QR   Del delete   ⌃Space hide preview   Esc close"
-                : "↵ copy   ⇧↵ primary   ⌃1–9 quick copy   ⇥ filter   ⌃P pin   ⌃O actions   ⌃Space preview"
-            color: Theme.fgSurfaceVariant
-            opacity: 0.8
-            font.pixelSize: 12
+            hints: preview.editing ? [["Ctrl+S", "save"], ["Esc", "cancel"]]
+                : panel.menuOpen ? [["updown", "choose"], ["enter", "run"], ["Esc", "back"]]
+                : panel.previewShown ? [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["shift enter", "to selection"], ["Esc", "close"]]
+                : [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+1–9", "quick copy"], ["shift enter", "to selection"]]
         }
     }
 }
