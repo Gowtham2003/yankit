@@ -87,10 +87,11 @@ open windows change at once.
 | `auto` (default) | `plasma` in a KDE session, otherwise `material` |
 | `plasma` | compact, framed, small corners, icons from the system icon theme |
 | `material` | roomy, very round, Material 3 shapes |
+| `glass` | translucent over a blurred background; nearly opaque where there is no blur (it needs KWindowSystem 6 and KWin's Blur effect) |
 
 | `[ui] palette` | |
 |---|---|
-| `auto` (default) | your theme file if you have one; otherwise `system` with the Plasma style, or Caelestia's scheme / `builtin` with Material |
+| `auto` (default) | your theme file if you have one; otherwise `system` with the Plasma style (and with Glass on KDE), or Caelestia's scheme / `builtin` with Material |
 | `system` | Plasma's color scheme and accent color, light or dark |
 | `scheme` | a theme file: `$QLIP_THEME`, `~/.config/qlip/theme.json`, or Caelestia's `~/.local/state/caelestia/scheme.json` |
 | `builtin` | qlip's own dark palette |

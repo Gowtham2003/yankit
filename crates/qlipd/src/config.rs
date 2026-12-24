@@ -33,6 +33,8 @@ pub enum Style {
     Auto,
     Material,
     Plasma,
+    /// Translucent, with the background blurred where the compositor can.
+    Glass,
 }
 
 /// Colors; independent of the style.

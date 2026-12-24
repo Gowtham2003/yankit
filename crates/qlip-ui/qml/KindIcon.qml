@@ -12,9 +12,9 @@ Rectangle {
 
     width: Theme.kindIconSize
     height: width
-    radius: Theme.plasma ? 4 : 12
+    radius: Theme.pick(12, 4, 8)
     clip: true
-    color: isColor ? parsedColor : (kind === "image" ? Theme.surfaceContainerHighest : (Theme.plasma ? "transparent" : Theme.tertiaryContainer))
+    color: isColor ? parsedColor : (kind === "image" ? Theme.surfaceContainerHighest : Theme.pick(Theme.tertiaryContainer, "transparent", Theme.veil(0.08)))
     border.width: isColor ? 1 : 0
     border.color: Theme.outlineVariant
 
@@ -31,8 +31,8 @@ Rectangle {
     ThemeIcon {
         anchors.centerIn: parent
         visible: !tile.isColor && !(tile.kind === "image" && tile.thumb !== "")
-        color: Theme.plasma ? Theme.fgSurface : Theme.fgTertiaryContainer
-        size: tile.width >= 28 ? 22 : 16
+        color: Theme.pick(Theme.fgTertiaryContainer, Theme.fgSurface, Theme.fgSurface)
+        size: tile.width >= 28 && Theme.plasma ? 22 : 16
         glyphSize: tile.kind === "code" ? 12 : 16
         font.weight: Font.DemiBold
         font.family: tile.kind === "code" ? Theme.monoFamily : Qt.application.font.family

@@ -17,7 +17,26 @@ Window {
     height: 720
     minimumWidth: 820
     minimumHeight: 480
-    color: Theme.surface
+    color: Theme.windowColor
+
+    readonly property bool glass: Theme.glass
+    onGlassChanged: Qt.callLater(updateBlur)
+    onVisibleChanged: Qt.callLater(updateBlur)
+    function updateBlur() {
+        Theme.blurred = clips.setBlur(glass, 0, 0, 0, 0, 0); // the whole window
+    }
+    // The compositor announces blur a moment after the first window appears.
+    Timer {
+        property int tries: 0
+        interval: 200
+        repeat: true
+        running: win.visible && Theme.glass && !Theme.blurred && tries < 10
+        onTriggered: {
+            tries++;
+            win.updateBlur();
+        }
+    }
+
     visible: false
 
     onClosing: close => {
@@ -571,7 +590,7 @@ Window {
             height: width
             radius: Theme.pill(height)
             visible: win.onHistory
-            color: Theme.surfaceContainerHigh
+            color: Theme.glass ? Theme.toolColor : Theme.surfaceContainerHigh
             border.width: Theme.frameWidth
             border.color: settingsArea.containsMouse ? Theme.primary : Theme.frameColor
             Rectangle {
@@ -722,7 +741,7 @@ Window {
                 anchors.margins: 8
                 height: Theme.plasma ? 40 : 44
                 radius: Theme.pill(height)
-                color: win.selectedCount > 0 && win.clips.connected ? Theme.secondaryContainer : "transparent"
+                color: win.selectedCount > 0 && win.clips.connected ? Theme.selectedColor : "transparent"
                 Behavior on color { ColorAnimation { duration: Theme.animFast } }
 
                 // Column header.
@@ -978,7 +997,7 @@ Window {
             anchors.rightMargin: Theme.margin
             anchors.bottom: listCard.bottom
             width: Math.round(Math.min(420, Math.max(300, content.width * 0.28)))
-            color: Theme.surfaceContainer
+            color: Theme.glass ? Theme.cardColor : Theme.surfaceContainer
             clip: true
             row: list.currentIndex
             item: win.clips.connected ? list.currentItem : null

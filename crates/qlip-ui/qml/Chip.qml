@@ -10,9 +10,9 @@ Rectangle {
     implicitWidth: row.implicitWidth + (Theme.plasma ? 20 : 24)
     implicitHeight: Theme.chipHeight
     radius: Theme.radiusSmall
-    color: selected ? Theme.secondaryContainer : (area.containsMouse ? Theme.surfaceContainerHighest : "transparent")
-    border.width: selected === Theme.plasma ? 1 : 0
-    border.color: selected ? Theme.primary : Theme.outlineVariant
+    color: selected ? Theme.selectedColor : (area.containsMouse ? Theme.surfaceContainerHighest : (Theme.glass ? Theme.veil(0.06) : "transparent"))
+    border.width: Theme.glass || selected === Theme.plasma ? 1 : 0
+    border.color: selected ? Theme.primary : Theme.frameColor
     Behavior on color { ColorAnimation { duration: Theme.animFast } }
 
     Row {
@@ -20,15 +20,15 @@ Rectangle {
         anchors.centerIn: parent
         spacing: 6
         Text {
-            visible: chip.selected && !Theme.plasma
+            visible: chip.selected && Theme.style === "material"
             text: "✓"
-            color: Theme.fgSecondaryContainer
+            color: Theme.fgSelected
             font.pixelSize: 13
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {
             text: chip.label
-            color: chip.selected ? Theme.fgSecondaryContainer : Theme.fgSurfaceVariant
+            color: chip.selected ? Theme.fgSelected : Theme.fgSurfaceVariant
             font.pixelSize: 13
             font.weight: Font.Medium
             anchors.verticalCenter: parent.verticalCenter

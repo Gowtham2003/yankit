@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.impl
 
 // A small icon: a text glyph in the Material style, the system icon theme's
-// symbolic icon in the Plasma style (or the glyph if the theme lacks it).
+// symbolic icon in the other styles (or the glyph if the theme lacks it).
 Item {
     id: root
     property string glyph
@@ -11,7 +11,7 @@ Item {
     property int glyphSize: size
     property color color: Theme.fgSurfaceVariant
     property alias font: text.font
-    readonly property bool themed: Theme.plasma && image.status === Image.Ready
+    readonly property bool themed: Theme.style !== "material" && image.status === Image.Ready
 
     implicitWidth: themed ? size : text.implicitWidth
     implicitHeight: themed ? size : text.implicitHeight
@@ -23,7 +23,7 @@ Item {
         height: root.size
         sourceSize: Qt.size(root.size, root.size)
         visible: root.themed
-        name: Theme.plasma ? root.icon : ""
+        name: Theme.style !== "material" ? root.icon : ""
         color: root.color
     }
     Text {

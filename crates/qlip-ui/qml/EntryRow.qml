@@ -25,7 +25,7 @@ Item {
         anchors.leftMargin: 8
         anchors.rightMargin: 8
         radius: Theme.radiusMedium
-        color: row.current ? Theme.secondaryContainer : "transparent"
+        color: row.current ? Theme.selectedColor : "transparent"
         border.width: row.current ? Theme.frameWidth : 0
         border.color: Theme.primary
         Behavior on color { ColorAnimation { duration: Theme.animFast } }
@@ -53,7 +53,7 @@ Item {
         maximumLineCount: 1
         font.pixelSize: 14
         font.family: row.kind === "code" ? Theme.monoFamily : Qt.application.font.family
-        color: row.current ? Theme.fgSecondaryContainer : Theme.fgSurface
+        color: row.current ? Theme.fgSelected : Theme.fgSurface
     }
 
     Row {

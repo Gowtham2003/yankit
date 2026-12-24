@@ -168,6 +168,10 @@ pub mod qobject {
         /// the desktop's current preference.
         #[qinvokable]
         fn load_theme(self: &ClipModel, dark: bool) -> QString;
+        /// Blur behind a rounded rectangle of the window (an empty one means
+        /// the whole window). Returns whether the compositor does it.
+        #[qinvokable]
+        fn set_blur(self: &ClipModel, on: bool, x: i32, y: i32, w: i32, h: i32, radius: i32) -> bool;
         /// Re-read config.toml (`config.reload`); same result as `config_get`.
         #[qinvokable]
         fn config_reload(self: Pin<&mut ClipModel>) -> QString;
@@ -852,6 +856,10 @@ impl qobject::ClipModel {
         true
     }
 
+    fn set_blur(&self, on: bool, x: i32, y: i32, w: i32, h: i32, radius: i32) -> bool {
+        qlip_set_blur(on, x, y, w, h, radius)
+    }
+
     fn load_theme(&self, dark: bool) -> QString {
         let ui = self
             .call::<ConfigResult>(method::CONFIG_GET, serde_json::json!({}))
@@ -889,6 +897,11 @@ impl qobject::ClipModel {
             self.set_error_text(QString::from("Lost connection to qlipd; retrying…"));
         }
     }
+}
+
+unsafe extern "C" {
+    /// In blur.cpp.
+    safe fn qlip_set_blur(on: bool, x: i32, y: i32, w: i32, h: i32, radius: i32) -> bool;
 }
 
 /// A `config.*` reply for QML: the `ConfigResult`, or `{"error": message}`.

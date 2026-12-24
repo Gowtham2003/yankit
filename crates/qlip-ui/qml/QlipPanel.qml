@@ -127,6 +127,27 @@ Item {
         list.currentIndex = clips.total > 0 ? 0 : -1;
         list.positionViewAtBeginning();
         appear.restart();
+        Qt.callLater(updateBlur);
+    }
+
+    // Glass: ask the compositor to blur behind the card, wherever it is now.
+    readonly property var blurArea: ({ on: Theme.glass, x: card.x, y: card.y, w: card.width, h: card.height, r: card.radius })
+    onBlurAreaChanged: Qt.callLater(updateBlur)
+    Component.onCompleted: updateBlur()
+    function updateBlur() {
+        const b = blurArea;
+        Theme.blurred = clips.setBlur(b.on, Math.round(b.x), Math.round(b.y), Math.round(b.w), Math.round(b.h), b.r);
+    }
+    // The compositor announces blur a moment after the first window appears.
+    Timer {
+        property int tries: 0
+        interval: 200
+        repeat: true
+        running: panel.visible && card.opacity > 0 && Theme.glass && !Theme.blurred && tries < 10
+        onTriggered: {
+            tries++;
+            panel.updateBlur();
+        }
     }
 
     function focusSearch() {
@@ -181,11 +202,11 @@ Item {
         height: panel.overlay ? Math.min(600, panel.height - 48) : panel.height
         anchors.centerIn: parent
         radius: Theme.radiusLarge
-        color: Theme.surfaceContainer
+        color: Theme.popupColor
         border.width: 1
-        border.color: Qt.alpha(Theme.outlineVariant, 0.6)
+        border.color: Theme.glass ? Theme.veil(0.2) : Qt.alpha(Theme.outlineVariant, 0.6)
 
-        layer.enabled: panel.overlay
+        layer.enabled: panel.overlay && Theme.shadow
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: "#99000000"
@@ -334,7 +355,7 @@ Item {
                 width: Theme.plasma ? 28 : 36
                 height: width
                 radius: Theme.pill(height)
-                color: panel.previewShown ? Theme.secondaryContainer : "transparent"
+                color: panel.previewShown ? Theme.selectedColor : "transparent"
                 Behavior on color { ColorAnimation { duration: Theme.animFast } }
 
                 Rectangle {
@@ -351,7 +372,7 @@ Item {
                     radius: 3
                     color: "transparent"
                     border.width: 1.5
-                    border.color: panel.previewShown ? Theme.fgSecondaryContainer : Theme.fgSurfaceVariant
+                    border.color: panel.previewShown ? Theme.fgSelected : Theme.fgSurfaceVariant
                     Rectangle {
                         anchors.right: parent.right
                         anchors.top: parent.top

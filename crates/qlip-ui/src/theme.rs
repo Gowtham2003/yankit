@@ -4,7 +4,7 @@
 //! The style (shapes, density, icons) and the palette (colors) are separate
 //! choices, and any palette works with any style:
 //!
-//! - styles: `material`, `plasma`; `auto` = `plasma` in a KDE session.
+//! - styles: `material`, `plasma`, `glass`; `auto` = `plasma` in a KDE session.
 //! - palettes: `system` (Plasma's color scheme), `scheme` (a theme file),
 //!   `builtin` (Theme.qml's dark palette); `auto` = the user's own theme file
 //!   if there is one, else what suits the style.
@@ -21,7 +21,7 @@ pub fn resolve(style: &str, palette: &str, dark: bool) -> Value {
     let any_file = || own_file().or_else(|| caelestia_file().and_then(read_json));
 
     let style = match style {
-        "material" | "plasma" => style,
+        "material" | "plasma" | "glass" => style,
         _ if is_kde() => "plasma",
         _ => "material",
     };
@@ -32,7 +32,7 @@ pub fn resolve(style: &str, palette: &str, dark: bool) -> Value {
         "scheme" => any_file().map_or(("builtin", json!({})), |c| ("scheme", c)),
         _ => match own_file() {
             Some(c) => ("scheme", c),
-            None if style == "plasma" => system(),
+            None if style == "plasma" || (style == "glass" && is_kde()) => system(),
             None => any_file().map_or(("builtin", json!({})), |c| ("scheme", c)),
         },
     };
@@ -248,6 +248,7 @@ mod tests {
         assert_eq!((&r["style"], &r["palette"]), (&json!("material"), &json!("builtin")));
         let r = resolve("plasma", "system", true);
         assert_eq!((&r["style"], &r["palette"]), (&json!("plasma"), &json!("system")));
+        assert_eq!(resolve("glass", "builtin", true)["style"], "glass");
         let r = resolve("material", "system", true);
         assert_eq!(r["style"], "material", "any palette works with any style");
     }

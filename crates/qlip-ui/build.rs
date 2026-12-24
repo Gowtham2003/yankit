@@ -28,5 +28,6 @@ fn main() {
     ]))
     .qt_module("Quick")
     .files(["src/model.rs"])
+    .cpp_file("src/blur.cpp")
     .build();
 }

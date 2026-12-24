@@ -441,12 +441,13 @@ Item {
                 SettingRow {
                     divider: false
                     label: "Style"
-                    description: "Shapes, spacing and icons. Automatic uses the Plasma style in a KDE session."
+                    description: page.draft?.ui.style === "glass" ? "Translucent, with the background blurred if the desktop supports it." : "Shapes, spacing and icons. Automatic uses the Plasma style in a KDE session."
                     SegmentedControl {
                         options: [
                             { label: "Automatic", value: "auto" },
                             { label: "Material", value: "material" },
-                            { label: "Plasma", value: "plasma" }
+                            { label: "Plasma", value: "plasma" },
+                            { label: "Glass", value: "glass" }
                         ]
                         value: page.draft?.ui.style ?? "auto"
                         onPicked: v => page.set("ui", "style", v)

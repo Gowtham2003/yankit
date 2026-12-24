@@ -46,7 +46,7 @@ Item {
         anchors.topMargin: 1
         anchors.bottomMargin: 1
         radius: Theme.radiusRow
-        color: row.selected ? Theme.secondaryContainer : "transparent"
+        color: row.selected ? Theme.selectedColor : "transparent"
         border.width: row.current ? Theme.focusWidth : 0
         border.color: Theme.primary
 
@@ -59,8 +59,8 @@ Item {
         }
     }
 
-    readonly property color fg: selected ? Theme.fgSecondaryContainer : Theme.fgSurface
-    readonly property color fgDim: selected ? Theme.fgSecondaryContainer : Theme.fgSurfaceVariant
+    readonly property color fg: selected ? Theme.fgSelected : Theme.fgSurface
+    readonly property color fgDim: selected ? Theme.fgSelected : Theme.fgSurfaceVariant
 
     KindIcon {
         id: icon
@@ -68,7 +68,7 @@ Item {
         anchors.leftMargin: 18
         anchors.verticalCenter: parent.verticalCenter
         width: Theme.tableIconSize
-        radius: Theme.plasma ? 4 : 10
+        radius: Theme.pick(10, 4, 7)
         kind: row.kind
         preview: row.preview
         thumb: row.thumb ?? ""

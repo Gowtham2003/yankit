@@ -101,7 +101,7 @@ Rectangle {
             qrVisible = !qrVisible;
     }
 
-    color: Theme.surfaceContainerLow
+    color: Theme.glass ? Theme.cardColor : Theme.surfaceContainerLow
     radius: Theme.radiusCard
     border.width: Theme.frameWidth
     border.color: Theme.frameColor

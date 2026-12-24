@@ -10,6 +10,11 @@ mod theme;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
+unsafe extern "C" {
+    /// In blur.cpp.
+    safe fn qlip_allow_translucent_windows();
+}
+
 fn main() {
     let mut app = QGuiApplication::new();
     if let Some(mut app) = app.as_mut() {
@@ -21,6 +26,7 @@ fn main() {
         app.as_mut().set_application_display_name(&QString::from(name));
     }
     QGuiApplication::set_desktop_file_name(&QString::from("dev.qlip.qlip"));
+    qlip_allow_translucent_windows();
     let mut engine = QQmlApplicationEngine::new();
     if let Some(engine) = engine.as_mut() {
         engine.load(&QUrl::from("qrc:/qt/qml/dev/qlip/qml/Main.qml"));

@@ -11,7 +11,7 @@ Rectangle {
     implicitWidth: label.implicitWidth + (Theme.plasma ? 24 : 32)
     implicitHeight: Theme.controlHeight
     radius: Theme.pill(height)
-    color: filled ? Theme.primary : (danger ? Theme.errorContainer : (Theme.plasma ? Theme.surfaceContainerHigh : Theme.secondaryContainer))
+    color: filled ? Theme.primary : (danger ? Theme.errorContainer : Theme.buttonColor)
     border.width: Theme.frameWidth
     border.color: area.containsMouse || filled ? Theme.primary : (danger ? Theme.error : Theme.frameColor)
     opacity: enabled ? 1 : 0.4
@@ -29,7 +29,7 @@ Rectangle {
         text: button.text
         font.pixelSize: 13
         font.weight: Font.Medium
-        color: button.filled ? Theme.fgPrimary : (button.danger ? Theme.fgErrorContainer : (Theme.plasma ? Theme.fgSurface : Theme.fgSecondaryContainer))
+        color: button.filled ? Theme.fgPrimary : (button.danger ? Theme.fgErrorContainer : Theme.fgButton)
     }
 
     MouseArea {

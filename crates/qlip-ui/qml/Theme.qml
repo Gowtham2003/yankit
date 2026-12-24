@@ -3,7 +3,7 @@ import QtQuick
 
 // The look of every window, in two independent halves:
 //
-// - style: shapes, density, frames and icons ("material" or "plasma");
+// - style: shapes, density, frames and icons ("material", "plasma" or "glass");
 // - palette: Material 3 color roles (M3's on<Role> colors are named
 //   fg<Role>). The defaults are a dark tonal palette; apply() replaces them
 //   from Plasma's color scheme or a scheme file (Caelestia's scheme.json,
@@ -17,47 +17,66 @@ QtObject {
     // ------------------------------------------------------------ style
     property string style: "material"
     readonly property bool plasma: style === "plasma"
+    readonly property bool glass: style === "glass"
+    property bool blurred: false // the compositor blurs behind our window
 
-    readonly property int radiusLarge: plasma ? 8 : 28 // popup, dialogs
-    readonly property int radiusCard: plasma ? 5 : 20 // panes inside a window
-    readonly property int radiusMedium: plasma ? 5 : 16
-    readonly property int radiusRow: plasma ? 5 : 12
-    readonly property int radiusSmall: plasma ? 5 : 8
-    // Buttons, search fields and badges: fully rounded in Material.
-    function pill(height) {
-        return plasma ? Math.min(5, height / 2) : height / 2;
+    function pick(material, plasmaValue, glassValue) {
+        return glass ? glassValue : (plasma ? plasmaValue : material);
+    }
+    // A faint layer of the text color: glass panes let the background through.
+    function veil(alpha) {
+        return Qt.alpha(fgSurface, alpha);
     }
 
-    readonly property int frameWidth: plasma ? 1 : 0 // outline of cards and buttons
-    readonly property int focusWidth: plasma ? 1 : 2 // outline of the focused / current item
-    readonly property color frameColor: outlineVariant
-    readonly property color cardColor: plasma ? surfaceContainerLowest : surfaceContainer // lists, text views
-    readonly property color fieldColor: plasma ? surfaceContainerLowest : surfaceContainerHighest // text input
-    readonly property color toolColor: plasma ? surfaceContainerLowest : surfaceContainerHigh // manager search bar
-    readonly property color headingColor: plasma ? fgSurface : primary
+    readonly property int radiusLarge: pick(28, 8, 20) // popup, dialogs
+    readonly property int radiusCard: pick(20, 5, 14) // panes inside a window
+    readonly property int radiusMedium: pick(16, 5, 12)
+    readonly property int radiusRow: pick(12, 5, 10)
+    readonly property int radiusSmall: pick(8, 5, 9)
+    // Buttons, search fields and badges: fully rounded in Material.
+    function pill(height) {
+        return Math.min(pick(height, 5, 12), height / 2);
+    }
 
-    readonly property int controlHeight: plasma ? 32 : 36
-    readonly property int fieldHeight: plasma ? 32 : 40
-    readonly property int chipHeight: plasma ? 28 : 32
-    readonly property int rowHeight: plasma ? 40 : 56
-    readonly property int tableRowHeight: plasma ? 34 : 48
-    readonly property int menuRowHeight: plasma ? 32 : 40
-    readonly property int popupSearchHeight: plasma ? 38 : 52
-    readonly property int toolbarHeight: plasma ? 36 : 48
-    readonly property int kindIconSize: plasma ? 28 : 36
-    readonly property int tableIconSize: plasma ? 24 : 32
-    readonly property int margin: plasma ? 10 : 16 // window edge to content
-    readonly property int gap: plasma ? 8 : 12 // between stacked parts
-    readonly property int titleSize: plasma ? 18 : 22
+    readonly property int frameWidth: pick(0, 1, 1) // outline of cards and buttons
+    readonly property int focusWidth: pick(2, 1, 1) // outline of the focused / current item
+    readonly property color frameColor: glass ? veil(0.14) : outlineVariant
+    // Window backgrounds. Without blur, glass is nearly opaque to stay readable.
+    readonly property real glassOpacity: blurred ? 0.8 : 0.97
+    readonly property color windowColor: glass ? Qt.alpha(surface, glassOpacity) : surface
+    readonly property color popupColor: glass ? Qt.alpha(surfaceContainer, glassOpacity) : surfaceContainer
+    readonly property color selectedColor: glass ? Qt.alpha(primary, 0.28) : secondaryContainer
+    readonly property color fgSelected: glass ? fgSurface : fgSecondaryContainer
+    readonly property color buttonColor: pick(secondaryContainer, surfaceContainerHigh, veil(0.1))
+    readonly property color fgButton: pick(fgSecondaryContainer, fgSurface, fgSurface)
+    readonly property color cardColor: pick(surfaceContainer, surfaceContainerLowest, veil(0.05)) // lists, text views
+    readonly property color fieldColor: pick(surfaceContainerHighest, surfaceContainerLowest, veil(0.08)) // text input
+    readonly property color toolColor: pick(surfaceContainerHigh, surfaceContainerLowest, veil(0.08)) // manager search bar
+    readonly property color headingColor: pick(primary, fgSurface, fgSurface)
 
-    readonly property real scrimOpacity: plasma ? 0 : 0.32 // behind the popup
+    readonly property int controlHeight: pick(36, 32, 34)
+    readonly property int fieldHeight: pick(40, 32, 36)
+    readonly property int chipHeight: pick(32, 28, 30)
+    readonly property int rowHeight: pick(56, 40, 48)
+    readonly property int tableRowHeight: pick(48, 34, 40)
+    readonly property int menuRowHeight: pick(40, 32, 36)
+    readonly property int popupSearchHeight: pick(52, 38, 46)
+    readonly property int toolbarHeight: pick(48, 36, 42)
+    readonly property int kindIconSize: pick(36, 28, 32)
+    readonly property int tableIconSize: pick(32, 24, 28)
+    readonly property int margin: pick(16, 10, 14) // window edge to content
+    readonly property int gap: pick(12, 8, 10) // between stacked parts
+    readonly property int titleSize: pick(22, 18, 20)
+
+    readonly property real scrimOpacity: pick(0.32, 0, 0) // behind the popup
+    readonly property bool shadow: !glass // it would show through the glass
     readonly property real shadowBlur: plasma ? 0.6 : 1.0
     readonly property int shadowOffset: plasma ? 4 : 10
-    readonly property real popupScale: plasma ? 1 : 0.96 // the open animation starts here
+    readonly property real popupScale: pick(0.96, 1, 1) // the open animation starts here
 
     readonly property string monoFamily: "monospace"
-    readonly property int animFast: plasma ? 100 : 150
-    readonly property int animMedium: plasma ? 150 : 250
+    readonly property int animFast: pick(150, 100, 120)
+    readonly property int animMedium: pick(250, 150, 160)
 
     // ------------------------------------------------------------ palette
 
