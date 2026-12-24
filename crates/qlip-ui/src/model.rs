@@ -42,6 +42,8 @@ pub mod qobject {
         #[qproperty(bool, manager)]
         /// Whether qlipd's recording is paused (kept current by events).
         #[qproperty(bool, paused)]
+        /// Started with `--settings`: the manager opens on its Settings page.
+        #[qproperty(bool, start_settings)]
         type ClipModel = super::ClipModelRust;
     }
 
@@ -153,6 +155,22 @@ pub mod qobject {
         #[qinvokable]
         fn clear(self: Pin<&mut ClipModel>, keep_pinned: bool) -> bool;
 
+        /// qlipd's settings as a `ConfigResult` JSON object (`{path?, config}`),
+        /// or `{"error": "..."}`.
+        #[qinvokable]
+        fn config_get(self: Pin<&mut ClipModel>) -> QString;
+        /// Send one `config.set` with the JSON object `params`
+        /// (`{values, actions?}`). Returns the new `ConfigResult` as JSON, or
+        /// `{"error": "..."}` with the daemon's validation message.
+        #[qinvokable]
+        fn config_set(self: Pin<&mut ClipModel>, params: &QString) -> QString;
+        /// Re-read config.toml (`config.reload`); same result as `config_get`.
+        #[qinvokable]
+        fn config_reload(self: Pin<&mut ClipModel>) -> QString;
+
+        /// qlipd's settings changed (`config_changed`, from any client).
+        #[qsignal]
+        fn config_changed(self: Pin<&mut ClipModel>);
         /// The history or recording state changed (refresh statistics).
         #[qsignal]
         fn history_touched(self: Pin<&mut ClipModel>);
@@ -173,9 +191,10 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    ActionsResult, ActivateParams, ClearParams, Client, ClientError, EditParams, Entry, EntrySummary, IdParams,
-    IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin, PausedResult,
-    ReadParams, ReadResult, RunActionParams, RunActionResult, Stats, SubscribeParams, Target, method,
+    ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, EditParams, Entry,
+    EntrySummary, IdParams, IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin,
+    PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, Stats, SubscribeParams, Target,
+    method,
 };
 
 const PAGE: u32 = 200;
@@ -210,6 +229,7 @@ pub struct ClipModelRust {
     origin_filter: QString,
     manager: bool,
     paused: bool,
+    start_settings: bool,
 
     items: Vec<EntrySummary>,
     /// Request connection used from the Qt thread (reconnected on demand).
@@ -234,8 +254,9 @@ impl Default for ClipModelRust {
             start_visible: std::env::args().any(|a| a == "--show"),
             op_error: QString::default(),
             origin_filter: QString::default(),
-            manager: std::env::args().any(|a| a == "--manager"),
+            manager: std::env::args().any(|a| a == "--manager" || a == "--settings"),
             paused: false,
+            start_settings: std::env::args().any(|a| a == "--settings"),
             items: Vec::new(),
             client: RefCell::new(None),
             images: RefCell::new(HashMap::new()),
@@ -633,6 +654,7 @@ impl qobject::ClipModel {
                 }
                 self.history_touched();
             }
+            "config_changed" => self.config_changed(),
             "ui_toggle" => self.toggle_requested(),
             "ui_show" => self.show_requested(),
             _ => {}
@@ -763,16 +785,28 @@ impl qobject::ClipModel {
         true
     }
 
-    fn set_pinned_ids(mut self: Pin<&mut Self>, ids: &QString, pinned: bool) -> bool {
+    fn set_pinned_ids(self: Pin<&mut Self>, ids: &QString, pinned: bool) -> bool {
         let m = if pinned { method::PIN } else { method::UNPIN };
-        for id in parse_ids(ids) {
-            // entry_updated events update the rows.
-            let r = self.call::<EntrySummary>(m, IdParams { id });
-            if self.as_mut().op_result(r).is_none() {
-                return false;
-            }
+        let ids = parse_ids(ids);
+        if ids.is_empty() {
+            return true;
         }
-        true
+        // One call for all of them; entry_updated events update the rows.
+        let r = match self.call::<serde_json::Value>(m, IdsParams { ids: ids.clone() }) {
+            // An older qlipd only takes `{id}`: one call per entry.
+            Err(ClientError::Rpc(e)) if e.code == RpcError::INVALID_PARAMS => {
+                let mut r = Ok(serde_json::Value::Null);
+                for id in ids {
+                    r = self.call::<serde_json::Value>(m, IdParams { id });
+                    if r.is_err() {
+                        break;
+                    }
+                }
+                r
+            }
+            r => r,
+        };
+        self.op_result(r).is_some()
     }
 
     fn stats(mut self: Pin<&mut Self>) -> QString {
@@ -816,6 +850,25 @@ impl qobject::ClipModel {
         true
     }
 
+    fn config_get(self: Pin<&mut Self>) -> QString {
+        let r = self.call::<ConfigResult>(method::CONFIG_GET, serde_json::json!({}));
+        config_reply(r)
+    }
+
+    fn config_set(self: Pin<&mut Self>, params: &QString) -> QString {
+        let params: ConfigSetParams = match serde_json::from_str(&params.to_string()) {
+            Ok(p) => p,
+            Err(e) => return json_qs(&serde_json::json!({ "error": format!("bad settings request: {e}") })),
+        };
+        let r = self.call::<ConfigResult>(method::CONFIG_SET, params);
+        config_reply(r)
+    }
+
+    fn config_reload(self: Pin<&mut Self>) -> QString {
+        let r = self.call::<ConfigResult>(method::CONFIG_RELOAD, serde_json::json!({}));
+        config_reply(r)
+    }
+
     fn on_connection(mut self: Pin<&mut Self>, up: bool) {
         if up {
             self.as_mut().reload(); // catch up on anything missed while disconnected
@@ -824,6 +877,15 @@ impl qobject::ClipModel {
             self.as_mut().set_connected(false);
             self.set_error_text(QString::from("Lost connection to qlipd; retrying…"));
         }
+    }
+}
+
+/// A `config.*` reply for QML: the `ConfigResult`, or `{"error": message}`.
+fn config_reply(r: Result<ConfigResult, ClientError>) -> QString {
+    match r {
+        Ok(res) => json_qs(&res),
+        Err(ClientError::Connect(..)) => json_qs(&serde_json::json!({ "error": "qlipd is not running" })),
+        Err(e) => json_qs(&serde_json::json!({ "error": e.to_string() })),
     }
 }
 

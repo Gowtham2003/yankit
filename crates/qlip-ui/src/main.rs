@@ -3,6 +3,7 @@
 //!     qlip-ui          start hidden; `qlip toggle` shows it
 //!     qlip-ui --show   start and show immediately
 //!     qlip-ui --manager  open the manager window instead (DESIGN.md §9.3)
+//!     qlip-ui --settings open the manager window on its Settings page
 
 mod model;
 mod theme;
@@ -15,7 +16,8 @@ fn main() {
         app.as_mut().set_application_name(&QString::from("qlip"));
         // Qt appends " — <display name>" to window titles unless they are
         // equal, so the manager's display name is its whole title.
-        let name = if std::env::args().any(|a| a == "--manager") { "qlip — Clipboard history" } else { "qlip" };
+        let manager = std::env::args().any(|a| a == "--manager" || a == "--settings");
+        let name = if manager { "qlip — Clipboard history" } else { "qlip" };
         app.as_mut().set_application_display_name(&QString::from(name));
     }
     QGuiApplication::set_desktop_file_name(&QString::from("dev.qlip.qlip"));

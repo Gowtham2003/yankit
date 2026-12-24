@@ -120,8 +120,9 @@ max_image_size    = "50MiB"
 sync              = "off"    # "to_selection" or "both"; see below
 ```
 
-Changes apply without a restart. Change settings with `qlip config` (or the settings
-page, once it lands); it edits the file in place and keeps your comments:
+Changes apply without a restart. Change settings on the manager's settings page
+(`qlip-ui --settings`, or ⚙ in `qlip manager`; edits apply with Apply / Ctrl+S) or with
+`qlip config`. Both edit the file in place and keep your comments:
 
 ```sh
 qlip config                              # effective settings (JSON; sizes in bytes, max_age in seconds)

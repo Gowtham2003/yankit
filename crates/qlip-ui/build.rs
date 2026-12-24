@@ -16,6 +16,14 @@ fn main() {
         QmlFile::from("qml/ManagerWindow.qml"),
         QmlFile::from("qml/ManagerRow.qml"),
         QmlFile::from("qml/ConfirmDialog.qml"),
+        QmlFile::from("qml/SettingsPage.qml"),
+        QmlFile::from("qml/SettingsCard.qml"),
+        QmlFile::from("qml/SettingRow.qml"),
+        QmlFile::from("qml/ToggleSwitch.qml"),
+        QmlFile::from("qml/SegmentedControl.qml"),
+        QmlFile::from("qml/InputField.qml"),
+        QmlFile::from("qml/NumberField.qml"),
+        QmlFile::from("qml/SizeField.qml"),
     ]))
     .qt_module("Quick")
     .files(["src/model.rs"])

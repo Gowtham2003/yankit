@@ -20,12 +20,51 @@ Window {
     color: Theme.surface
     visible: false
 
-    onClosing: Qt.quit()
+    onClosing: close => {
+        if (page === "settings" && settingsPage.dirty) {
+            close.accepted = false;
+            askLeave(() => Qt.quit());
+            return;
+        }
+        Qt.quit();
+    }
+
+    // ------------------------------------------------------------ pages
+    // "history" (the table) or "settings" (`--settings` opens on it).
+    property string page: "history"
+    property var afterLeave: null // what to do once unsaved settings are handled
+
+    function showPage(p) {
+        if (p === page)
+            return;
+        if (page === "settings" && settingsPage.dirty) {
+            askLeave(() => showPage(p));
+            return;
+        }
+        page = p;
+        if (p === "history") {
+            statsTimer.restart();
+            list.forceActiveFocus();
+        } else {
+            settingsPage.forceActiveFocus();
+        }
+    }
+    function askLeave(then) {
+        afterLeave = then;
+        leaveDialog.open();
+    }
+    function finishLeave() {
+        leaveDialog.close();
+        const then = afterLeave;
+        afterLeave = null;
+        if (then)
+            then();
+    }
 
     // Column widths shared by the header and the rows ("Created" is dropped
     // when the list gets narrow, so the content keeps most of the width).
     readonly property bool wideList: listCard.width >= 720
-    readonly property var cols: ({ origin: 76, size: 70, uses: 48, created: wideList ? 112 : 0, lastUsed: 76, pin: 36 })
+    readonly property var cols: ({ origin: 76, size: 70, uses: 64, created: wideList ? 112 : 0, lastUsed: 76, pin: 36 })
 
     readonly property var filters: [
         { label: "All", value: "" },
@@ -347,16 +386,20 @@ Window {
 
     Component.onCompleted: {
         statsTimer.start();
-        list.forceActiveFocus();
+        if (clips.startSettings)
+            showPage("settings");
+        else
+            list.forceActiveFocus();
     }
 
     // ------------------------------------------------------------ shortcuts
-    readonly property bool modal: importDialog.visible || clearDialog.visible
-    readonly property bool listKeys: !modal && !preview.editing && !search.activeFocus && !menuOpen && clips.connected
+    readonly property bool modal: importDialog.visible || clearDialog.visible || leaveDialog.visible || settingsPage.modal
+    readonly property bool onHistory: page === "history"
+    readonly property bool listKeys: onHistory && !modal && !preview.editing && !search.activeFocus && !menuOpen && clips.connected
 
     Shortcut {
         sequences: [StandardKey.Find]
-        enabled: !win.modal && !preview.editing
+        enabled: win.onHistory && !win.modal && !preview.editing
         onActivated: {
             search.forceActiveFocus();
             search.selectAll();
@@ -384,22 +427,34 @@ Window {
     }
     Shortcut {
         sequence: "Ctrl+E"
-        enabled: !win.modal && !preview.editing && list.currentIndex >= 0
+        enabled: win.onHistory && !win.modal && !preview.editing && list.currentIndex >= 0
         onActivated: preview.startEdit()
     }
     Shortcut {
         sequence: "Ctrl+O"
-        enabled: !win.modal && !preview.editing && list.currentIndex >= 0
+        enabled: win.onHistory && !win.modal && !preview.editing && list.currentIndex >= 0
         onActivated: win.openActions()
     }
     Shortcut {
         sequence: "Ctrl+Q"
-        enabled: !win.modal && !preview.editing && list.currentIndex >= 0
+        enabled: win.onHistory && !win.modal && !preview.editing && list.currentIndex >= 0
         onActivated: preview.toggleQr()
     }
     Shortcut {
         sequence: "Ctrl+W"
+        enabled: !win.modal
         onActivated: win.close()
+    }
+    Shortcut {
+        sequence: "Ctrl+,"
+        enabled: !win.modal && !preview.editing
+        onActivated: win.showPage(win.onHistory ? "settings" : "history")
+    }
+    Shortcut {
+        // Esc on the Settings page goes back to the history.
+        sequences: ["Esc", "Alt+Left", StandardKey.Back]
+        enabled: !win.onHistory && !win.modal
+        onActivated: win.showPage("history")
     }
     Shortcut {
         sequence: "Esc"
@@ -427,9 +482,11 @@ Window {
             id: searchBar
             anchors.top: parent.top
             anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.right: settingsButton.left
             anchors.margins: 16
+            anchors.rightMargin: 8
             height: 48
+            visible: win.onHistory
             radius: height / 2
             color: Theme.surfaceContainerHigh
 
@@ -502,8 +559,103 @@ Window {
             }
         }
 
+        // Settings / back button (top right).
+        Rectangle {
+            id: settingsButton
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.margins: 16
+            width: 48
+            height: 48
+            radius: height / 2
+            visible: win.onHistory
+            color: Theme.surfaceContainerHigh
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                color: Theme.fgSurface
+                opacity: settingsArea.pressed ? 0.12 : (settingsArea.containsMouse ? 0.08 : 0)
+            }
+            Text {
+                anchors.centerIn: parent
+                text: "⚙"
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 20
+            }
+            MouseArea {
+                id: settingsArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: win.showPage("settings")
+            }
+        }
+
+        // Settings page header: back to the history.
+        Item {
+            id: settingsHeader
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: 16
+            height: 48
+            visible: !win.onHistory
+            Rectangle {
+                id: backButton
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: 48
+                height: 48
+                radius: 24
+                color: backArea.pressed ? Theme.surfaceContainerHighest : (backArea.containsMouse ? Theme.surfaceContainerHigh : "transparent")
+                Text {
+                    anchors.centerIn: parent
+                    text: "←"
+                    color: Theme.fgSurface
+                    font.pixelSize: 22
+                }
+                MouseArea {
+                    id: backArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: win.showPage("history")
+                }
+            }
+            Text {
+                anchors.left: backButton.right
+                anchors.leftMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Settings"
+                color: Theme.fgSurface
+                font.pixelSize: 22
+            }
+            Text {
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Esc: back to history  ·  Ctrl+S: apply"
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 12
+            }
+        }
+
+        SettingsPage {
+            id: settingsPage
+            clips: win.clips
+            dialogHost: content
+            active: !win.onHistory
+            visible: active
+            anchors.top: settingsHeader.bottom
+            anchors.topMargin: 8
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+        }
+
         Row {
             id: chips
+            visible: win.onHistory
             anchors.top: searchBar.bottom
             anchors.topMargin: 12
             anchors.left: parent.left
@@ -526,7 +678,7 @@ Window {
             anchors.right: parent.right
             anchors.rightMargin: 16
             spacing: 8
-            visible: chips.width + width + 56 < content.width
+            visible: win.onHistory && chips.width + width + 56 < content.width
             Repeater {
                 model: win.origins
                 Chip {
@@ -541,6 +693,7 @@ Window {
         // ---------------------------------------------------------- main area
         Rectangle {
             id: listCard
+            visible: win.onHistory
             anchors.top: chips.bottom
             anchors.topMargin: 12
             anchors.left: parent.left
@@ -586,7 +739,7 @@ Window {
                             model: [
                                 { t: "Source", w: win.cols.origin, r: false },
                                 { t: "Size", w: win.cols.size, r: true },
-                                { t: "Uses", w: win.cols.uses, r: true },
+                                { t: "Copies", w: win.cols.uses, r: true },
                                 { t: win.wideList ? "Created" : "", w: win.cols.created, r: false },
                                 { t: "Last used", w: win.cols.lastUsed, r: false },
                                 { t: "★", w: win.cols.pin, r: false }
@@ -810,6 +963,7 @@ Window {
 
         PreviewPane {
             id: preview
+            visible: win.onHistory
             clips: win.clips
             anchors.top: chips.bottom
             anchors.topMargin: 12
@@ -867,7 +1021,7 @@ Window {
             anchors.rightMargin: 16
             anchors.bottomMargin: 4
             readonly property bool isError: win.errorText !== ""
-            visible: isError || win.statusText !== ""
+            visible: win.onHistory && (isError || win.statusText !== "")
             height: msgText.implicitHeight + 16
             radius: Theme.radiusSmall + 4
             color: isError ? Theme.errorContainer : Theme.secondaryContainer
@@ -908,6 +1062,7 @@ Window {
         // ---------------------------------------------------------- footer
         Item {
             id: footer
+            visible: win.onHistory
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -1003,6 +1158,29 @@ Window {
         }
 
         // ---------------------------------------------------------- dialogs
+        ConfirmDialog {
+            id: leaveDialog
+            title: "Apply your changes?"
+            text: "The Settings page has changes that are not applied yet."
+            confirmText: "Apply"
+            altText: "Discard"
+            cancelText: "Keep editing"
+            onAccepted: {
+                if (settingsPage.apply())
+                    win.finishLeave();
+                else
+                    close(); // the page shows why qlipd refused them
+            }
+            onAlternate: {
+                settingsPage.revert();
+                win.finishLeave();
+            }
+            onRejected: {
+                close();
+                win.afterLeave = null;
+            }
+        }
+
         ConfirmDialog {
             id: importDialog
             title: "Import from Klipper?"

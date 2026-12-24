@@ -8,12 +8,14 @@ Item {
     property string text
     property string confirmText: "OK"
     property string cancelText: "Cancel"
+    property string altText // a third choice (e.g. "Discard"), shown if set
     property bool danger
     property bool busy // the confirmed operation is running
     default property alias content: extra.data
 
     signal accepted
     signal rejected
+    signal alternate
 
     anchors.fill: parent
     visible: false
@@ -88,6 +90,12 @@ Item {
             Row {
                 anchors.right: parent.right
                 spacing: 8
+                TonalButton {
+                    text: dlg.altText
+                    visible: dlg.altText !== "" && !dlg.busy
+                    danger: true
+                    onClicked: dlg.alternate()
+                }
                 TonalButton {
                     text: dlg.cancelText
                     visible: !dlg.busy

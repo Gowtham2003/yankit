@@ -1,0 +1,1062 @@
+import QtQuick
+import dev.qlip
+
+// The manager's Settings page: qlipd's config.toml as a form.
+//
+// Edits change a local draft only; Apply sends one `config.set` with just the
+// keys that differ from what qlipd reported (and `actions` only if that list
+// changed). qlipd validates, writes config.toml (keeping comments) and
+// applies it live; its error message is shown here if it refuses.
+Item {
+    id: page
+    required property ClipModel clips
+    property Item dialogHost: page // dialogs cover this item
+    property bool active // the page is shown
+
+    // ------------------------------------------------------------ state
+    property var original: null // effective config from qlipd (normalized)
+    property var draft: null // the same with local edits
+    property string path: ""
+    property string loadError: ""
+    property string applyError: ""
+    property string statusText: ""
+    property bool externalChange: false // changed elsewhere while we have edits
+    property int generation: 0 // bumped to re-show values in the fields
+    property var invalid: ({}) // "section.key" -> true while its text is invalid
+    property int invalidCount: 0
+
+    readonly property bool dirty: draft !== null && JSON.stringify(draft) !== JSON.stringify(original)
+    readonly property bool canApply: dirty && invalidCount === 0 && clips.connected
+    readonly property bool modal: actionDialog.visible || reloadDialog.visible
+    readonly property var h: draft ? draft.history : ({})
+    readonly property var priv: draft ? draft.privacy : ({})
+
+    readonly property var sizeKeys: ["max_total_size", "max_text_size", "max_image_size"]
+    readonly property var kindOptions: [
+        { label: "Text", value: "text" },
+        { label: "Links", value: "url" },
+        { label: "Code", value: "code" },
+        { label: "Colors", value: "color" },
+        { label: "Images", value: "image" },
+        { label: "Files", value: "files" },
+        { label: "Other", value: "other" }
+    ]
+    readonly property var builtins: [
+        { name: "Open", what: "Links and files: open them in the default app" },
+        { name: "Trim whitespace", what: "Text: remove spaces and line breaks at both ends" },
+        { name: "Join lines", what: "Text: put all lines on one line" },
+        { name: "UPPER CASE", what: "Text: convert to upper case" },
+        { name: "lower case", what: "Text: convert to lower case" }
+    ]
+
+    function clone(v) {
+        return JSON.parse(JSON.stringify(v));
+    }
+    function normalizeAction(a) {
+        return {
+            name: a.name || "",
+            regex: a.regex || "",
+            kinds: a.kinds || [],
+            command: a.command || "",
+            output: a.output || "ignore"
+        };
+    }
+    function normalize(cfg) {
+        return {
+            history: cfg.history || {},
+            privacy: cfg.privacy || {},
+            actions: (cfg.actions || []).map(normalizeAction)
+        };
+    }
+
+    // A value as written to config.toml: readable units where exact.
+    function wire(key, v) {
+        if (sizeKeys.indexOf(key) >= 0) {
+            if (v <= 0)
+                return 0;
+            for (const [unit, n] of [["GiB", 1 << 30], ["MiB", 1 << 20], ["KiB", 1 << 10]])
+                if (v % n === 0)
+                    return (v / n) + unit;
+            return v;
+        }
+        if (key === "max_age") {
+            if (v <= 0)
+                return 0;
+            if (v % 86400 === 0)
+                return (v / 86400) + "d";
+            if (v % 3600 === 0)
+                return (v / 3600) + "h";
+            return v;
+        }
+        return v;
+    }
+
+    function setLoaded(r) {
+        if (active)
+            page.forceActiveFocus(); // fields being edited take the new values too
+        path = r.path || "";
+        original = normalize(r.config || {});
+        draft = clone(original);
+        invalid = {};
+        invalidCount = 0;
+        externalChange = false;
+        applyError = "";
+        loadError = "";
+        generation++;
+    }
+
+    function parse(text) {
+        try {
+            return JSON.parse(text);
+        } catch (e) {
+            return { error: "unexpected reply: " + e };
+        }
+    }
+
+    function load() {
+        const r = parse(clips.configGet());
+        if (r.error) {
+            loadError = r.error;
+            return false;
+        }
+        setLoaded(r);
+        return true;
+    }
+
+    function revert() {
+        if (original === null)
+            return;
+        page.forceActiveFocus();
+        draft = clone(original);
+        invalid = {};
+        invalidCount = 0;
+        applyError = "";
+        statusText = "";
+        generation++;
+    }
+
+    // Send the changes. Returns true on success.
+    function apply() {
+        if (!dirty)
+            return true;
+        if (invalidCount > 0) {
+            applyError = "Fix the highlighted fields first.";
+            return false;
+        }
+        const values = {};
+        for (const section of ["history", "privacy"]) {
+            for (const key of Object.keys(draft[section])) {
+                if (JSON.stringify(draft[section][key]) === JSON.stringify(original[section][key]))
+                    continue;
+                if (!values[section])
+                    values[section] = {};
+                values[section][key] = wire(key, draft[section][key]);
+            }
+        }
+        const params = { values: values };
+        if (JSON.stringify(draft.actions) !== JSON.stringify(original.actions))
+            params.actions = draft.actions;
+        const r = parse(clips.configSet(JSON.stringify(params)));
+        if (r.error) {
+            applyError = r.error;
+            statusText = "";
+            return false;
+        }
+        setLoaded(r);
+        statusText = "Settings saved";
+        return true;
+    }
+
+    function reloadFromFile() {
+        const r = parse(clips.configReload());
+        if (r.error) {
+            applyError = r.error;
+            statusText = "";
+            return;
+        }
+        setLoaded(r);
+        statusText = "Reloaded from " + (path || "the config file");
+    }
+
+    function set(section, key, value) {
+        const d = clone(draft);
+        d[section][key] = value;
+        draft = d;
+        statusText = "";
+    }
+    function setInvalid(key, bad) {
+        const m = Object.assign({}, invalid);
+        if (bad)
+            m[key] = true;
+        else
+            delete m[key];
+        invalid = m;
+        invalidCount = Object.keys(m).length;
+    }
+    function setActions(list) {
+        const d = clone(draft);
+        d.actions = list;
+        draft = d;
+        statusText = "";
+    }
+
+    onActiveChanged: {
+        if (active && !dirty)
+            load();
+    }
+
+    Connections {
+        target: page.clips
+        function onConfigChanged() {
+            if (page.original === null && !page.active)
+                return;
+            if (!page.dirty) {
+                page.load();
+                return;
+            }
+            // Only warn if the settings really differ from what the edits started from.
+            const r = page.parse(page.clips.configGet());
+            if (!r.error && JSON.stringify(page.normalize(r.config || {})) !== JSON.stringify(page.original))
+                page.externalChange = true;
+        }
+        function onConnectedChanged() {
+            if (page.clips.connected && page.active && !page.dirty)
+                page.load();
+        }
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Save]
+        enabled: page.active && !page.modal && page.canApply
+        onActivated: page.apply()
+    }
+
+    // ------------------------------------------------------------ action editor
+    property int editIndex: -1 // -1: a new action
+    property var editKinds: []
+    property string editOutput: "ignore"
+    property string editError: ""
+
+    function editAction(index) {
+        const a = index >= 0 ? draft.actions[index] : normalizeAction({});
+        editIndex = index;
+        editKinds = a.kinds.slice();
+        editOutput = a.output;
+        editError = "";
+        actionDialog.open();
+        editName.text = a.name;
+        editRegex.text = a.regex;
+        editCommand.text = a.command;
+        editName.input.forceActiveFocus();
+    }
+    function saveAction() {
+        const a = {
+            name: editName.text.trim(),
+            regex: editRegex.text,
+            kinds: kindOptions.map(o => o.value).filter(k => editKinds.indexOf(k) >= 0),
+            command: editCommand.text.trim(),
+            output: editOutput
+        };
+        if (a.name === "") {
+            editError = "Give the action a name.";
+            editName.input.forceActiveFocus();
+            return;
+        }
+        if (a.command === "") {
+            editError = "Enter the command to run.";
+            editCommand.input.forceActiveFocus();
+            return;
+        }
+        const list = clone(draft.actions);
+        if (editIndex >= 0)
+            list[editIndex] = a;
+        else
+            list.push(a);
+        setActions(list);
+        actionDialog.close();
+        page.forceActiveFocus();
+    }
+    function deleteAction(index) {
+        const list = clone(draft.actions);
+        list.splice(index, 1);
+        setActions(list);
+    }
+    function moveAction(index, delta) {
+        const to = index + delta;
+        if (to < 0 || to >= draft.actions.length)
+            return;
+        const list = clone(draft.actions);
+        const [a] = list.splice(index, 1);
+        list.splice(to, 0, a);
+        setActions(list);
+    }
+    function kindLabel(k) {
+        const o = kindOptions.find(o => o.value === k);
+        return o ? o.label : k;
+    }
+    function actionSummary(a) {
+        const parts = [];
+        if (a.regex !== "")
+            parts.push("text matching " + a.regex);
+        if (a.kinds.length > 0)
+            parts.push(a.kinds.map(kindLabel).join(", "));
+        if (parts.length === 0)
+            parts.push("any text");
+        parts.push(a.output === "copy" ? "copies the output" : "runs in the background");
+        return parts.join("  ·  ");
+    }
+
+    // ------------------------------------------------------------ layout
+    // Not connected / not loaded.
+    Column {
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 48, 420)
+        spacing: 10
+        visible: page.draft === null
+        Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: "⚠"
+            color: Theme.fgSurfaceVariant
+            font.pixelSize: 40
+        }
+        Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: !page.clips.connected ? "qlipd is not running" : "Cannot load the settings"
+            color: Theme.fgSurface
+            font.pixelSize: 18
+            font.weight: Font.Medium
+        }
+        Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: !page.clips.connected ? "Start it with “qlipd &” (or enable its systemd user service). This page loads when it is reachable." : page.loadError
+            color: Theme.fgSurfaceVariant
+            font.pixelSize: 13
+        }
+        TonalButton {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "Try again"
+            onClicked: page.load()
+        }
+    }
+
+    Flickable {
+        id: flick
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: messages.visible ? messages.top : bottomBar.top
+        anchors.bottomMargin: 8
+        visible: page.draft !== null
+        clip: true
+        contentWidth: width
+        contentHeight: form.height + 24
+        boundsBehavior: Flickable.StopAtBounds
+
+        // Clicking empty space ends editing in a field.
+        MouseArea {
+            width: flick.contentWidth
+            height: Math.max(flick.contentHeight, flick.height)
+            onPressed: mouse => {
+                page.forceActiveFocus();
+                mouse.accepted = false;
+            }
+        }
+
+        Loader {
+            id: form
+            x: Math.round((flick.width - width) / 2)
+            width: Math.min(760, flick.width - 32)
+            active: page.draft !== null
+            sourceComponent: formComponent
+        }
+    }
+
+    // Scroll indicator.
+    Rectangle {
+        visible: flick.visible && flick.contentHeight > flick.height
+        anchors.right: flick.right
+        anchors.rightMargin: 4
+        y: flick.y + flick.visibleArea.yPosition * flick.height
+        width: 6
+        height: Math.max(24, flick.visibleArea.heightRatio * flick.height)
+        radius: 3
+        color: Theme.outlineVariant
+        opacity: 0.7
+    }
+
+    Component {
+        id: formComponent
+
+        Column {
+            width: parent ? parent.width : 0
+            spacing: 4
+
+            // ------------------------------------------------ changed elsewhere
+            Rectangle {
+                width: parent.width
+                visible: page.externalChange
+                height: visible ? extRow.height + 20 : 0
+                radius: Theme.radiusMedium
+                color: Theme.tertiaryContainer
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 16
+                    anchors.right: extRow.left
+                    anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Settings changed elsewhere (for example with “qlip config”). Reload to see them; your unsaved edits here are then discarded."
+                    color: Theme.fgTertiaryContainer
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+                Row {
+                    id: extRow
+                    anchors.right: parent.right
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+                    TonalButton {
+                        text: "Keep my edits"
+                        color: "transparent"
+                        onClicked: page.externalChange = false
+                    }
+                    TonalButton {
+                        text: "Reload"
+                        filled: true
+                        onClicked: page.load()
+                    }
+                }
+            }
+
+            // ------------------------------------------------ history
+            SettingsCard {
+                title: "History"
+
+                SettingRow {
+                    divider: false
+                    label: "Keep at most"
+                    description: "The oldest unpinned entries are removed beyond this many. 0 keeps any number."
+                    NumberField {
+                        width: 150
+                        suffix: "entries"
+                        value: page.h.max_entries
+                        generation: page.generation
+                        onEdited: v => page.set("history", "max_entries", v)
+                        onValidChanged: page.setInvalid("history.max_entries", !valid)
+                    }
+                }
+                SettingRow {
+                    label: "Total size limit"
+                    description: "The oldest unpinned entries are removed when the history grows past this. 0 means no limit."
+                    SizeField {
+                        bytes: page.h.max_total_size
+                        generation: page.generation
+                        onEdited: b => page.set("history", "max_total_size", b)
+                        onValidChanged: page.setInvalid("history.max_total_size", !valid)
+                    }
+                }
+                SettingRow {
+                    label: "Delete entries older than"
+                    description: page.h.max_age > 0 ? "Entries not copied for this long are removed." : "Off: entries are kept until one of the limits above removes them."
+                    Row {
+                        spacing: 12
+                        NumberField {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 120
+                            visible: page.h.max_age > 0
+                            suffix: "days"
+                            decimals: true
+                            unitScale: 86400
+                            value: page.h.max_age
+                            generation: page.generation
+                            onEdited: v => page.set("history", "max_age", v)
+                            onValidChanged: page.setInvalid("history.max_age", !valid && visible)
+                            onVisibleChanged: page.setInvalid("history.max_age", !valid && visible)
+                        }
+                        ToggleSwitch {
+                            anchors.verticalCenter: parent.verticalCenter
+                            checked: page.h.max_age > 0
+                            onToggled: on => page.set("history", "max_age", on ? 30 * 86400 : 0)
+                        }
+                    }
+                }
+                SettingRow {
+                    label: "Largest text to keep"
+                    description: "Copied text longer than this is not recorded."
+                    SizeField {
+                        bytes: page.h.max_text_size
+                        generation: page.generation
+                        onEdited: b => page.set("history", "max_text_size", b)
+                        onValidChanged: page.setInvalid("history.max_text_size", !valid)
+                    }
+                }
+                SettingRow {
+                    label: "Largest image to keep"
+                    description: "Copied images bigger than this are not recorded."
+                    dim: page.h.ignore_images === true
+                    SizeField {
+                        bytes: page.h.max_image_size
+                        generation: page.generation
+                        onEdited: b => page.set("history", "max_image_size", b)
+                        onValidChanged: page.setInvalid("history.max_image_size", !valid)
+                    }
+                }
+                SettingRow {
+                    label: "Ignore images"
+                    description: "Don't record copied images at all."
+                    ToggleSwitch {
+                        checked: page.h.ignore_images === true
+                        onToggled: on => page.set("history", "ignore_images", on)
+                    }
+                }
+                SettingRow {
+                    label: "Skip whitespace-only copies"
+                    description: "Copies that are only spaces, tabs or line breaks are not recorded."
+                    ToggleSwitch {
+                        checked: page.h.skip_whitespace === true
+                        onToggled: on => page.set("history", "skip_whitespace", on)
+                    }
+                }
+                SettingRow {
+                    label: "Keep the clipboard from being empty"
+                    description: "When the app you copied from closes, qlip puts what you copied back on the clipboard."
+                    ToggleSwitch {
+                        checked: page.h.prevent_empty === true
+                        onToggled: on => page.set("history", "prevent_empty", on)
+                    }
+                }
+            }
+
+            // ------------------------------------------------ mouse selections
+            SettingsCard {
+                id: selCard
+                title: "Mouse selections"
+                subtitle: "Text you highlight with the mouse (the primary selection, pasted with middle-click)."
+                property bool advanced: false
+
+                SettingRow {
+                    divider: false
+                    label: "Record text you highlight"
+                    description: page.h.ignore_primary === false ? "On: highlighted text is saved to the history, like copied text." : "Off (default): only text you copy is saved; highlighting text never adds it to the history."
+                    ToggleSwitch {
+                        checked: page.h.ignore_primary === false
+                        onToggled: on => page.set("history", "ignore_primary", !on)
+                    }
+                }
+                SettingRow {
+                    label: "Sync clipboard and selection"
+                    description: {
+                        switch (page.h.sync) {
+                        case "to_selection":
+                            return "Copying also sets the selection, so middle-click pastes your last copy (including entries copied from qlip).";
+                        case "both":
+                            return "Copying sets the selection, and highlighting text replaces the clipboard. Highlights are still not recorded unless “Record text you highlight” is on.";
+                        default:
+                            return "The clipboard and the selection are independent.";
+                        }
+                    }
+                    SegmentedControl {
+                        options: [
+                            { label: "Off", value: "off" },
+                            { label: "Copy → selection", value: "to_selection" },
+                            { label: "Both ways", value: "both" }
+                        ]
+                        value: page.h.sync
+                        onPicked: v => page.set("history", "sync", v)
+                    }
+                }
+
+                // Advanced (collapsed).
+                Item {
+                    width: parent.width
+                    height: 44
+                    Rectangle {
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 20
+                        anchors.rightMargin: 20
+                        height: 1
+                        color: Theme.outlineVariant
+                        opacity: 0.6
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.topMargin: 1
+                        radius: Theme.radiusLarge - 8
+                        color: Theme.fgSurface
+                        opacity: advArea.containsMouse ? 0.05 : 0
+                    }
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 20
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: (selCard.advanced ? "▾  " : "▸  ") + "Advanced"
+                        color: Theme.fgSurfaceVariant
+                        font.pixelSize: 13
+                        font.weight: Font.Medium
+                    }
+                    MouseArea {
+                        id: advArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: selCard.advanced = !selCard.advanced
+                    }
+                }
+                SettingRow {
+                    visible: selCard.advanced
+                    label: "Settle time"
+                    description: "A highlight must stay unchanged this long before it is recorded. Used only while recording highlights."
+                    dim: page.h.ignore_primary !== false
+                    NumberField {
+                        width: 120
+                        suffix: "ms"
+                        value: page.h.primary_settle_ms
+                        generation: page.generation
+                        onEdited: v => page.set("history", "primary_settle_ms", v)
+                        onValidChanged: page.setInvalid("history.primary_settle_ms", !valid)
+                    }
+                }
+                SettingRow {
+                    visible: selCard.advanced
+                    label: "Merge adjusted highlights within"
+                    description: "Extending or shrinking a highlight within this time replaces the previous one instead of adding another. Used only while recording highlights."
+                    dim: page.h.ignore_primary !== false
+                    NumberField {
+                        width: 120
+                        suffix: "s"
+                        value: page.h.primary_merge_secs
+                        generation: page.generation
+                        onEdited: v => page.set("history", "primary_merge_secs", v)
+                        onValidChanged: page.setInvalid("history.primary_merge_secs", !valid)
+                    }
+                }
+            }
+
+            // ------------------------------------------------ privacy
+            SettingsCard {
+                title: "Privacy"
+
+                SettingRow {
+                    divider: false
+                    label: "Respect password managers"
+                    description: page.priv.respect_secret_hint === false ? "Off: passwords copied from a password manager are stored like anything else." : "Never store content that a password manager marks as secret."
+                    ToggleSwitch {
+                        checked: page.priv.respect_secret_hint !== false
+                        onToggled: on => page.set("privacy", "respect_secret_hint", on)
+                    }
+                }
+            }
+
+            // ------------------------------------------------ actions
+            SettingsCard {
+                title: "Actions"
+                subtitle: "Commands offered for matching entries in the popup and the manager (Ctrl+O), and by “qlip run”."
+
+                Repeater {
+                    model: page.draft ? page.draft.actions : []
+                    Item {
+                        id: actRow
+                        required property var modelData
+                        required property int index
+                        width: parent ? parent.width : 0
+                        height: actTexts.implicitHeight + 24
+
+                        Rectangle {
+                            visible: actRow.index > 0
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 20
+                            anchors.rightMargin: 20
+                            height: 1
+                            color: Theme.outlineVariant
+                            opacity: 0.6
+                        }
+                        Column {
+                            id: actTexts
+                            anchors.left: parent.left
+                            anchors.leftMargin: 20
+                            anchors.right: actButtons.left
+                            anchors.rightMargin: 16
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 3
+                            Text {
+                                width: parent.width
+                                text: actRow.modelData.name
+                                textFormat: Text.PlainText
+                                color: Theme.fgSurface
+                                font.pixelSize: 14
+                                font.weight: Font.Medium
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                width: parent.width
+                                text: page.actionSummary(actRow.modelData)
+                                textFormat: Text.PlainText
+                                color: Theme.fgSurfaceVariant
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                width: parent.width
+                                text: actRow.modelData.command
+                                textFormat: Text.PlainText
+                                color: Theme.fgSurfaceVariant
+                                font.pixelSize: 12
+                                font.family: Theme.monoFamily
+                                elide: Text.ElideRight
+                            }
+                        }
+                        Row {
+                            id: actButtons
+                            anchors.right: parent.right
+                            anchors.rightMargin: 16
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 4
+                            TonalButton {
+                                text: "↑"
+                                width: 36
+                                color: "transparent"
+                                visible: page.draft.actions.length > 1
+                                enabled: actRow.index > 0
+                                onClicked: page.moveAction(actRow.index, -1)
+                            }
+                            TonalButton {
+                                text: "↓"
+                                width: 36
+                                color: "transparent"
+                                visible: page.draft.actions.length > 1
+                                enabled: actRow.index < page.draft.actions.length - 1
+                                onClicked: page.moveAction(actRow.index, 1)
+                            }
+                            TonalButton {
+                                text: "Edit"
+                                onClicked: page.editAction(actRow.index)
+                            }
+                            TonalButton {
+                                text: "Delete"
+                                danger: true
+                                onClicked: page.deleteAction(actRow.index)
+                            }
+                        }
+                    }
+                }
+                Item {
+                    width: parent.width
+                    height: 64
+                    Rectangle {
+                        visible: page.draft.actions.length > 0
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 20
+                        anchors.rightMargin: 20
+                        height: 1
+                        color: Theme.outlineVariant
+                        opacity: 0.6
+                    }
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 20
+                        anchors.right: addButton.left
+                        anchors.rightMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: page.draft.actions.length === 0 ? "No actions of your own yet." : ""
+                        color: Theme.fgSurfaceVariant
+                        font.pixelSize: 13
+                    }
+                    TonalButton {
+                        id: addButton
+                        anchors.right: parent.right
+                        anchors.rightMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "+  Add action"
+                        onClicked: page.editAction(-1)
+                    }
+                }
+            }
+
+            SettingsCard {
+                title: "Built-in actions"
+                subtitle: "Always available where they apply; they can't be changed."
+
+                Repeater {
+                    model: page.builtins
+                    SettingRow {
+                        required property var modelData
+                        required property int index
+                        divider: index > 0
+                        label: modelData.name
+                        description: modelData.what
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ messages
+    Rectangle {
+        id: messages
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: bottomBar.top
+        anchors.leftMargin: 16
+        anchors.rightMargin: 16
+        anchors.bottomMargin: 4
+        readonly property bool isError: page.applyError !== ""
+        visible: page.draft !== null && (isError || page.statusText !== "")
+        height: msgText.implicitHeight + 16
+        radius: Theme.radiusSmall + 4
+        color: isError ? Theme.errorContainer : Theme.secondaryContainer
+        Text {
+            id: msgText
+            anchors.left: parent.left
+            anchors.right: msgClose.left
+            anchors.leftMargin: 16
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: messages.isError ? "Not saved: " + page.applyError : page.statusText
+            textFormat: Text.PlainText
+            color: messages.isError ? Theme.fgErrorContainer : Theme.fgSecondaryContainer
+            font.pixelSize: 13
+            // Multi-line messages (regex errors) point at columns with a caret.
+            font.family: text.indexOf("\n") >= 0 ? Theme.monoFamily : Qt.application.font.family
+            maximumLineCount: 8
+            wrapMode: Text.Wrap
+            elide: Text.ElideRight
+        }
+        Text {
+            id: msgClose
+            anchors.right: parent.right
+            anchors.rightMargin: 14
+            anchors.verticalCenter: parent.verticalCenter
+            text: "✕"
+            color: msgText.color
+            font.pixelSize: 13
+            MouseArea {
+                anchors.fill: parent
+                anchors.margins: -8
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    page.applyError = "";
+                    page.statusText = "";
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ bottom bar
+    Item {
+        id: bottomBar
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: 20
+        anchors.rightMargin: 16
+        height: 56
+
+        Column {
+            anchors.left: parent.left
+            anchors.right: reloadButton.left
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 1
+            Text {
+                text: "Config file"
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 11
+            }
+            Text {
+                width: parent.width
+                text: page.path || (page.draft ? "none (built-in defaults)" : "")
+                textFormat: Text.PlainText
+                color: Theme.fgSurface
+                font.pixelSize: 12
+                font.family: Theme.monoFamily
+                elide: Text.ElideMiddle
+            }
+        }
+        TonalButton {
+            id: reloadButton
+            anchors.right: applyRow.left
+            anchors.rightMargin: 24
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Reload from file"
+            color: "transparent"
+            enabled: page.clips.connected
+            onClicked: page.dirty ? reloadDialog.open() : page.reloadFromFile()
+        }
+        Row {
+            id: applyRow
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: page.dirty
+                text: page.invalidCount > 0 ? "Fix the highlighted fields" : "Unsaved changes"
+                color: page.invalidCount > 0 ? Theme.error : Theme.fgSurfaceVariant
+                font.pixelSize: 12
+                rightPadding: 4
+            }
+            TonalButton {
+                text: "Revert"
+                enabled: page.dirty
+                onClicked: page.revert()
+            }
+            TonalButton {
+                text: "Apply"
+                filled: true
+                enabled: page.canApply
+                onClicked: page.apply()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ dialogs
+    ConfirmDialog {
+        id: reloadDialog
+        parent: page.dialogHost
+        title: "Discard your changes?"
+        text: "Reloading from the file replaces the unsaved edits on this page."
+        confirmText: "Discard and reload"
+        danger: true
+        onAccepted: {
+            close();
+            page.reloadFromFile();
+        }
+        onRejected: close()
+    }
+
+    ConfirmDialog {
+        id: actionDialog
+        parent: page.dialogHost
+        title: page.editIndex >= 0 ? "Edit action" : "New action"
+        confirmText: page.editIndex >= 0 ? "Done" : "Add"
+        onAccepted: page.saveAction()
+        onRejected: {
+            close();
+            page.forceActiveFocus();
+        }
+
+        Column {
+            width: parent ? parent.width : 0
+            spacing: 6
+            Keys.onEscapePressed: event => {
+                actionDialog.rejected();
+                event.accepted = true;
+            }
+
+            Text {
+                text: "Name"
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 12
+            }
+            InputField {
+                id: editName
+                width: parent.width
+                placeholder: "Shown in the actions menu"
+                onAccepted: page.saveAction()
+            }
+            Text {
+                topPadding: 6
+                text: "Only for text matching (optional)"
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 12
+            }
+            InputField {
+                id: editRegex
+                width: parent.width
+                mono: true
+                placeholder: "regular expression, e.g. ^#?\\d+$"
+                onAccepted: page.saveAction()
+            }
+            Text {
+                topPadding: 6
+                text: "Only for these kinds (optional; none selected: any)"
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 12
+            }
+            Flow {
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: page.kindOptions
+                    Chip {
+                        required property var modelData
+                        label: modelData.label
+                        selected: page.editKinds.indexOf(modelData.value) >= 0
+                        onClicked: {
+                            const k = page.editKinds.slice();
+                            const i = k.indexOf(modelData.value);
+                            if (i >= 0)
+                                k.splice(i, 1);
+                            else
+                                k.push(modelData.value);
+                            page.editKinds = k;
+                        }
+                    }
+                }
+            }
+            Text {
+                topPadding: 6
+                text: "Command"
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 12
+            }
+            InputField {
+                id: editCommand
+                width: parent.width
+                mono: true
+                placeholder: "e.g. kate --stdin"
+                onAccepted: page.saveAction()
+            }
+            Text {
+                width: parent.width
+                text: "Runs with sh -c. The text is on stdin and in $QLIP_TEXT, the entry's ID in $QLIP_ID. %s stands for the text as one word (bare or inside \"…\" or '…'); copied text never runs as shell code. %% is a literal %, so write %%s for a literal %s. Text over 100 KiB is only on stdin."
+                textFormat: Text.PlainText
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                lineHeight: 1.1
+            }
+            Item {
+                width: parent.width
+                height: 44
+                Text {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Output"
+                    color: Theme.fgSurfaceVariant
+                    font.pixelSize: 12
+                }
+                SegmentedControl {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    compact: true
+                    options: [
+                        { label: "Ignore (keep running)", value: "ignore" },
+                        { label: "Copy the output", value: "copy" }
+                    ]
+                    value: page.editOutput
+                    onPicked: v => page.editOutput = v
+                }
+            }
+            Text {
+                width: parent.width
+                visible: page.editError !== ""
+                text: page.editError
+                color: Theme.error
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+}

@@ -115,7 +115,7 @@ Item {
         }
         Text {
             width: row.cols.uses
-            text: row.uses
+            text: (Number(row.uses) || 0) + 1 // copies, as the popup's "copied N×"
             color: row.fgDim
             font.pixelSize: 12
             horizontalAlignment: Text.AlignRight
