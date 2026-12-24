@@ -60,7 +60,11 @@ pub fn apply(file: &str, patch: &Value, actions: Option<&[Value]>) -> Result<(St
         for (i, a) in actions.iter().enumerate() {
             let Value::Object(fields) = a else { return Err(format!("action {i} must be an object")) };
             let mut t = Table::new();
-            for (k, v) in fields {
+            // A fixed, readable key order (JSON objects arrive sorted).
+            const ORDER: [&str; 5] = ["name", "regex", "kinds", "command", "output"];
+            let mut keys: Vec<(&String, &Value)> = fields.iter().collect();
+            keys.sort_by_key(|(k, _)| ORDER.iter().position(|o| o == k).unwrap_or(ORDER.len()));
+            for (k, v) in keys {
                 if v.is_null() || v.as_str() == Some("") || v.as_array().is_some_and(Vec::is_empty) {
                     continue; // optional and unset
                 }
@@ -153,6 +157,8 @@ command = "true"
         assert!(!text.contains("\"old\""), "{text}");
         assert_eq!(cfg.actions.len(), 1);
         assert_eq!(cfg.actions[0].regex, None);
+        let name = text.find("name = ").unwrap();
+        assert!(name < text.find("kinds = ").unwrap() && text.find("kinds = ").unwrap() < text.find("command = ").unwrap(), "{text}");
         let (_, cfg) = apply(FILE, &Value::Null, Some(&[])).unwrap();
         assert!(cfg.actions.is_empty());
     }

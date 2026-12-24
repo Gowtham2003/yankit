@@ -444,6 +444,27 @@ impl Daemon {
                 let ActivateParams { id, target } = params(p)?;
                 self.activate(id, target).await
             }
+            method::PIN | method::UNPIN if p.get("ids").is_some() => {
+                // Bulk form: {ids} → {count} of entries that exist.
+                let IdsParams { ids } = params(p)?;
+                let pinned = method == method::PIN;
+                let changed = self
+                    .db(move |s| {
+                        let mut out = Vec::new();
+                        for id in ids {
+                            if let Some(e) = s.set_pinned(id, pinned)? {
+                                out.push(e);
+                            }
+                        }
+                        Ok(out)
+                    })
+                    .await?;
+                let count = changed.len() as u64;
+                for entry in changed {
+                    self.emit(DaemonEvent::EntryUpdated { entry });
+                }
+                json(CountResult { count })
+            }
             method::PIN | method::UNPIN => {
                 let IdParams { id } = params(p)?;
                 let pinned = method == method::PIN;

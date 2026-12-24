@@ -139,7 +139,7 @@ pub fn classify_text(text: &str) -> Kind {
             return Kind::Url;
         }
     }
-    if !single_line && looks_like_code(t) {
+    if (!single_line && looks_like_code(t)) || (single_line && looks_like_code_line(t)) {
         return Kind::Code;
     }
     Kind::Text
@@ -155,6 +155,31 @@ fn is_color(t: &str) -> bool {
         .any(|p| lower.starts_with(p))
         && lower.ends_with(')')
         && t.len() <= 64
+}
+
+/// One line of code, judged on strong signals only, so a sentence that
+/// happens to contain parentheses or start with "let" stays text.
+fn looks_like_code_line(t: &str) -> bool {
+    if t.len() > 1000 || t.len() < 4 {
+        return false;
+    }
+    let syntax = |c: char| matches!(c, '(' | '=' | '{' | ';' | '[');
+    // `fn main() { … }`, `if (x) { y(); }`, `{"a": 1}`
+    let braces = t.contains('{') && t.ends_with('}') && t.contains(['(', ':', ';', '"']);
+    // `let x = 5;`, `foo(bar);`, `SELECT * FROM t;` — prose rarely ends with ';'.
+    let statement = t.ends_with(';') && t.contains(['=', '(', '*']);
+    let lower = t.to_ascii_lowercase();
+    let keyword = [
+        "fn ", "pub fn ", "def ", "function ", "const ", "let ", "var ", "import ", "from ", "#include", "select ",
+        "insert into ", "update ", "delete from ", "class ", "async fn ", "export ",
+    ]
+    .iter()
+    .any(|k| lower.starts_with(k))
+        && t.contains(syntax)
+        && !t.ends_with(['.', '!', '?']);
+    // `git log --oneline | head`, `make && make install` — a pipeline with flags.
+    let shell = (t.contains(" | ") || t.contains(" && ")) && t.split_whitespace().any(|w| w.starts_with('-') && w.len() > 1);
+    braces || statement || keyword || shell
 }
 
 fn looks_like_code(t: &str) -> bool {
@@ -309,6 +334,28 @@ mod tests {
         assert_eq!(classify_text("rgb(1, 2, 3)"), Kind::Color);
         assert_eq!(classify_text("#notacolor"), Kind::Text);
         assert_eq!(classify_text("fn main() {\n    println!(\"hi\");\n}"), Kind::Code);
+        for code in [
+            "fn main() { println!(\"hello qlip\"); }",
+            "let x = foo(1);",
+            "SELECT * FROM entries WHERE pinned = 1;",
+            "git log --oneline | head -5",
+            "const answer = 42",
+            "import { useState } from 'react'",
+            "{\"a\": 1, \"b\": [2, 3]}",
+        ] {
+            assert_eq!(classify_text(code), Kind::Code, "{code}");
+        }
+        for text in [
+            "Meeting notes: ship M3 on Friday",
+            "let me know (when you can).",
+            "The quick brown fox jumps over the lazy dog",
+            "Lunch = pizza (again)",
+            "from here on, things get easier.",
+            "select all the files you need",
+            "cats | dogs",
+        ] {
+            assert_eq!(classify_text(text), Kind::Text, "{text}");
+        }
         assert_eq!(classify_text("Dear Bob,\nthanks for the update.\nCheers"), Kind::Text);
     }
 

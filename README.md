@@ -36,7 +36,7 @@ qlip list -s         # only mouse selections, if you enabled them (-c: only copi
 qlip pick            # choose with fzf (or $QLIP_PICKER; it can call "$QLIP_BIN" get ID) and copy
 qlip copy 42         # put entry 42 back on the clipboard
 qlip get 42          # print it
-qlip pin 42 / qlip unpin 42   # pinned entries survive `clear` and history limits
+qlip pin 42 43 / qlip unpin 42   # pinned entries survive `clear` and history limits
 qlip delete 42 / qlip clear   # clear keeps pinned entries (--all removes them too)
 qlip edit 42         # change the text in $VISUAL/$EDITOR
 qlip edit 42 --text 'new text'   # or set it directly; `--text -` reads stdin

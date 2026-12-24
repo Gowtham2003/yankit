@@ -68,13 +68,15 @@ enum Cmd {
         #[command(flatten)]
         target: TargetArgs,
     },
-    /// Pin an entry: it stays at hand and survives `clear` and history limits.
+    /// Pin entries: they stay at hand and survive `clear` and history limits.
     Pin {
-        id: i64,
+        #[arg(required = true)]
+        ids: Vec<i64>,
     },
-    /// Unpin an entry.
+    /// Unpin entries.
     Unpin {
-        id: i64,
+        #[arg(required = true)]
+        ids: Vec<i64>,
     },
     /// Delete entries.
     Delete {
@@ -289,11 +291,12 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
         Cmd::Pick { query, limit, origin, target } => {
             return pick(&mut c, query, limit, origin.origin(), target.target());
         }
-        Cmd::Pin { id } => {
-            let _: EntrySummary = c.call(method::PIN, IdParams { id })?;
-        }
-        Cmd::Unpin { id } => {
-            let _: EntrySummary = c.call(method::UNPIN, IdParams { id })?;
+        Cmd::Pin { ref ids } | Cmd::Unpin { ref ids } => {
+            let m = if matches!(cmd, Cmd::Pin { .. }) { method::PIN } else { method::UNPIN };
+            let r: CountResult = c.call(m, IdsParams { ids: ids.clone() })?;
+            if (r.count as usize) < ids.len() {
+                eprintln!("{} of {} entries exist", r.count, ids.len());
+            }
         }
         Cmd::Delete { ids } => {
             let r: CountResult = c.call(method::DELETE, IdsParams { ids })?;

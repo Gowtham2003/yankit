@@ -394,3 +394,23 @@ fn config_get_set_reload() {
     assert!(c.call::<qlip_proto::ConfigResult>(method::CONFIG_RELOAD, json!({})).is_err());
     assert_eq!(h.daemon.settings().cfg.history.max_entries, 9);
 }
+
+#[test]
+fn bulk_pin_and_unpin() {
+    let h = Harness::new(Config::default());
+    for t in ["a", "b", "c"] {
+        h.text(t);
+    }
+    let mut c = h.client();
+    let ids: Vec<i64> = c.call::<ListResult>(method::LIST, json!({})).unwrap().items.iter().map(|e| e.id).collect();
+    let r: CountResult = c.call(method::PIN, json!({ "ids": [ids[0], ids[2], 999] })).unwrap();
+    assert_eq!(r.count, 2, "missing ids are not counted");
+    let pinned: ListResult = c.call(method::LIST, json!({ "pinned": true })).unwrap();
+    assert_eq!(pinned.total, 2);
+    let r: CountResult = c.call(method::UNPIN, json!({ "ids": ids })).unwrap();
+    assert_eq!(r.count, 3);
+    assert_eq!(c.call::<ListResult>(method::LIST, json!({ "pinned": true })).unwrap().total, 0);
+    // The single-id form still returns the entry.
+    let e: EntrySummary = c.call(method::PIN, IdParams { id: ids[1] }).unwrap();
+    assert!(e.pinned);
+}
