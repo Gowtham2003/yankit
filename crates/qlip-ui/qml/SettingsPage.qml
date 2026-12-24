@@ -65,6 +65,7 @@ Item {
         return {
             history: cfg.history || {},
             privacy: cfg.privacy || {},
+            ui: cfg.ui || {},
             actions: (cfg.actions || []).map(normalizeAction)
         };
     }
@@ -144,7 +145,7 @@ Item {
             return false;
         }
         const values = {};
-        for (const section of ["history", "privacy"]) {
+        for (const section of ["history", "privacy", "ui"]) {
             for (const key of Object.keys(draft[section])) {
                 if (JSON.stringify(draft[section][key]) === JSON.stringify(original[section][key]))
                     continue;
@@ -433,6 +434,44 @@ Item {
                 }
             }
 
+            // ------------------------------------------------ appearance
+            SettingsCard {
+                title: "Appearance"
+
+                SettingRow {
+                    divider: false
+                    label: "Style"
+                    description: "Shapes, spacing and icons. Automatic uses the Plasma style in a KDE session."
+                    SegmentedControl {
+                        options: [
+                            { label: "Automatic", value: "auto" },
+                            { label: "Material", value: "material" },
+                            { label: "Plasma", value: "plasma" }
+                        ]
+                        value: page.draft?.ui.style ?? "auto"
+                        onPicked: v => page.set("ui", "style", v)
+                    }
+                }
+                SettingRow {
+                    label: "Colors"
+                    description: ({
+                            system: "Plasma's color scheme and accent color, followed live.",
+                            scheme: "~/.config/qlip/theme.json, or Caelestia's current scheme.",
+                            builtin: "qlip's own dark colors."
+                        })[page.draft?.ui.palette] ?? "Your theme.json if you have one, otherwise colors that suit the style."
+                    SegmentedControl {
+                        options: [
+                            { label: "Automatic", value: "auto" },
+                            { label: "System", value: "system" },
+                            { label: "Theme file", value: "scheme" },
+                            { label: "Built-in", value: "builtin" }
+                        ]
+                        value: page.draft?.ui.palette ?? "auto"
+                        onPicked: v => page.set("ui", "palette", v)
+                    }
+                }
+            }
+
             // ------------------------------------------------ history
             SettingsCard {
                 title: "History"
@@ -588,7 +627,7 @@ Item {
                     Rectangle {
                         anchors.fill: parent
                         anchors.topMargin: 1
-                        radius: Theme.radiusLarge - 8
+                        radius: Theme.radiusCard
                         color: Theme.fgSurface
                         opacity: advArea.containsMouse ? 0.05 : 0
                     }
@@ -813,7 +852,7 @@ Item {
         readonly property bool isError: page.applyError !== ""
         visible: page.draft !== null && (isError || page.statusText !== "")
         height: msgText.implicitHeight + 16
-        radius: Theme.radiusSmall + 4
+        radius: Theme.radiusRow
         color: isError ? Theme.errorContainer : Theme.secondaryContainer
         Text {
             id: msgText

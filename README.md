@@ -76,12 +76,28 @@ for example on Meta+V.
 | Del (at the end of the search text) | delete entry |
 | Esc | clear the search, then close |
 
-### Colors
+### Look
 
-The popup uses Material 3 color roles. It loads the first scheme it finds: `$QLIP_THEME`,
-`~/.config/qlip/theme.json`, or Caelestia's `~/.local/state/caelestia/scheme.json`.
-Flat maps (`{"primary": "#aac7ff", "onSurface": "#e2e2e9", …}`) and matugen JSON output
-both work; otherwise a built-in dark palette is used.
+Style and colors are separate settings, and any combination works. Pick them on the
+settings page (Appearance), with `qlip config set ui.style plasma`, or in `config.toml`;
+open windows change at once.
+
+| `[ui] style` | |
+|---|---|
+| `auto` (default) | `plasma` in a KDE session, otherwise `material` |
+| `plasma` | compact, framed, small corners, icons from the system icon theme |
+| `material` | roomy, very round, Material 3 shapes |
+
+| `[ui] palette` | |
+|---|---|
+| `auto` (default) | your theme file if you have one; otherwise `system` with the Plasma style, or Caelestia's scheme / `builtin` with Material |
+| `system` | Plasma's color scheme and accent color, light or dark |
+| `scheme` | a theme file: `$QLIP_THEME`, `~/.config/qlip/theme.json`, or Caelestia's `~/.local/state/caelestia/scheme.json` |
+| `builtin` | qlip's own dark palette |
+
+Theme files hold Material 3 color roles: flat maps
+(`{"primary": "#aac7ff", "onSurface": "#e2e2e9", …}`) and matugen JSON output both work.
+An edited theme file is picked up the next time the popup opens.
 
 ### Coming from Klipper
 

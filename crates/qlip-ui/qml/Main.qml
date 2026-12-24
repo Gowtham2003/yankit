@@ -12,17 +12,35 @@ QtObject {
     readonly property Connections requests: Connections {
         target: root.clips
         function onToggleRequested() {
+            root.refreshTheme();
             if (root.window)
                 root.window.togglePanel();
         }
         function onShowRequested() {
+            root.refreshTheme();
             if (root.window)
                 root.window.showPanel();
         }
+        function onConfigChanged() {
+            root.refreshTheme();
+        }
+        function onConnectedChanged() {
+            if (root.clips.connected)
+                root.refreshTheme();
+        }
+    }
+
+    // Follows the desktop's light/dark switch, color scheme and accent live.
+    readonly property SystemPalette systemPalette: SystemPalette {
+        onPaletteChanged: Qt.callLater(root.refreshTheme)
+    }
+
+    function refreshTheme() {
+        Theme.apply(clips.loadTheme(systemPalette.window.hslLightness < 0.5));
     }
 
     Component.onCompleted: {
-        Theme.apply(clips.themeJson);
+        refreshTheme();
         if (clips.manager) {
             // `--manager`: a normal window instead of the popup.
             const manager = Qt.createComponent(Qt.resolvedUrl("ManagerWindow.qml"));

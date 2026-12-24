@@ -17,7 +17,7 @@ Column {
         spacing: 2
         Text {
             text: card.title
-            color: Theme.primary
+            color: Theme.headingColor
             font.pixelSize: 15
             font.weight: Font.Medium
         }
@@ -34,8 +34,10 @@ Column {
     Rectangle {
         width: parent.width
         height: body.implicitHeight + 8
-        radius: Theme.radiusLarge - 8
-        color: Theme.surfaceContainer
+        radius: Theme.radiusCard
+        color: Theme.cardColor
+        border.width: Theme.frameWidth
+        border.color: Theme.frameColor
         Column {
             id: body
             anchors.left: parent.left

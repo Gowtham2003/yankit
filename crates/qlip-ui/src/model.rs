@@ -32,7 +32,6 @@ pub mod qobject {
         #[qproperty(i32, total)]
         #[qproperty(bool, connected)]
         #[qproperty(QString, error_text)]
-        #[qproperty(QString, theme_json)]
         #[qproperty(bool, start_visible)]
         /// Message of the last failed edit / action (empty after a success).
         #[qproperty(QString, op_error)]
@@ -164,6 +163,11 @@ pub mod qobject {
         /// `{"error": "..."}` with the daemon's validation message.
         #[qinvokable]
         fn config_set(self: Pin<&mut ClipModel>, params: &QString) -> QString;
+        /// The look to apply, for `[ui]` in qlipd's settings (defaults if it
+        /// is unreachable): `{style, palette, colors}` as JSON. `dark` is
+        /// the desktop's current preference.
+        #[qinvokable]
+        fn load_theme(self: &ClipModel, dark: bool) -> QString;
         /// Re-read config.toml (`config.reload`); same result as `config_get`.
         #[qinvokable]
         fn config_reload(self: Pin<&mut ClipModel>) -> QString;
@@ -223,7 +227,6 @@ pub struct ClipModelRust {
     total: i32,
     connected: bool,
     error_text: QString,
-    theme_json: QString,
     start_visible: bool,
     op_error: QString,
     origin_filter: QString,
@@ -250,7 +253,6 @@ impl Default for ClipModelRust {
             total: 0,
             connected: false,
             error_text: QString::default(),
-            theme_json: QString::from(crate::theme::load().as_str()),
             start_visible: std::env::args().any(|a| a == "--show"),
             op_error: QString::default(),
             origin_filter: QString::default(),
@@ -848,6 +850,15 @@ impl qobject::ClipModel {
         self.as_mut().images.borrow_mut().clear();
         self.reload();
         true
+    }
+
+    fn load_theme(&self, dark: bool) -> QString {
+        let ui = self
+            .call::<ConfigResult>(method::CONFIG_GET, serde_json::json!({}))
+            .map(|r| r.config["ui"].clone())
+            .unwrap_or_default();
+        let get = |k: &str| ui[k].as_str().unwrap_or("auto").to_owned();
+        json_qs(&crate::theme::resolve(&get("style"), &get("palette"), dark))
     }
 
     fn config_get(self: Pin<&mut Self>) -> QString {

@@ -11,8 +11,43 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub struct Config {
     pub history: History,
     pub privacy: Privacy,
+    pub ui: Ui,
     /// `[[actions]]`: commands offered for entries whose text matches.
     pub actions: Vec<ActionConfig>,
+}
+
+/// How qlip-ui looks. The daemon only stores and validates these.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Ui {
+    pub style: Style,
+    pub palette: Palette,
+}
+
+/// Shapes, density and icons.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    /// `plasma` in a KDE session, else `material`.
+    #[default]
+    Auto,
+    Material,
+    Plasma,
+}
+
+/// Colors; independent of the style.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Palette {
+    /// qlip's theme.json if there is one, else what suits the style.
+    #[default]
+    Auto,
+    /// Plasma's color scheme and accent color.
+    System,
+    /// A theme file (theme.json, or Caelestia's scheme).
+    Scheme,
+    /// qlip's own dark palette.
+    Builtin,
 }
 
 /// Keep the clipboard and the primary selection (mouse highlight) in step.

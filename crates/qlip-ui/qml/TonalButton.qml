@@ -1,6 +1,6 @@
 import QtQuick
 
-// Material 3 filled / tonal button.
+// Filled / tonal button (Material) or framed push button (Plasma).
 Rectangle {
     id: button
     property string text
@@ -8,10 +8,12 @@ Rectangle {
     property bool danger
     signal clicked
 
-    implicitWidth: label.implicitWidth + 32
-    implicitHeight: 36
-    radius: height / 2
-    color: filled ? Theme.primary : (danger ? Theme.errorContainer : Theme.secondaryContainer)
+    implicitWidth: label.implicitWidth + (Theme.plasma ? 24 : 32)
+    implicitHeight: Theme.controlHeight
+    radius: Theme.pill(height)
+    color: filled ? Theme.primary : (danger ? Theme.errorContainer : (Theme.plasma ? Theme.surfaceContainerHigh : Theme.secondaryContainer))
+    border.width: Theme.frameWidth
+    border.color: area.containsMouse || filled ? Theme.primary : (danger ? Theme.error : Theme.frameColor)
     opacity: enabled ? 1 : 0.4
 
     Rectangle {
@@ -27,7 +29,7 @@ Rectangle {
         text: button.text
         font.pixelSize: 13
         font.weight: Font.Medium
-        color: button.filled ? Theme.fgPrimary : (button.danger ? Theme.fgErrorContainer : Theme.fgSecondaryContainer)
+        color: button.filled ? Theme.fgPrimary : (button.danger ? Theme.fgErrorContainer : (Theme.plasma ? Theme.fgSurface : Theme.fgSecondaryContainer))
     }
 
     MouseArea {

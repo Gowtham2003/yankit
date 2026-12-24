@@ -18,7 +18,7 @@ Item {
     signal hovered(point globalPos)
     signal activated
 
-    implicitHeight: 56
+    implicitHeight: Theme.rowHeight
 
     Rectangle {
         anchors.fill: parent
@@ -26,6 +26,8 @@ Item {
         anchors.rightMargin: 8
         radius: Theme.radiusMedium
         color: row.current ? Theme.secondaryContainer : "transparent"
+        border.width: row.current ? Theme.frameWidth : 0
+        border.color: Theme.primary
         Behavior on color { ColorAnimation { duration: Theme.animFast } }
     }
 
@@ -41,7 +43,7 @@ Item {
 
     Text {
         anchors.left: icon.right
-        anchors.leftMargin: 14
+        anchors.leftMargin: Theme.gap + 2
         anchors.right: meta.left
         anchors.rightMargin: 12
         anchors.verticalCenter: parent.verticalCenter
@@ -60,11 +62,12 @@ Item {
         anchors.rightMargin: 20
         anchors.verticalCenter: parent.verticalCenter
         spacing: 8
-        Text {
+        ThemeIcon {
             visible: row.pinned
-            text: "★"
+            glyph: "★"
+            icon: "window-pin"
             color: Theme.primary
-            font.pixelSize: 14
+            glyphSize: 14
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {

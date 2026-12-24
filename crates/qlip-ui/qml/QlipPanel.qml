@@ -168,7 +168,7 @@ Item {
         anchors.fill: parent
         visible: panel.overlay
         color: Theme.scrim
-        opacity: 0.32 * card.opacity
+        opacity: Theme.scrimOpacity * card.opacity
         MouseArea {
             anchors.fill: parent
             onClicked: panel.closeRequested()
@@ -189,14 +189,14 @@ Item {
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: "#99000000"
-            shadowBlur: 1.0
-            shadowVerticalOffset: 10
+            shadowBlur: Theme.shadowBlur
+            shadowVerticalOffset: Theme.shadowOffset
         }
 
         ParallelAnimation {
             id: appear
             NumberAnimation { target: card; property: "opacity"; from: 0; to: 1; duration: Theme.animMedium; easing.type: Easing.OutCubic }
-            NumberAnimation { target: card; property: "scale"; from: 0.96; to: 1; duration: Theme.animMedium; easing.type: Easing.OutBack; easing.overshoot: 0.8 }
+            NumberAnimation { target: card; property: "scale"; from: Theme.popupScale; to: 1; duration: Theme.animMedium; easing.type: Easing.OutBack; easing.overshoot: 0.8 }
         }
 
         // Swallow clicks so they don't reach the scrim.
@@ -210,19 +210,21 @@ Item {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.margins: 16
-            height: 52
-            radius: height / 2
-            color: Theme.surfaceContainerHighest
+            anchors.margins: Theme.margin
+            height: Theme.popupSearchHeight
+            radius: Theme.pill(height)
+            color: Theme.fieldColor
+            border.width: Theme.frameWidth
+            border.color: Theme.primary // always has the keyboard focus
 
-            Text {
+            ThemeIcon {
                 id: searchIcon
                 anchors.left: parent.left
-                anchors.leftMargin: 20
+                anchors.leftMargin: Theme.plasma ? 10 : 20
                 anchors.verticalCenter: parent.verticalCenter
-                text: "⌕"
-                color: Theme.fgSurfaceVariant
-                font.pixelSize: 22
+                glyph: "⌕"
+                icon: "search"
+                glyphSize: 22
             }
 
             TextInput {
@@ -235,7 +237,7 @@ Item {
                 color: Theme.fgSurface
                 selectionColor: Theme.primaryContainer
                 selectedTextColor: Theme.fgPrimaryContainer
-                font.pixelSize: 16
+                font.pixelSize: Theme.plasma ? 14 : 16
                 clip: true
                 focus: true
                 onTextEdited: searchTimer.restart()
@@ -246,7 +248,7 @@ Item {
                     visible: search.text === ""
                     text: "Search clipboard history"
                     color: Theme.fgSurfaceVariant
-                    font.pixelSize: 16
+                    font.pixelSize: search.font.pixelSize
                 }
 
                 Keys.onPressed: event => {
@@ -327,11 +329,11 @@ Item {
             Rectangle {
                 id: previewToggle
                 anchors.right: parent.right
-                anchors.rightMargin: 8
+                anchors.rightMargin: Theme.plasma ? 5 : 8
                 anchors.verticalCenter: parent.verticalCenter
-                width: 36
-                height: 36
-                radius: height / 2
+                width: Theme.plasma ? 28 : 36
+                height: width
+                radius: Theme.pill(height)
                 color: panel.previewShown ? Theme.secondaryContainer : "transparent"
                 Behavior on color { ColorAnimation { duration: Theme.animFast } }
 
@@ -378,10 +380,10 @@ Item {
         Row {
             id: chips
             anchors.top: searchBar.bottom
-            anchors.topMargin: 12
+            anchors.topMargin: Theme.gap
             anchors.left: parent.left
-            anchors.leftMargin: 20
-            spacing: 8
+            anchors.leftMargin: Theme.plasma ? Theme.margin : 20
+            spacing: Theme.plasma ? 4 : 8
             Repeater {
                 model: panel.filters
                 Chip {
@@ -400,7 +402,7 @@ Item {
         ListView {
             id: list
             anchors.top: chips.bottom
-            anchors.topMargin: 12
+            anchors.topMargin: Theme.gap
             anchors.bottom: hints.top
             anchors.bottomMargin: 8
             anchors.left: parent.left
@@ -465,11 +467,11 @@ Item {
             id: preview
             clips: panel.clips
             anchors.top: chips.bottom
-            anchors.topMargin: 12
+            anchors.topMargin: Theme.gap
             anchors.bottom: hints.top
             anchors.bottomMargin: 8
             anchors.right: parent.right
-            anchors.rightMargin: 16 * panel.previewFrac
+            anchors.rightMargin: Theme.margin * panel.previewFrac
             // Grows with the card, so the list keeps its width while animating.
             width: Math.round(panel.wideWidth * 0.42 * panel.previewFrac)
             visible: panel.previewFrac > 0
@@ -512,7 +514,7 @@ Item {
             visible: panel.errorText !== ""
             width: Math.min(errorLabel.implicitWidth + 24, card.width - 32)
             height: errorLabel.implicitHeight + 10
-            radius: height / 2
+            radius: Theme.pill(height)
             color: Theme.errorContainer
             Text {
                 id: errorLabel
@@ -528,7 +530,7 @@ Item {
         Text {
             id: hints
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 14
+            anchors.bottomMargin: Theme.margin - 2
             anchors.horizontalCenter: parent.horizontalCenter
             width: Math.min(implicitWidth, card.width - 32)
             elide: Text.ElideRight

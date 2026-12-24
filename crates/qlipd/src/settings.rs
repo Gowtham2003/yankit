@@ -166,7 +166,11 @@ command = "true"
     #[test]
     fn rejects_bad_input() {
         assert!(apply(FILE, &json!({ "history": { "nope": 1 } }), None).unwrap_err().contains("unknown setting"));
-        assert!(apply(FILE, &json!({ "ui": { "width": 1 } }), None).unwrap_err().contains("unknown section"));
+        assert!(apply(FILE, &json!({ "nope": { "width": 1 } }), None).unwrap_err().contains("unknown section"));
+        assert!(apply(FILE, &json!({ "ui": { "width": 1 } }), None).unwrap_err().contains("unknown setting"));
+        assert!(apply(FILE, &json!({ "ui": { "style": "windows95" } }), None).is_err());
+        let (text, _) = apply(FILE, &json!({ "ui": { "style": "plasma" } }), None).unwrap();
+        assert!(text.contains("[ui]\nstyle = \"plasma\""), "{text}");
         assert!(apply(FILE, &json!({ "history": { "max_total_size": "lots" } }), None).is_err());
         assert!(apply(FILE, &json!({ "history": { "sync": "sideways" } }), None).is_err());
         let bad = [json!({ "name": "x", "command": "true", "regex": "(" })];

@@ -1,6 +1,6 @@
 import QtQuick
 
-// Material 3 segmented button (single choice). Controlled: `value` is
+// Segmented button (single choice). Controlled: `value` is
 // bound by the owner, which changes it in `onPicked`.
 Rectangle {
     id: seg
@@ -10,11 +10,11 @@ Rectangle {
     signal picked(var value)
 
     implicitWidth: segRow.implicitWidth
-    implicitHeight: compact ? 32 : 40
-    radius: height / 2
+    implicitHeight: compact ? Theme.chipHeight : Theme.fieldHeight
+    radius: Theme.pill(height)
     color: "transparent"
     border.width: 1
-    border.color: Theme.outline
+    border.color: Theme.plasma ? Theme.outlineVariant : Theme.outline
     opacity: enabled ? 1 : 0.38
 
     Row {
@@ -37,7 +37,7 @@ Rectangle {
                 width: segLabel.implicitWidth + (seg.compact ? 20 : 32) + (checkMark.visible ? checkMark.implicitWidth + 6 : 0)
                 height: seg.height
                 // Only the outer ends are rounded: a square filler covers the inner side.
-                radius: first || last ? height / 2 : 0
+                radius: first || last ? Theme.pill(height) : 0
                 color: fill
                 Rectangle {
                     visible: segment.radius > 0 && !(segment.first && segment.last)
@@ -51,7 +51,7 @@ Rectangle {
                     visible: !segment.first
                     width: 1
                     height: parent.height
-                    color: Theme.outline
+                    color: Theme.plasma ? Theme.outlineVariant : Theme.outline
                 }
                 Row {
                     anchors.centerIn: parent
@@ -90,6 +90,6 @@ Rectangle {
         radius: parent.radius
         color: "transparent"
         border.width: 1
-        border.color: Theme.outline
+        border.color: Theme.plasma ? Theme.outlineVariant : Theme.outline
     }
 }

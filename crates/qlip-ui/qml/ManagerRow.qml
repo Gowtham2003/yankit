@@ -27,7 +27,7 @@ Item {
     signal doubleClicked
     signal pinClicked
 
-    implicitHeight: 48
+    implicitHeight: Theme.tableRowHeight
 
     function formatDate(ms) {
         const d = new Date(ms);
@@ -45,9 +45,9 @@ Item {
         anchors.rightMargin: 8
         anchors.topMargin: 1
         anchors.bottomMargin: 1
-        radius: Theme.radiusSmall + 4
+        radius: Theme.radiusRow
         color: row.selected ? Theme.secondaryContainer : "transparent"
-        border.width: row.current ? 2 : 0
+        border.width: row.current ? Theme.focusWidth : 0
         border.color: Theme.primary
 
         // Hover / press state layer.
@@ -67,9 +67,8 @@ Item {
         anchors.left: parent.left
         anchors.leftMargin: 18
         anchors.verticalCenter: parent.verticalCenter
-        width: 32
-        height: 32
-        radius: 10
+        width: Theme.tableIconSize
+        radius: Theme.plasma ? 4 : 10
         kind: row.kind
         preview: row.preview
         thumb: row.thumb ?? ""
@@ -143,12 +142,13 @@ Item {
             width: row.cols.pin
             height: 32
             anchors.verticalCenter: parent.verticalCenter
-            Text {
+            ThemeIcon {
                 anchors.centerIn: parent
-                text: row.pinned ? "★" : "☆"
+                glyph: row.pinned ? "★" : "☆"
+                icon: "window-pin"
                 color: row.pinned ? Theme.primary : row.fgDim
                 opacity: row.pinned || pinArea.containsMouse ? 1 : 0.35
-                font.pixelSize: 16
+                glyphSize: 16
             }
         }
     }

@@ -11,7 +11,7 @@ Item {
     default property alias control: ctl.data
 
     width: parent ? parent.width : 0
-    implicitHeight: Math.max(texts.implicitHeight, ctl.height) + 28
+    implicitHeight: Math.max(texts.implicitHeight, ctl.height) + (Theme.plasma ? 20 : 28)
 
     Rectangle {
         visible: row.divider

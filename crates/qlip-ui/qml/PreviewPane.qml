@@ -102,7 +102,9 @@ Rectangle {
     }
 
     color: Theme.surfaceContainerLow
-    radius: Theme.radiusLarge - 8
+    radius: Theme.radiusCard
+    border.width: Theme.frameWidth
+    border.color: Theme.frameColor
 
     Column {
         id: header
@@ -152,9 +154,9 @@ Rectangle {
         anchors.right: parent.right
         anchors.margins: 12
         radius: Theme.radiusMedium
-        color: Theme.surfaceContainer
-        border.width: pane.editing ? 2 : 0
-        border.color: Theme.primary
+        color: Theme.cardColor
+        border.width: pane.editing ? Theme.focusWidth : Theme.frameWidth
+        border.color: pane.editing ? Theme.primary : Theme.frameColor
         clip: true
         visible: pane.item !== null
 
@@ -176,7 +178,7 @@ Rectangle {
             Rectangle {
                 width: 120
                 height: 120
-                radius: 24
+                radius: Theme.plasma ? 5 : 24
                 color: pane.isColor ? pane.parsedColor : "transparent"
                 border.width: 1
                 border.color: Theme.outlineVariant

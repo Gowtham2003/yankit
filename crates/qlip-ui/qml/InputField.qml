@@ -1,6 +1,6 @@
 import QtQuick
 
-// Material 3 filled text field (single line), with an optional unit suffix.
+// Text field (single line), with an optional unit suffix.
 Rectangle {
     id: field
     property alias text: input.text
@@ -15,10 +15,10 @@ Rectangle {
     signal accepted
 
     implicitWidth: 200
-    implicitHeight: 40
+    implicitHeight: Theme.fieldHeight
     radius: Theme.radiusSmall
-    color: Theme.surfaceContainerHighest
-    border.width: field.error || input.activeFocus ? 2 : 1
+    color: Theme.fieldColor
+    border.width: field.error || input.activeFocus ? Theme.focusWidth : 1
     border.color: field.error ? Theme.error : (input.activeFocus ? Theme.primary : Theme.outlineVariant)
     opacity: enabled ? 1 : 0.38
 

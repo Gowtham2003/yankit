@@ -483,21 +483,23 @@ Window {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: settingsButton.left
-            anchors.margins: 16
+            anchors.margins: Theme.margin
             anchors.rightMargin: 8
-            height: 48
+            height: Theme.toolbarHeight
             visible: win.onHistory
-            radius: height / 2
-            color: Theme.surfaceContainerHigh
+            radius: Theme.pill(height)
+            color: Theme.toolColor
+            border.width: Theme.frameWidth
+            border.color: search.activeFocus ? Theme.primary : Theme.frameColor
 
-            Text {
+            ThemeIcon {
                 id: searchIcon
                 anchors.left: parent.left
-                anchors.leftMargin: 20
+                anchors.leftMargin: Theme.plasma ? 10 : 20
                 anchors.verticalCenter: parent.verticalCenter
-                text: "⌕"
-                color: Theme.fgSurfaceVariant
-                font.pixelSize: 20
+                glyph: "⌕"
+                icon: "search"
+                glyphSize: 20
             }
 
             TextInput {
@@ -510,7 +512,7 @@ Window {
                 color: Theme.fgSurface
                 selectionColor: Theme.primaryContainer
                 selectedTextColor: Theme.fgPrimaryContainer
-                font.pixelSize: 15
+                font.pixelSize: Theme.plasma ? 14 : 15
                 clip: true
                 selectByMouse: true
                 onTextEdited: searchTimer.restart()
@@ -521,7 +523,7 @@ Window {
                     visible: search.text === ""
                     text: "Search clipboard history  (Ctrl+F)"
                     color: Theme.fgSurfaceVariant
-                    font.pixelSize: 15
+                    font.pixelSize: search.font.pixelSize
                 }
 
                 Keys.onPressed: event => {
@@ -564,23 +566,25 @@ Window {
             id: settingsButton
             anchors.top: parent.top
             anchors.right: parent.right
-            anchors.margins: 16
-            width: 48
-            height: 48
-            radius: height / 2
+            anchors.margins: Theme.margin
+            width: Theme.toolbarHeight
+            height: width
+            radius: Theme.pill(height)
             visible: win.onHistory
             color: Theme.surfaceContainerHigh
+            border.width: Theme.frameWidth
+            border.color: settingsArea.containsMouse ? Theme.primary : Theme.frameColor
             Rectangle {
                 anchors.fill: parent
                 radius: parent.radius
                 color: Theme.fgSurface
                 opacity: settingsArea.pressed ? 0.12 : (settingsArea.containsMouse ? 0.08 : 0)
             }
-            Text {
+            ThemeIcon {
                 anchors.centerIn: parent
-                text: "⚙"
-                color: Theme.fgSurfaceVariant
-                font.pixelSize: 20
+                glyph: "⚙"
+                icon: "configure"
+                glyphSize: 20
             }
             MouseArea {
                 id: settingsArea
@@ -597,22 +601,23 @@ Window {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.margins: 16
-            height: 48
+            anchors.margins: Theme.margin
+            height: Theme.toolbarHeight
             visible: !win.onHistory
             Rectangle {
                 id: backButton
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                width: 48
-                height: 48
-                radius: 24
+                width: Theme.toolbarHeight
+                height: width
+                radius: Theme.pill(height)
                 color: backArea.pressed ? Theme.surfaceContainerHighest : (backArea.containsMouse ? Theme.surfaceContainerHigh : "transparent")
-                Text {
+                ThemeIcon {
                     anchors.centerIn: parent
-                    text: "←"
+                    glyph: "←"
+                    icon: "go-previous"
                     color: Theme.fgSurface
-                    font.pixelSize: 22
+                    glyphSize: 22
                 }
                 MouseArea {
                     id: backArea
@@ -628,7 +633,7 @@ Window {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Settings"
                 color: Theme.fgSurface
-                font.pixelSize: 22
+                font.pixelSize: Theme.titleSize
             }
             Text {
                 anchors.right: parent.right
@@ -657,10 +662,10 @@ Window {
             id: chips
             visible: win.onHistory
             anchors.top: searchBar.bottom
-            anchors.topMargin: 12
+            anchors.topMargin: Theme.gap
             anchors.left: parent.left
-            anchors.leftMargin: 16
-            spacing: 8
+            anchors.leftMargin: Theme.margin
+            spacing: Theme.plasma ? 4 : 8
             Repeater {
                 model: win.filters
                 Chip {
@@ -676,8 +681,8 @@ Window {
             id: originChips
             anchors.verticalCenter: chips.verticalCenter
             anchors.right: parent.right
-            anchors.rightMargin: 16
-            spacing: 8
+            anchors.rightMargin: Theme.margin
+            spacing: Theme.plasma ? 4 : 8
             visible: win.onHistory && chips.width + width + 56 < content.width
             Repeater {
                 model: win.origins
@@ -695,15 +700,17 @@ Window {
             id: listCard
             visible: win.onHistory
             anchors.top: chips.bottom
-            anchors.topMargin: 12
+            anchors.topMargin: Theme.gap
             anchors.left: parent.left
-            anchors.leftMargin: 16
+            anchors.leftMargin: Theme.margin
             anchors.right: preview.left
-            anchors.rightMargin: 12
+            anchors.rightMargin: Theme.gap
             anchors.bottom: messageBar.visible ? messageBar.top : footer.top
             anchors.bottomMargin: 12
-            radius: Theme.radiusLarge - 8
-            color: Theme.surfaceContainer
+            radius: Theme.radiusCard
+            color: Theme.cardColor
+            border.width: Theme.frameWidth
+            border.color: Theme.frameColor
             clip: true
 
             // Bulk bar (replaces the column header while entries are selected).
@@ -713,8 +720,8 @@ Window {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.margins: 8
-                height: 44
-                radius: height / 2
+                height: Theme.plasma ? 40 : 44
+                radius: Theme.pill(height)
                 color: win.selectedCount > 0 && win.clips.connected ? Theme.secondaryContainer : "transparent"
                 Behavior on color { ColorAnimation { duration: Theme.animFast } }
 
@@ -724,7 +731,7 @@ Window {
                     visible: win.selectedCount === 0 && win.clips.connected
                     Text {
                         anchors.left: parent.left
-                        anchors.leftMargin: 62
+                        anchors.leftMargin: 22 + Theme.tableIconSize
                         anchors.verticalCenter: parent.verticalCenter
                         text: "Content"
                         color: Theme.fgSurfaceVariant
@@ -966,9 +973,9 @@ Window {
             visible: win.onHistory
             clips: win.clips
             anchors.top: chips.bottom
-            anchors.topMargin: 12
+            anchors.topMargin: Theme.gap
             anchors.right: parent.right
-            anchors.rightMargin: 16
+            anchors.rightMargin: Theme.margin
             anchors.bottom: listCard.bottom
             width: Math.round(Math.min(420, Math.max(300, content.width * 0.28)))
             color: Theme.surfaceContainer
@@ -1023,7 +1030,7 @@ Window {
             readonly property bool isError: win.errorText !== ""
             visible: win.onHistory && (isError || win.statusText !== "")
             height: msgText.implicitHeight + 16
-            radius: Theme.radiusSmall + 4
+            radius: Theme.radiusRow
             color: isError ? Theme.errorContainer : Theme.secondaryContainer
             Text {
                 id: msgText
@@ -1085,7 +1092,7 @@ Window {
                     visible: win.clips.connected
                     width: recLabel.implicitWidth + 36
                     height: 26
-                    radius: 13
+                    radius: Theme.pill(height)
                     color: win.clips.paused ? Theme.errorContainer : Theme.tertiaryContainer
                     Rectangle {
                         anchors.left: parent.left

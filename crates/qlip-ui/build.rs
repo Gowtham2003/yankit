@@ -4,6 +4,7 @@ fn main() {
     CxxQtBuilder::new_qml_module(QmlModule::new("dev.qlip").qml_files([
         QmlFile::from("qml/Main.qml"),
         QmlFile::from("qml/Theme.qml").singleton(true),
+        QmlFile::from("qml/ThemeIcon.qml"),
         QmlFile::from("qml/QlipPanel.qml"),
         QmlFile::from("qml/EntryRow.qml"),
         QmlFile::from("qml/PreviewPane.qml"),

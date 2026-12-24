@@ -9,7 +9,7 @@ Rectangle {
     signal dismissed // Esc or Ctrl+O
     signal focusLost // focus moved elsewhere while open
 
-    readonly property real wantedHeight: Math.min(Math.max(actions.length, 1), 5) * 40 + 16
+    readonly property real wantedHeight: Math.min(Math.max(actions.length, 1), 5) * Theme.menuRowHeight + 16
 
     // Select the first action and take keyboard focus.
     function open() {
@@ -42,7 +42,7 @@ Rectangle {
             required property int index
             readonly property bool current: ListView.isCurrentItem
             width: ListView.view.width
-            height: 40
+            height: Theme.menuRowHeight
             radius: Theme.radiusSmall
             color: current ? Theme.secondaryContainer : (menuHover.containsMouse ? Theme.surfaceContainerHighest : "transparent")
             Text {
@@ -68,7 +68,7 @@ Rectangle {
 
         footer: Text {
             width: ListView.view.width
-            height: visible ? 40 : 0
+            height: visible ? Theme.menuRowHeight : 0
             visible: menu.actions.length === 0
             leftPadding: 12
             verticalAlignment: Text.AlignVCenter

@@ -51,7 +51,9 @@ Item {
         width: Math.min(480, parent.width - 48)
         height: col.implicitHeight + 48
         radius: Theme.radiusLarge
-        color: Theme.surfaceContainerHigh
+        color: Theme.plasma ? Theme.surfaceContainer : Theme.surfaceContainerHigh
+        border.width: Theme.frameWidth
+        border.color: Theme.frameColor
 
         MouseArea {
             anchors.fill: parent
@@ -69,7 +71,7 @@ Item {
                 width: parent.width
                 text: dlg.title
                 color: Theme.fgSurface
-                font.pixelSize: 22
+                font.pixelSize: Theme.titleSize
                 wrapMode: Text.Wrap
             }
             Text {
