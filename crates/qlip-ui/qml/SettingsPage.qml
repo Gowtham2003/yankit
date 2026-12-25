@@ -556,6 +556,19 @@ Item {
                         onToggled: v => page.set("ui", "pins_on_top", v)
                     }
                 }
+                SettingRow {
+                    label: "Tray icon"
+                    description: "Click it to open the history; middle-click pauses or resumes recording."
+                    SegmentedControl {
+                        options: [
+                            { label: "While paused", value: "paused" },
+                            { label: "Always", value: "always" },
+                            { label: "Never", value: "never" }
+                        ]
+                        value: page.draft?.ui.tray ?? "paused"
+                        onPicked: v => page.set("ui", "tray", v)
+                    }
+                }
             }
 
             // ------------------------------------------------ history

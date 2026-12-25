@@ -95,6 +95,10 @@ first five (`ui.pins_shown`) and still opens with your latest copy selected. Sea
 one list, newest first. Turn it off with *Pinned entries on top* in the settings, or
 `qlip config set ui.pins_on_top false`.
 
+While recording is paused, a pause icon in the system tray says so. Click it to open the history,
+middle-click to resume. `ui.tray` can also be `always` or `never`. GNOME shows tray icons only
+with an extension.
+
 Style, colors and icons are separate settings, and any combination works. Pick them on the
 settings page (Appearance), with `qlip config set ui.style plasma`, or in `config.toml`;
 open windows change at once.

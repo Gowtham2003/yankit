@@ -62,11 +62,12 @@ pub struct Ui {
     pub pins_on_top: bool,
     /// How many pins the popup shows before "Show all".
     pub pins_shown: u32,
+    pub tray: Tray,
 }
 
 impl Default for Ui {
     fn default() -> Self {
-        Self { style: Style::default(), palette: Palette::default(), icons: Icons::default(), pins_on_top: true, pins_shown: 5 }
+        Self { style: Style::default(), palette: Palette::default(), icons: Icons::default(), pins_on_top: true, pins_shown: 5, tray: Tray::default() }
     }
 }
 
@@ -81,6 +82,17 @@ pub enum Style {
     Plasma,
     /// Translucent, with the background blurred where the compositor can.
     Glass,
+}
+
+/// When the tray icon is there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tray {
+    Always,
+    /// Only while recording is paused.
+    #[default]
+    Paused,
+    Never,
 }
 
 /// Icon set; independent of the style.

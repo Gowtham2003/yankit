@@ -289,7 +289,7 @@ pub fn feed_stdin(child: &mut tokio::process::Child, input: Vec<u8>) {
     }
 }
 
-fn spawn_detached(cmd: &mut tokio::process::Command) -> Result<(), ActionError> {
+pub(crate) fn spawn_detached(cmd: &mut tokio::process::Command) -> Result<(), ActionError> {
     let mut child = cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

@@ -9,5 +9,6 @@ pub mod ingest;
 pub mod pause;
 pub mod server;
 pub mod settings;
+pub mod tray;
 pub mod watch;
 pub mod wayland;

@@ -83,6 +83,7 @@ fn run(args: Args) -> Result<(), String> {
         let listener = server::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
         tracing::info!(socket = %socket.display(), data = %data_dir.display(), "qlipd ready");
         tokio::spawn(server::serve(listener, Arc::clone(&daemon)));
+        tokio::spawn(qlipd::tray::run(Arc::clone(&daemon)));
 
         let ingest = async {
             match wl_rx {

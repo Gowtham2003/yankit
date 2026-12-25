@@ -187,11 +187,11 @@ impl Daemon {
     }
 
     /// The pause in effect now, if any.
-    fn paused(&self) -> Option<Pause> {
+    pub(crate) fn paused(&self) -> Option<Pause> {
         self.rt.lock().unwrap().paused.filter(|p| !p.is_over(now_ms()))
     }
 
-    fn set_paused(&self, new: Option<Pause>) {
+    pub(crate) fn set_paused(&self, new: Option<Pause>) {
         let old = std::mem::replace(&mut self.rt.lock().unwrap().paused, new);
         if old == new {
             return;
@@ -761,15 +761,23 @@ impl Daemon {
                 self.reload_config().map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e))?;
                 self.config_result()
             }
-            method::UI_TOGGLE | method::UI_SHOW => {
-                let delivered = self.ui_clients.load(std::sync::atomic::Ordering::SeqCst) as u64;
-                if delivered > 0 {
-                    self.emit(if method == method::UI_SHOW { DaemonEvent::UiShow } else { DaemonEvent::UiToggle });
-                }
-                json(UiResult { delivered })
-            }
+            method::UI_TOGGLE => json(UiResult { delivered: self.to_ui(DaemonEvent::UiToggle) }),
+            method::UI_SHOW => json(UiResult { delivered: self.show_ui() }),
             other => Err(RpcError::new(RpcError::METHOD_NOT_FOUND, format!("unknown method {other:?}"))),
         }
+    }
+
+    /// Ask running popups to show; returns how many there are.
+    pub(crate) fn show_ui(&self) -> u64 {
+        self.to_ui(DaemonEvent::UiShow)
+    }
+
+    fn to_ui(&self, e: DaemonEvent) -> u64 {
+        let delivered = self.ui_clients.load(std::sync::atomic::Ordering::SeqCst) as u64;
+        if delivered > 0 {
+            self.emit(e);
+        }
+        delivered
     }
 
     async fn set_tag(&self, ids: Vec<i64>, tag: &str, on: bool) -> Result<u64, RpcError> {
