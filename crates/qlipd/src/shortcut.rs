@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use zbus::proxy::CacheProperties;
 
 const SERVICE: &str = "org.kde.kglobalaccel";
-const DESKTOP_FILE: &str = "dev.qlip.qlip.desktop";
-const DESKTOP_ENTRY: &str = include_str!("../../../data/dev.qlip.qlip.desktop");
+const DESKTOP_FILE: &str = "io.github.gowtham2003.qlip.desktop";
+const DESKTOP_ENTRY: &str = include_str!("../../../data/io.github.gowtham2003.qlip.desktop");
 
 /// Component, action, and their names for people.
 type ActionId = [String; 4];

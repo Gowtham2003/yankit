@@ -28,7 +28,7 @@ fn main() {
         let name = if manager { "qlip — Clipboard history" } else { "qlip" };
         app.as_mut().set_application_display_name(&QString::from(name));
     }
-    QGuiApplication::set_desktop_file_name(&QString::from("dev.qlip.qlip"));
+    QGuiApplication::set_desktop_file_name(&QString::from("io.github.gowtham2003.qlip"));
     qlip_allow_translucent_windows();
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
