@@ -698,6 +698,124 @@ ignore_text = ['^tok_\w+$', 'BEGIN KEY']").unwrap());
     assert_eq!(previews(&all), ["tok_abc", "tok_mine", "about tok_abc"]);
 }
 
+fn all(c: &mut Client) -> Vec<EntrySummary> {
+    c.call::<ListResult>(method::LIST, json!({ "limit": 1000, "pins_first": true })).unwrap().items
+}
+
+/// Everything but the ID.
+fn content(items: &[EntrySummary]) -> Vec<EntrySummary> {
+    items.iter().map(|e| EntrySummary { id: 0, ..e.clone() }).collect()
+}
+
+fn import(c: &mut Client, path: &std::path::Path, dry_run: bool) -> qlip_proto::ImportResult {
+    c.call(method::IMPORT, json!({ "path": path, "dry_run": dry_run })).unwrap()
+}
+
+#[test]
+fn export_and_import() {
+    use std::os::unix::fs::PermissionsExt;
+    let a = Harness::new(Config::default());
+    let mut c = a.client();
+    let image = [b"\x89PNG".as_slice(), &[7; 100_000]].concat();
+    a.text("plain");
+    a.capture(Selection::Clipboard, &[("text/plain;charset=utf-8", "ünï\n".as_bytes()), ("text/html", b"<b>x</b>")]);
+    a.capture(Selection::Clipboard, &[("image/png", &image)]);
+    a.text(&"long ".repeat(20_000));
+    for i in 0..450 {
+        a.text(&format!("filler {i}"));
+    }
+    a.text("plain"); // used again
+    let ids: Vec<i64> = all(&mut c).iter().map(|e| e.id).collect();
+    let (first, rich, png) = (ids[ids.len() - 1], ids[ids.len() - 1], ids[ids.len() - 2]);
+    assert_eq!(first, rich);
+    // Pinned in another order than they were used.
+    for id in [png, ids[5], rich] {
+        c.call::<CountResult>(method::PIN, IdsParams { ids: vec![id] }).unwrap();
+    }
+    c.call::<CountResult>(method::TAG, json!({ "ids": [ids[7]], "tag": "work" })).unwrap();
+    c.call::<EntrySummary>(method::NOTE, json!({ "id": ids[8], "text": "my note" })).unwrap();
+    let before = all(&mut c);
+    // Copies faster than one a millisecond got times ahead of the clock, and
+    // an import does not accept the future.
+    while before.iter().any(|e| e.last_used_at >= qlipd::daemon::now_ms()) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("h.qlip");
+    let r: qlip_proto::ExportResult = c.call(method::EXPORT, json!({ "path": file })).unwrap();
+    assert_eq!(r, qlip_proto::ExportResult { entries: 454, encrypted: false });
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let e = c.call::<qlip_proto::ExportResult>(method::EXPORT, json!({ "path": file })).unwrap_err();
+    assert!(matches!(e, ClientError::Rpc(RpcError { code: RpcError::FILE_EXISTS, .. })));
+    c.call::<qlip_proto::ExportResult>(method::EXPORT, json!({ "path": file, "overwrite": true })).unwrap();
+
+    // Into an empty history: the same, also a second time.
+    let b = Harness::new(Config::default());
+    let mut d = b.client();
+    let new = qlip_proto::ImportResult { imported: 454, ..Default::default() };
+    assert_eq!(import(&mut d, &file, true), new);
+    assert_eq!(all(&mut d), []);
+    assert_eq!(import(&mut d, &file, false), new);
+    let after = all(&mut d);
+    assert_eq!(content(&after), content(&before));
+    assert_eq!(import(&mut d, &file, false), qlip_proto::ImportResult { merged: 454, ..Default::default() });
+    assert_eq!(all(&mut d), after);
+    for (x, y) in before.iter().zip(&after) {
+        let e: Entry = c.call(method::GET, IdParams { id: x.id }).unwrap();
+        let f: Entry = d.call(method::GET, IdParams { id: y.id }).unwrap();
+        assert_eq!((&e.text, &e.mimes), (&f.text, &f.mimes));
+    }
+    let png = after.iter().find(|e| e.kind == Kind::Image).unwrap().id;
+    let r: ReadResult = d.call(method::READ, json!({ "id": png, "mime": "image/png" })).unwrap();
+    assert_eq!(std::fs::read(r.path.unwrap()).unwrap(), image);
+
+    // Only a part; other notes and tags are added to what is there.
+    let work = dir.path().join("work.qlip");
+    let r: qlip_proto::ExportResult = c.call(method::EXPORT, json!({ "path": work, "tag": "#Work" })).unwrap();
+    assert_eq!(r.entries, 1);
+    let r: qlip_proto::ExportResult = c.call(method::EXPORT, json!({ "path": dir.path().join("pins"), "pinned": true })).unwrap();
+    assert_eq!(r.entries, 3);
+    let noted = after.iter().find(|e| e.note.is_some()).unwrap().id;
+    d.call::<EntrySummary>(method::NOTE, json!({ "id": noted, "text": "other" })).unwrap();
+    import(&mut d, &file, false);
+    assert_eq!(d.call::<Entry>(method::GET, IdParams { id: noted }).unwrap().summary.note.as_deref(), Some("other\nmy note"));
+
+    // A damaged file changes nothing.
+    let whole = std::fs::read(&file).unwrap();
+    std::fs::write(&work, &whole[..whole.len() - 3000]).unwrap();
+    let e = Harness::new(Config::default());
+    let r = e.client().call::<qlip_proto::ImportResult>(method::IMPORT, json!({ "path": work }));
+    assert!(r.unwrap_err().to_string().contains("damaged"));
+    assert_eq!(all(&mut e.client()), []);
+    assert!(std::fs::read_dir(dir.path()).unwrap().all(|f| !f.unwrap().file_name().to_string_lossy().starts_with('.')));
+}
+
+#[test]
+fn import_never_pushes_out_what_is_there() {
+    let a = Harness::new(Config::default());
+    for i in 0..10 {
+        a.text(&format!("new {i}"));
+    }
+    let mut c = a.client();
+    let oldest = all(&mut c)[9].id;
+    c.call::<CountResult>(method::PIN, IdsParams { ids: vec![oldest] }).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("h");
+    c.call::<qlip_proto::ExportResult>(method::EXPORT, json!({ "path": file })).unwrap();
+
+    let b = Harness::new(Config::parse("[history]\nmax_entries = 5\n[privacy]\nignore_text = ['new 9']").unwrap());
+    let mut d = b.client();
+    d.call::<qlip_proto::AddResult>(method::ADD, json!({ "reps": [{ "mime": "text/plain", "text": "mine 1" }] })).unwrap();
+    d.call::<qlip_proto::AddResult>(method::ADD, json!({ "reps": [{ "mime": "text/plain", "text": "mine 2" }] })).unwrap();
+    let r = qlip_proto::ImportResult { imported: 3, merged: 0, skipped: 1, expired: 6 };
+    assert_eq!(import(&mut d, &file, true), r);
+    assert_eq!(import(&mut d, &file, false), r);
+    let mut left: Vec<String> = all(&mut d).into_iter().map(|e| e.preview).collect();
+    left.sort();
+    assert_eq!(left, ["mine 1", "mine 2", "new 0", "new 7", "new 8"]);
+}
+
 #[test]
 fn edit_refuses_non_text_entries() {
     let h = Harness::new(Config::default());

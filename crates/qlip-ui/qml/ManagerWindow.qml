@@ -434,25 +434,62 @@ Window {
         }
     }
 
-    function startImport() {
-        importDialog.busy = true;
-        importRun.start(); // let the dialog repaint before the blocking call
+    property bool importKlipper // import from Klipper, not from a file
+    property string transferError
+    property bool canReplace // the export failed because the file exists
+
+    function openExport() {
+        const d = new Date();
+        const two = n => String(n).padStart(2, "0");
+        transferError = "";
+        canReplace = false;
+        exportPath.text = "~/qlip-" + d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + ".qlip";
+        exportDialog.open();
+        exportPath.input.forceActiveFocus();
     }
-    Timer {
-        id: importRun
-        interval: 50
-        onTriggered: {
-            let r = {};
-            try {
-                r = JSON.parse(win.clips.importKlipper());
-            } catch (e) {
-                r = { error: true };
-            }
-            importDialog.close();
+    function startExport(overwrite) {
+        if (exportDialog.busy || exportPath.text.trim() === "")
+            return;
+        transferError = "";
+        canReplace = false;
+        exportDialog.busy = true;
+        clips.transfer("export", JSON.stringify({ path: exportPath.text.trim(), overwrite: overwrite }));
+    }
+    function openImport() {
+        transferError = "";
+        importKlipper = false;
+        importDialog.open();
+        importPath.input.forceActiveFocus();
+    }
+    function startImport() {
+        if (importDialog.busy || (!importKlipper && importPath.text.trim() === ""))
+            return;
+        transferError = "";
+        importDialog.busy = true;
+        if (importKlipper)
+            clips.transfer("import.klipper", "{}");
+        else
+            clips.transfer("import", JSON.stringify({ path: importPath.text.trim() }));
+    }
+    Connections {
+        target: win.clips
+        function onTransferReply(what, reply) {
+            const r = JSON.parse(reply);
+            const dialog = what === "export" ? exportDialog : importDialog;
+            dialog.busy = false;
             if (r.error) {
-                win.report(false);
+                win.transferError = r.error;
+                win.canReplace = r.exists === true;
+                return;
+            }
+            dialog.close();
+            if (what === "export") {
+                win.report(true, "Exported " + win.count(r.entries) + " entries. The file is not encrypted.");
             } else {
-                win.report(true, "Klipper import: " + r.imported + " imported, " + r.merged + " merged, " + r.skipped + " skipped, " + (r.expired || 0) + " expired by history limits");
+                const parts = [win.count(r.imported) + " imported", win.count(r.merged) + " already here", win.count(r.skipped) + " skipped"];
+                if (r.expired > 0)
+                    parts.push(win.count(r.expired) + " did not fit in the history limits");
+                win.report(true, "Import: " + parts.join(", "));
             }
             list.forceActiveFocus();
         }
@@ -469,7 +506,7 @@ Window {
     }
 
     // ------------------------------------------------------------ shortcuts
-    readonly property bool modal: importDialog.visible || clearDialog.visible || leaveDialog.visible || tagEditor.visible || settingsPage.modal
+    readonly property bool modal: importDialog.visible || exportDialog.visible || clearDialog.visible || leaveDialog.visible || tagEditor.visible || settingsPage.modal
     readonly property bool onHistory: page === "history"
     readonly property bool listKeys: onHistory && !modal && !preview.editing && !search.activeFocus && !menuOpen && clips.connected
 
@@ -1368,9 +1405,14 @@ Window {
                     onClicked: win.report(win.clips.pauseRecording(!win.clips.paused), win.clips.paused ? "Recording paused" : "Recording resumed")
                 }
                 TonalButton {
-                    text: "Import from Klipper…"
+                    text: "Import…"
                     enabled: win.clips.connected
-                    onClicked: importDialog.open()
+                    onClicked: win.openImport()
+                }
+                TonalButton {
+                    text: "Export…"
+                    enabled: win.clips.connected
+                    onClicked: win.openExport()
                 }
                 TonalButton {
                     text: "Clear history…"
@@ -1409,14 +1451,76 @@ Window {
         }
 
         ConfirmDialog {
+            id: exportDialog
+            title: "Export the history"
+            text: "Saves all entries with their pins, tags and notes. The file is not encrypted: anyone who has it can read it."
+            confirmText: win.canReplace ? "Replace the file" : "Export"
+            danger: win.canReplace
+            onAccepted: win.startExport(win.canReplace)
+            onRejected: {
+                close();
+                list.forceActiveFocus();
+            }
+
+            PathField {
+                id: exportPath
+                save: true
+                enabled: !exportDialog.busy
+                onTextChanged: win.canReplace = false
+                onAccepted: exportDialog.accepted()
+                onRejected: exportDialog.rejected()
+            }
+            Text {
+                width: parent.width
+                visible: win.transferError !== ""
+                text: win.transferError
+                textFormat: Text.PlainText
+                color: Theme.error
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+                topPadding: 4
+            }
+        }
+
+        ConfirmDialog {
             id: importDialog
-            title: "Import from Klipper?"
-            text: "Copies the history of KDE's clipboard (Klipper) from ~/.local/share/klipper into qlip. Entries qlip already has are merged, not duplicated, and Klipper's own history is left unchanged."
+            title: "Import into the history"
+            text: "Nothing you have is removed: entries that are here already are merged, and what does not fit in the history limits is left out."
             confirmText: "Import"
             onAccepted: win.startImport()
             onRejected: {
                 close();
                 list.forceActiveFocus();
+            }
+
+            ChoiceRow {
+                label: "A file exported by qlip"
+                sub: "With its pins, tags and notes"
+                chosen: !win.importKlipper
+                onPicked: win.importKlipper = false
+            }
+            ChoiceRow {
+                label: "Klipper, KDE's clipboard"
+                sub: "From ~/.local/share/klipper, which is not changed"
+                chosen: win.importKlipper
+                onPicked: win.importKlipper = true
+            }
+            PathField {
+                id: importPath
+                visible: !win.importKlipper
+                enabled: !importDialog.busy
+                onAccepted: importDialog.accepted()
+                onRejected: importDialog.rejected()
+            }
+            Text {
+                width: parent.width
+                visible: win.transferError !== ""
+                text: win.transferError
+                textFormat: Text.PlainText
+                color: Theme.error
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+                topPadding: 4
             }
         }
 
@@ -1445,59 +1549,12 @@ Window {
                     { keep: true, label: "Keep pinned, tagged and noted entries", sub: "Entries that only a script tagged are deleted" },
                     { keep: false, label: "Delete everything", sub: "Entries with a pin, tag or note are deleted too" }
                 ]
-                Rectangle {
-                    id: option
+                ChoiceRow {
                     required property var modelData
-                    readonly property bool chosen: win.clearKeepPinned === modelData.keep
-                    width: parent ? parent.width : 0
-                    height: 56
-                    radius: Theme.radiusMedium
-                    color: chosen ? Theme.secondaryContainer : (optArea.containsMouse ? Theme.surfaceContainerHighest : "transparent")
-                    Rectangle {
-                        id: radio
-                        anchors.left: parent.left
-                        anchors.leftMargin: 14
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 20
-                        height: 20
-                        radius: 10
-                        color: "transparent"
-                        border.width: 2
-                        border.color: option.chosen ? Theme.primary : Theme.outline
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 10
-                            height: 10
-                            radius: 5
-                            color: Theme.primary
-                            visible: option.chosen
-                        }
-                    }
-                    Column {
-                        anchors.left: radio.right
-                        anchors.leftMargin: 14
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
-                        Text {
-                            text: option.modelData.label
-                            color: option.chosen ? Theme.fgSecondaryContainer : Theme.fgSurface
-                            font.pixelSize: 14
-                            font.weight: Font.Medium
-                        }
-                        Text {
-                            text: option.modelData.sub
-                            color: option.chosen ? Theme.fgSecondaryContainer : Theme.fgSurfaceVariant
-                            font.pixelSize: 12
-                        }
-                    }
-                    MouseArea {
-                        id: optArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: win.clearKeepPinned = option.modelData.keep
-                    }
+                    label: modelData.label
+                    sub: modelData.sub
+                    chosen: win.clearKeepPinned === modelData.keep
+                    onPicked: win.clearKeepPinned = modelData.keep
                 }
             }
         }

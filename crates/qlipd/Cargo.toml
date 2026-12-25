@@ -25,6 +25,7 @@ blake3.workspace = true
 regex.workspace = true
 toml_edit.workspace = true
 tempfile.workspace = true
+tar.workspace = true
 rustix = { version = "1", features = ["process", "fs"] }
 rusqlite.workspace = true
 ksni.workspace = true

@@ -211,10 +211,11 @@ pub mod qobject {
         /// Pause or resume recording.
         #[qinvokable]
         fn pause_recording(self: Pin<&mut ClipModel>, paused: bool) -> bool;
-        /// Import Klipper's history (default location). Returns the
-        /// `ImportResult` as JSON, or `{"error": "..."}`.
+        /// Call `what` (`export`, `import` or `import.klipper`) with the JSON
+        /// object `params`; a `path` may start with `~/`. The answer comes as
+        /// `transfer_reply`, since it can take a while.
         #[qinvokable]
-        fn import_klipper(self: Pin<&mut ClipModel>) -> QString;
+        fn transfer(self: &ClipModel, what: &QString, params: &QString);
         /// Clear the history (all of it unless `keep_pinned`).
         #[qinvokable]
         fn clear(self: Pin<&mut ClipModel>, keep_pinned: bool) -> bool;
@@ -289,6 +290,9 @@ pub mod qobject {
         /// The answer to `encryption(what, …)`: the daemon's, or `{"error"}`.
         #[qsignal]
         fn encryption_reply(self: Pin<&mut ClipModel>, what: QString, reply: QString);
+        /// The answer to `transfer(what, …)`: the daemon's, or `{"error", "exists"?}`.
+        #[qsignal]
+        fn transfer_reply(self: Pin<&mut ClipModel>, what: QString, reply: QString);
         /// qlipd's settings changed (`config_changed`, from any client).
         #[qsignal]
         fn config_changed(self: Pin<&mut ClipModel>);
@@ -315,7 +319,7 @@ use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QStri
 use qlip_proto::{
     AddParams, AddRep, AddResult, JoinParams, JoinResult, MovePinParams, NoteParams, PasteParams, PasteResult, PinOrder, SequenceParams, SequenceStatus, PasteStatus, ShortcutResult, Snippet, ShortcutSetParams,
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
-    EntrySummary, IdParams, IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin,
+    EntrySummary, IdParams, IdsParams, Kind, ListParams, ListResult, Notification, Origin,
     PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, TagParams, TagsResult, Target,
     method, normalize_tag,
 };
@@ -1277,12 +1281,24 @@ impl qobject::ClipModel {
         }
     }
 
-    fn import_klipper(self: Pin<&mut Self>) -> QString {
-        let r = self.call::<ImportResult>(method::IMPORT_KLIPPER, ImportParams { path: None });
-        match self.op_result(r) {
-            Some(res) => json_qs(&res),
-            None => json_qs(&serde_json::json!({ "error": "failed" })),
-        }
+    fn transfer(&self, what: &QString, params: &QString) {
+        let (qt, what, params) = (self.qt_thread(), what.to_string(), params.to_string());
+        std::thread::spawn(move || {
+            let mut params: serde_json::Value = serde_json::from_str(&params).unwrap_or_default();
+            if let Some(rest) = params["path"].as_str().and_then(|p| p.strip_prefix("~/"))
+                && let Some(home) = std::env::var_os("HOME")
+            {
+                params["path"] = std::path::Path::new(&home).join(rest).to_string_lossy().into();
+            }
+            let reply = match Client::connect().and_then(|mut c| c.call::<serde_json::Value>(&what, params)) {
+                Ok(v) => v,
+                Err(ClientError::Rpc(e)) => {
+                    serde_json::json!({ "error": e.message, "exists": e.code == qlip_proto::RpcError::FILE_EXISTS })
+                }
+                Err(e) => serde_json::json!({ "error": e.to_string() }),
+            };
+            let _ = qt.queue(move |m| m.transfer_reply(QString::from(what.as_str()), json_qs(&reply)));
+        });
     }
 
     fn clear(mut self: Pin<&mut Self>, keep_pinned: bool) -> bool {

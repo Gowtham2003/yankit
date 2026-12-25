@@ -188,6 +188,26 @@ nobody can open the history without one of the two.
   `qlip encryption unlock --recovery` takes the recovery key.
 - The old, unencrypted history stays until you delete it. `qlip encryption` lists such files.
 
+### Export and import
+
+```sh
+qlip export history.qlip               # everything, with pins, tags and notes
+qlip export work.qlip --tag work       # or --pinned
+qlip import --dry-run history.qlip     # only says what would happen
+qlip import history.qlip               # on this or another computer
+qlip export - | age -p > history.age   # encrypted, with age
+age -d history.age | qlip import -
+```
+
+The manager has *Export…* and *Import…* for this. **An export is not encrypted**, even if your history
+is: anyone who has the file can read it.
+
+Importing only adds. Entries you have already are merged: they get the pins, tags and notes from the
+file. What does not fit in the history limits is left out, starting with the oldest, and entries you had
+are never removed for it. Your rules for text that is never saved apply. A damaged file changes nothing.
+
+The file is a normal tar archive with JSON lists. Settings and scripts are not in it.
+
 ### Coming from Klipper
 
 `qlip import-klipper` reads Klipper's history from `~/.local/share/klipper` (or a
@@ -197,9 +217,9 @@ in `history3.sqlite`: timestamps and stars (as pins) are imported too. Plasma 5 
 Plasma 6.0–6.2 use `history2.lst`, which has no timestamps, so those entries get the
 file's modification time and keep their order. Entries already in qlip are merged
 rather than duplicated. The usual filters and size limits apply, so some entries may be
-skipped. History limits such as `max_entries` and `max_age` still apply, so old Klipper
-entries can be dropped right away; the command prints how many were imported, merged,
-skipped and dropped by those limits.
+skipped. Klipper entries that do not fit in history limits such as `max_entries` and `max_age`
+are left out, oldest first; the command prints how many were imported, merged, skipped and left out.
+Entries you had in qlip are never removed for them.
 
 Klipper also keeps clipboard history and re-offers the clipboard. qlip handles Klipper's
 re-offers, but running only one of them avoids duplicate work. To use qlip alone, remove

@@ -38,6 +38,7 @@ toml = "1"
 toml_edit = "0.25"
 dirs = "7"
 tempfile = "3"
+tar = { version = "0.4", default-features = false }
 ureq = "3"
 ksni = "0.3.9"
 secret-service = { version = "5.2", features = ["rt-tokio-crypto-rust"] }

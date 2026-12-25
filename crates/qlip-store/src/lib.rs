@@ -89,6 +89,36 @@ impl InsertOutcome {
     }
 }
 
+/// An entry with everything an export keeps.
+pub struct Exported {
+    pub summary: EntrySummary,
+    /// Place among the pins.
+    pub pin: Option<i64>,
+    /// The user's tags, without those of scripts.
+    pub tags: Vec<String>,
+    pub auto_tags: Vec<String>,
+    pub reps: Vec<(String, Vec<u8>)>,
+}
+
+/// What an imported entry had besides its content.
+#[derive(Debug, Clone, Default)]
+pub struct Restore {
+    pub created: i64,
+    pub last_used: i64,
+    pub use_count: i64,
+    pub pinned: bool,
+    /// The user's tags. Those of scripts are in [`NewEntry::tags`].
+    pub tags: Vec<String>,
+    pub note: Option<String>,
+}
+
+impl Restore {
+    /// Limits do not remove the entry (see `UNPROTECTED`).
+    pub fn protects(&self) -> bool {
+        self.pinned || !self.tags.is_empty() || self.note.is_some()
+    }
+}
+
 /// Raw data of one stored representation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RepData {
@@ -388,6 +418,55 @@ impl Store {
         Ok(InsertOutcome::Inserted(self.summary(id)?.expect("row exists")))
     }
 
+    /// Insert an exported entry, or add what it had to the same entry here.
+    /// Also returns whether it is pinned now and was not before.
+    pub fn restore(&mut self, entry: NewEntry, r: &Restore) -> Result<(InsertOutcome, bool)> {
+        let was_pinned = match self.find_by_hash(&entry.hash)? {
+            Some(id) => self.summary(id)?.is_some_and(|s| s.pinned),
+            None => false,
+        };
+        let auto_tags = entry.tags.clone();
+        let outcome = self.import(entry, r.created, r.last_used, r.pinned)?;
+        let id = outcome.summary().id;
+        self.conn.execute("UPDATE entries SET use_count = max(use_count, ?2) WHERE id = ?1", params![id, r.use_count])?;
+        add_auto_tags(&self.conn, id, &auto_tags)?;
+        for tag in &r.tags {
+            self.set_tag(&[id], tag, true)?;
+        }
+        if let Some(note) = &r.note {
+            self.conn.execute(
+                "INSERT INTO entry_notes (entry_id, note, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT DO UPDATE SET note = note || char(10) || excluded.note WHERE instr(note, excluded.note) = 0",
+                params![id, note, r.last_used],
+            )?;
+        }
+        let now = self.summary(id)?.expect("row exists");
+        Ok(match outcome {
+            InsertOutcome::Inserted(_) => (InsertOutcome::Inserted(now), r.pinned),
+            InsertOutcome::Bumped(_) => (InsertOutcome::Bumped(now), r.pinned && !was_pinned),
+        })
+    }
+
+    /// Put these pins in this order, in the places they have among all pins.
+    pub fn order_pins(&mut self, ids: &[i64]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let mut places = Vec::new();
+        for id in ids {
+            let place: Option<Option<i64>> =
+                tx.query_row("SELECT pin_pos FROM entries WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+            if let Some(place) = place.flatten() {
+                places.push((*id, place));
+            }
+        }
+        let mut order: Vec<i64> = places.iter().map(|(_, p)| *p).collect();
+        order.sort_unstable();
+        for ((id, _), place) in places.iter().zip(order) {
+            tx.execute("UPDATE entries SET pin_pos = ?2 WHERE id = ?1", params![id, place])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Mark an entry as just used (copied from history).
     pub fn touch(&mut self, id: i64, now: i64) -> Result<Option<EntrySummary>> {
         self.conn.execute(
@@ -613,6 +692,34 @@ impl Store {
                 summary_from_row,
             )
             .optional()?)
+    }
+
+    /// How many entries there are, and the size of their contents.
+    pub fn usage(&self) -> Result<(u64, u64)> {
+        Ok(self.conn.query_row("SELECT count(*), coalesce(sum(size_bytes), 0) FROM entries", [], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+        })?)
+    }
+
+    /// Entries to export, least recently used first.
+    pub fn export_ids(&self, tag: Option<&str>, pinned: bool) -> Result<Vec<i64>> {
+        self.ids(
+            "SELECT id FROM entries e WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id AND t.tag = ?1))
+             AND (NOT ?2 OR pinned = 1) ORDER BY last_used_at, id",
+            params![tag, pinned],
+        )
+    }
+
+    pub fn export(&self, id: i64) -> Result<Option<Exported>> {
+        let Some(summary) = self.summary(id)? else { return Ok(None) };
+        let pin = self.conn.query_row("SELECT pin_pos FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
+        let (mut tags, mut auto_tags) = (Vec::new(), Vec::new());
+        let mut stmt = self.conn.prepare_cached("SELECT tag, auto FROM entry_tags WHERE entry_id = ?1 ORDER BY tag")?;
+        let mut rows = stmt.query([id])?;
+        while let Some(r) = rows.next()? {
+            if r.get(1)? { &mut auto_tags } else { &mut tags }.push(r.get(0)?);
+        }
+        Ok(Some(Exported { summary, pin, tags, auto_tags, reps: self.load_all(id)? }))
     }
 
     /// The most recently used entry, if any.

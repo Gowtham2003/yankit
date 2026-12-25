@@ -102,6 +102,10 @@ impl RpcError {
     pub const LOCKED: i64 = 8;
     /// Encryption could not be switched, or the key is wrong or missing.
     pub const ENCRYPTION_FAILED: i64 = 9;
+    /// The history could not be exported or imported.
+    pub const TRANSFER_FAILED: i64 = 10;
+    /// `export` would replace a file.
+    pub const FILE_EXISTS: i64 = 11;
 
     pub fn new(code: i64, message: impl Into<String>) -> Self {
         Self { code, message: message.into() }
@@ -597,6 +601,37 @@ pub struct ImportParams {
     pub path: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExportParams {
+    /// Absolute path of the new file, or of a pipe.
+    pub path: String,
+    /// Only entries with this tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    /// Only pinned entries.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Replace a file that exists.
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExportResult {
+    pub entries: u64,
+    /// The history is encrypted here, and the file is not.
+    pub encrypted: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImportFileParams {
+    /// Absolute path of a file made by `export`.
+    pub path: String,
+    /// Only count what would happen.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImportResult {
     pub imported: u64,
@@ -604,8 +639,9 @@ pub struct ImportResult {
     pub merged: u64,
     /// Empty, unreadable or filtered out (secrets, size limits, whitespace).
     pub skipped: u64,
-    /// Imported but at once removed by the history limits (`max_age`,
-    /// `max_entries`, `max_total_size`); not counted in `imported`.
+    /// Left out because of the history limits (`max_age`, `max_entries`,
+    /// `max_total_size`); not counted in `imported`. Entries that were there
+    /// before are never removed for imported ones.
     #[serde(default)]
     pub expired: u64,
 }
@@ -745,6 +781,10 @@ pub struct PasteStatus {
 
 /// Method names.
 pub mod method {
+    /// Write the history to a file.
+    pub const EXPORT: &str = "export";
+    /// Add the entries of such a file.
+    pub const IMPORT: &str = "import";
     pub const PASTE: &str = "paste";
     pub const PASTE_STATUS: &str = "paste.status";
     pub const ENCRYPTION_STATUS: &str = "encryption.status";

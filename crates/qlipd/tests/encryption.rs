@@ -125,6 +125,15 @@ async fn on_locked_unlocked_and_off() {
     assert_eq!(s.readable, old);
     assert_eq!(count(&mut c, SECRET), 21);
     add(&mut c, "written after the switch");
+
+    // An export is readable, and says so; importing it changes nothing.
+    let file = dir.path().join("export");
+    let r: qlip_proto::ExportResult = c.call(method::EXPORT, json!({ "path": file })).unwrap();
+    assert!(r.encrypted);
+    assert!(std::fs::read(&file).unwrap().windows(SECRET.len()).any(|w| w == SECRET.as_bytes()));
+    let i: qlip_proto::ImportResult = c.call(method::IMPORT, json!({ "path": file })).unwrap();
+    assert_eq!((i.imported, i.merged), (0, r.entries));
+    std::fs::remove_file(&file).unwrap();
     assert_eq!(code(c.call(method::ENCRYPTION_PREPARE, json!({}))), RpcError::ENCRYPTION_FAILED);
 
     // A restart finds the key by itself.
@@ -149,6 +158,8 @@ async fn on_locked_unlocked_and_off() {
     assert_eq!((s.state, s.reason.as_deref()), (EncryptionState::Locked, Some("the password store is locked")));
     assert_eq!(code(c.call(method::LIST, json!({}))), RpcError::LOCKED);
     assert_eq!(code(c.call(method::ENCRYPTION_DISABLE, json!({}))), RpcError::LOCKED);
+    assert_eq!(code(c.call(method::EXPORT, json!({ "path": dir.path().join("none") }))), RpcError::LOCKED);
+    assert!(!dir.path().join("none").exists());
     let _: Value = c.call(method::CONFIG_GET, json!({})).unwrap();
     // A wrong recovery key, then the right one.
     let wrong = qlip_store::Key::generate().unwrap().recovery().to_string();

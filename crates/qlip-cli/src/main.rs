@@ -7,7 +7,7 @@ use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
     JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, SequenceParams, SequenceStatus, EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
-    AddParams, AddRep, AddResult, NoteParams, PasteResult, RpcError, ShortcutResult, ShortcutSetParams,
+    AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, PasteResult, RpcError, ShortcutResult, ShortcutSetParams,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
     RunActionParams, RunActionResult, ScriptsResult, Stats, TagParams, TagsResult, Target, UiResult, method,
@@ -206,6 +206,32 @@ enum Cmd {
         /// A Klipper data directory, history3.sqlite or history2.lst.
         path: Option<std::path::PathBuf>,
     },
+    /// Write the history to a file, with pins, tags and notes. `-` writes to a pipe.
+    ///
+    /// The file is NOT encrypted, even if the history is. To encrypt it:
+    /// `qlip export - | age -p > history.age`
+    Export {
+        file: std::path::PathBuf,
+        /// Only entries with this tag.
+        #[arg(short, long)]
+        tag: Option<String>,
+        /// Only pinned entries.
+        #[arg(short, long)]
+        pinned: bool,
+        /// Replace FILE if it exists.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Add the entries of a file made by `qlip export`. `-` reads from a pipe.
+    ///
+    /// Nothing you have is removed or replaced: entries that exist are merged,
+    /// and what does not fit in the history's limits is left out.
+    Import {
+        file: std::path::PathBuf,
+        /// Only say what would happen.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+    },
     /// Show the popup, or hide it if it is open (starts qlip-ui if needed).
     Toggle,
     /// Show the popup (starts qlip-ui if needed).
@@ -349,6 +375,68 @@ enum ConfigCmd {
 fn config_patch(key: &str, value: serde_json::Value) -> Result<serde_json::Value> {
     let (section, name) = key.split_once('.').ok_or("use SECTION.KEY, e.g. history.max_entries")?;
     Ok(json!({ "values": { section: { name: value } } }))
+}
+
+/// A private file that is deleted again.
+struct Spool(std::path::PathBuf, std::fs::File);
+
+impl Spool {
+    fn new() -> Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
+        let path = dir.join(format!("qlip-import-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+        Ok(Self(path, file))
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn utf8(path: &std::path::Path) -> Result<String> {
+    Ok(path.to_str().ok_or("the file name is not UTF-8")?.to_owned())
+}
+
+fn export(c: &mut Client, file: &std::path::Path, mut p: ExportParams) -> Result<()> {
+    use std::io::IsTerminal;
+    use std::os::fd::AsRawFd;
+    let r: ExportResult = if file.as_os_str() == "-" {
+        if std::io::stdout().is_terminal() {
+            return Err("an export is not text; use a pipe or give a file name".into());
+        }
+        // qlipd writes into a pipe of ours: it opens it through /proc.
+        let (mut from, to) = std::io::pipe()?;
+        p.path = format!("/proc/{}/fd/{}", std::process::id(), to.as_raw_fd());
+        let copy = std::thread::spawn(move || std::io::copy(&mut from, &mut std::io::stdout().lock()));
+        let r = c.call(method::EXPORT, p);
+        drop(to);
+        copy.join().map_err(|_| "writing failed")??;
+        r?
+    } else {
+        p.path = utf8(&std::path::absolute(file)?)?;
+        c.call(method::EXPORT, p).map_err(|e| match e {
+            ClientError::Rpc(e) if e.code == RpcError::FILE_EXISTS => format!("{}; add --force to replace it", e.message).into(),
+            e => Box::<dyn std::error::Error>::from(e),
+        })?
+    };
+    eprintln!("exported {} entries", r.entries);
+    if r.encrypted {
+        eprintln!("Your history is encrypted, but this export is not: anyone who has it can read it.");
+    } else if file.as_os_str() != "-" {
+        eprintln!("The file is not encrypted: anyone who has it can read it.");
+    }
+    Ok(())
+}
+
+fn print_import(r: &ImportResult, dry_run: bool) {
+    let would = if dry_run { "would have " } else { "" };
+    eprintln!("{would}imported {}, merged {} already in qlip, skipped {}", r.imported, r.merged, r.skipped);
+    if r.expired > 0 {
+        eprintln!("{} more do not fit in the history limits (max_age, max_entries, max_total_size)", r.expired);
+    }
 }
 
 /// Edit `text` in $VISUAL/$EDITOR (default vi) through a private temp file.
@@ -681,10 +769,23 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
         Cmd::ImportKlipper { path } => {
             let path = path.map(|p| std::path::absolute(p).map(|p| p.to_string_lossy().into_owned())).transpose()?;
             let r: ImportResult = c.call(method::IMPORT_KLIPPER, ImportParams { path })?;
-            eprintln!("imported {}, merged {} already in qlip, skipped {}", r.imported, r.merged, r.skipped);
-            if r.expired > 0 {
-                eprintln!("{} more were dropped at once by the history limits (max_age, max_entries, max_total_size)", r.expired);
-            }
+            print_import(&r, false);
+        }
+        Cmd::Export { file, tag, pinned, force } => export(&mut c, &file, ExportParams { path: String::new(), tag, pinned, overwrite: force })?,
+        Cmd::Import { file, dry_run } => {
+            // Read twice (first to check it), so a pipe goes through a private
+            // file in memory.
+            let mut spool = None;
+            let path = if file.as_os_str() == "-" {
+                let s = spool.insert(Spool::new()?);
+                std::io::copy(&mut std::io::stdin().lock(), &mut s.1)?;
+                s.0.clone()
+            } else {
+                std::path::absolute(&file)?
+            };
+            let r = c.call(method::IMPORT, ImportFileParams { path: utf8(&path)?, dry_run });
+            drop(spool);
+            print_import(&r?, dry_run);
         }
         Cmd::Shortcut { key, replace, clear } => {
             let r: ShortcutResult = match key {

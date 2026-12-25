@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
+use qlip_proto::{ExportParams, ExportResult, ImportFileParams};
 use qlip_proto::{
     AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus,
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
@@ -22,6 +23,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
 use crate::rules::Rules;
+use crate::transfer;
 use crate::actions::{self, Action, Outcome};
 use crate::config::{Config, Sync};
 use crate::encryption::{Encryption, Held, Slot, locked};
@@ -138,6 +140,20 @@ fn json(v: impl Serialize) -> RpcResult {
 
 fn not_found(id: i64) -> RpcError {
     RpcError::new(RpcError::NOT_FOUND, format!("no entry with id {id}"))
+}
+
+/// Run a store operation on this thread, which may wait for others.
+pub(crate) fn with_store<T>(
+    store: &Mutex<Slot>,
+    f: impl FnOnce(&mut Store) -> qlip_store::Result<T>,
+) -> Result<T, RpcError> {
+    match &mut *store.lock().unwrap_or_else(|p| p.into_inner()) {
+        Slot::Open(s) => f(s).map_err(|e| match e {
+            qlip_store::Error::Pattern(m) => RpcError::new(RpcError::BAD_PATTERN, m),
+            e => internal(e),
+        }),
+        Slot::Locked(_) => Err(locked()),
+    }
 }
 
 /// The data of one format given to `add`, checked against the size limits.
@@ -412,19 +428,7 @@ impl Daemon {
         f: impl FnOnce(&mut Store) -> qlip_store::Result<T> + Send + 'static,
     ) -> Result<T, RpcError> {
         let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || {
-            match &mut *store.lock().unwrap_or_else(|p| p.into_inner()) {
-                Slot::Open(s) => Some(f(s)),
-                Slot::Locked(_) => None,
-            }
-        })
-        .await
-        .map_err(internal)?
-        .ok_or_else(locked)?
-        .map_err(|e| match e {
-            qlip_store::Error::Pattern(m) => RpcError::new(RpcError::BAD_PATTERN, m),
-            e => internal(e),
-        })
+        tokio::task::spawn_blocking(move || with_store(&store, f)).await.map_err(internal)?
     }
 
     // ------------------------------------------------------------ ingest
@@ -851,6 +855,8 @@ impl Daemon {
                 let ImportParams { path } = params(p)?;
                 self.import_klipper(path).await
             }
+            method::EXPORT => json(self.export(params(p)?).await?),
+            method::IMPORT => json(self.import(params(p)?).await?),
             method::SCRIPTS => json(match self.scripts() {
                 Some(s) => {
                     ScriptsResult { dir: Some(s.dir().to_string_lossy().into_owned()), scripts: s.status().await }
@@ -952,15 +958,48 @@ impl Daemon {
             .map_err(internal)?
             .map_err(invalid)?;
         if !p.copy {
-            // If the clipboard is emptied before anything is copied, the newest
-            // entry is offered. That must not become this one.
-            let known = self.rt.lock().unwrap().clipboard_entry;
-            if known.is_none() {
-                let newest = self.db(|s| s.newest()).await?;
-                self.rt.lock().unwrap().clipboard_entry = newest;
-            }
+            self.keep_refill().await?;
         }
         self.store_new(reps, hist, tags, p.pin, p.copy).await
+    }
+
+    /// If the clipboard is emptied before anything is copied, the newest entry
+    /// is offered. That must not become one that is about to be added.
+    async fn keep_refill(&self) -> Result<(), RpcError> {
+        if self.rt.lock().unwrap().clipboard_entry.is_none() {
+            let newest = self.db(|s| s.newest()).await?;
+            self.rt.lock().unwrap().clipboard_entry = newest;
+        }
+        Ok(())
+    }
+
+    async fn export(&self, p: ExportParams) -> Result<ExportResult, RpcError> {
+        let (store, now) = (Arc::clone(&self.store), now_ms());
+        let entries = tokio::task::spawn_blocking(move || transfer::export(&store, &p, now)).await.map_err(internal)??;
+        let encrypted = self.db(|s| Ok(s.encrypted())).await?;
+        tracing::info!(entries, "exported the history");
+        Ok(ExportResult { entries, encrypted })
+    }
+
+    async fn import(&self, p: ImportFileParams) -> Result<ImportResult, RpcError> {
+        if !p.dry_run {
+            self.keep_refill().await?;
+        }
+        let (store, st, now, dry_run) = (Arc::clone(&self.store), self.settings(), self.tick(), p.dry_run);
+        let result = tokio::task::spawn_blocking(move || {
+            // A backup is wanted as a whole, whatever is recorded now.
+            let hist = crate::config::History { ignore_images: false, ..st.cfg.history.clone() };
+            let retention = st.cfg.retention();
+            transfer::Import { path: &p.path, dry_run, hist: &hist, retention: &retention, rules: &st.ignore, now }.run(&store)
+        })
+        .await
+        .map_err(internal)?;
+        if !dry_run {
+            // Also after an error: some entries may be there.
+            self.emit(DaemonEvent::HistoryChanged);
+        }
+        tracing::info!(?result, dry_run, "imported a file");
+        result
     }
 
     async fn store_new(
@@ -1118,10 +1157,10 @@ impl Daemon {
             .map_err(internal)?
             .map_err(|e| RpcError::new(RpcError::IMPORT_FAILED, e))?;
         let now = self.tick();
-        let (result, removed) = self
+        let result = self
             .db(move |s| {
                 let mut r = ImportResult::default();
-                let mut inserted = std::collections::HashSet::new();
+                let mut added = transfer::Added::default();
                 // Oldest first, so equal timestamps keep Klipper's order.
                 for item in items.into_iter().rev() {
                     let capture = synthetic_capture(item.reps);
@@ -1133,22 +1172,24 @@ impl Daemon {
                         Err(_) => r.skipped += 1,
                         Ok(entry) => match s.import(entry, item.created_ms, item.last_used_ms, item.pinned)? {
                             InsertOutcome::Inserted(e) => {
-                                inserted.insert(e.id);
+                                r.imported += 1;
+                                added.push(transfer::New {
+                                    id: e.id,
+                                    protected: e.pinned,
+                                    last_used: e.last_used_at,
+                                    size: e.size_bytes,
+                                });
                             }
                             InsertOutcome::Bumped(_) => r.merged += 1,
                         },
                     }
                 }
-                let removed = s.enforce_retention(&retention, now)?;
-                r.expired = removed.iter().filter(|id| inserted.contains(id)).count() as u64;
-                r.imported = inserted.len() as u64 - r.expired;
-                Ok((r, removed))
+                r.expired = added.fit(s, &retention, now)?.len() as u64;
+                r.imported -= r.expired;
+                Ok(r)
             })
             .await?;
         tracing::info!(?result, "imported Klipper history");
-        if !removed.is_empty() {
-            self.emit(DaemonEvent::EntriesRemoved { ids: removed });
-        }
         self.emit(DaemonEvent::HistoryChanged);
         json(result)
     }
@@ -1395,7 +1436,7 @@ fn script_entry(e: &qlip_store::NewEntry, reps: &Arc<Vec<(String, Vec<u8>)>>) ->
 }
 
 /// A capture made up by qlip itself (edits, action output, imports).
-fn synthetic_capture(reps: Vec<(String, Vec<u8>)>) -> Capture {
+pub(crate) fn synthetic_capture(reps: Vec<(String, Vec<u8>)>) -> Capture {
     Capture {
         selection: Selection::Clipboard,
         offered: reps.iter().map(|(m, _)| m.clone()).collect(),
