@@ -13,6 +13,7 @@ pub struct Config {
     pub privacy: Privacy,
     pub ui: Ui,
     pub paste: Paste,
+    pub ocr: Ocr,
     pub scripts: Scripts,
     /// `[[actions]]`: commands offered for entries whose text matches.
     pub actions: Vec<ActionConfig>,
@@ -57,6 +58,24 @@ impl PasteKeys {
             Self::CtrlV => &[29, 47],
             Self::CtrlShiftV => &[29, 42, 47],
         }
+    }
+}
+
+/// Reading the text in images, so that search finds them.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Ocr {
+    pub enabled: bool,
+    /// Tesseract's names, such as `eng` or `chi_sim`.
+    pub languages: Vec<String>,
+    /// Another program than Tesseract. The image is on its stdin, the text on
+    /// its stdout; `{languages}` stands for them, joined with `+`.
+    pub command: Vec<String>,
+}
+
+impl Default for Ocr {
+    fn default() -> Self {
+        Self { enabled: false, languages: vec!["eng".into()], command: Vec::new() }
     }
 }
 

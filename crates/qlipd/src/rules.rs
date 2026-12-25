@@ -23,7 +23,11 @@ impl Rules {
     /// Spaces and line breaks around the text do not count: text copied from a
     /// terminal often ends with one, and `$` would not match before it.
     pub fn match_capture(&self, c: &Capture) -> bool {
-        !self.0.is_empty() && ingest::plain_text(c).is_some_and(|t| self.0.is_match(t.trim()))
+        !self.0.is_empty() && ingest::plain_text(c).is_some_and(|t| self.matches(&t))
+    }
+
+    pub fn matches(&self, text: &str) -> bool {
+        self.0.is_match(text.trim())
     }
 }
 

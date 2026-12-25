@@ -985,3 +985,62 @@ fn join_takes_text_from_html_and_file_lists() {
     let s: qlip_proto::SequenceStatus = h.client().call(method::SEQUENCE_STATUS, json!({})).unwrap();
     assert_eq!((s.left, s.total), (0, 0));
 }
+
+#[test]
+fn reads_text_in_images() {
+    let dir = tempfile::tempdir().unwrap();
+    // Not Tesseract: the "image" is its own text, unless it says otherwise.
+    let program = dir.path().join("reader");
+    let cfg = format!("[ocr]\nenabled = true\ncommand = [{program:?}, '{{languages}}']\n[privacy]\nignore_text = ['^tok_']");
+    let h = Harness::new(Config::parse(&cfg).unwrap());
+    h.rt.spawn(Arc::clone(&h.daemon).run_ocr());
+    let mut c = h.client();
+    let status = |c: &mut Client| c.call::<qlip_proto::OcrStatus>(method::OCR_STATUS, json!({})).unwrap();
+    let wait = |c: &mut Client, read, failed| {
+        for _ in 0..200 {
+            let s = status(c);
+            if (s.read, s.failed, s.waiting) == (read, failed, 0) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{:?}", status(c));
+    };
+    h.capture(Selection::Clipboard, &[("image/png", b"first words")]);
+    h.capture(Selection::Clipboard, &[("image/png", b"FAIL")]);
+    h.capture(Selection::Clipboard, &[("image/png", b"login tok_abc")]);
+    std::thread::sleep(Duration::from_millis(200));
+    let s = status(&mut c);
+    assert_eq!((s.state, s.read, s.waiting), (qlip_proto::OcrState::NoProgram, 0, 3), "they wait");
+
+    // Installed while qlip runs: asking for the state is enough.
+    use std::os::unix::fs::PermissionsExt;
+    let script = "#!/bin/sh\nt=$(cat); [ \"$t\" = FAIL ] && exit 1; echo \"$t $1\"\n";
+    let tmp = dir.path().join("tmp");
+    std::fs::write(&tmp, script).unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&tmp, &program).unwrap();
+    wait(&mut c, 2, 1);
+    let find = |c: &mut Client, q: &str| c.call::<ListResult>(method::LIST, json!({ "query": q })).unwrap().items;
+    let hit = find(&mut c, "words").remove(0);
+    assert_eq!(hit.snippet.as_ref().unwrap().text, "first words eng");
+    assert_eq!(c.call::<Entry>(method::GET, IdParams { id: hit.id }).unwrap().image_text.as_deref(), Some("first words eng"));
+    assert!(find(&mut c, "login").is_empty(), "it has text that is never saved");
+
+    // A new one is read at once; other languages read all of them again.
+    h.capture(Selection::Clipboard, &[("image/png", b"second")]);
+    wait(&mut c, 3, 1);
+    let conf = dir.path().join("config.toml");
+    std::fs::write(&conf, cfg.replace("[ocr]", "[ocr]\nlanguages = ['tam', 'eng']")).unwrap();
+    h.daemon.set_config_path(Some(conf));
+    h.daemon.reload_config().unwrap();
+    wait(&mut c, 3, 1);
+    assert_eq!(find(&mut c, "tam+eng").len(), 2);
+
+    // Off: nothing is read, and what was read is still found.
+    c.call::<serde_json::Value>(method::CONFIG_SET, json!({ "values": { "ocr": { "enabled": false } } })).unwrap();
+    h.capture(Selection::Clipboard, &[("image/png", b"third")]);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(status(&mut c).waiting, 1);
+    assert_eq!(find(&mut c, "second").len(), 1);
+}

@@ -258,6 +258,9 @@ pub struct Entry {
     pub text: Option<String>,
     /// Stored MIME types.
     pub mimes: Vec<String>,
+    /// The text that was read in an image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_text: Option<String>,
 }
 
 // ---------------------------------------------------------------- params / results
@@ -460,6 +463,30 @@ pub struct Stats {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until: Option<i64>,
     pub version: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OcrState {
+    #[default]
+    Ready,
+    /// The program that reads images is not installed.
+    NoProgram,
+    /// It is, but not all languages in the settings.
+    MissingLanguages,
+}
+
+/// Reading the text in images.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OcrStatus {
+    pub enabled: bool,
+    pub state: OcrState,
+    /// Installed languages; empty if the program is not Tesseract.
+    pub installed: Vec<String>,
+    /// Images that were read, that could not be read, and that are left.
+    pub read: u64,
+    pub failed: u64,
+    pub waiting: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -781,6 +808,7 @@ pub struct PasteStatus {
 
 /// Method names.
 pub mod method {
+    pub const OCR_STATUS: &str = "ocr.status";
     /// Write the history to a file.
     pub const EXPORT: &str = "export";
     /// Add the entries of such a file.

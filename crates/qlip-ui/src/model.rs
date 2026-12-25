@@ -142,6 +142,12 @@ pub mod qobject {
         /// Full text of the entry at `row` (empty if it has none).
         #[qinvokable]
         fn full_text(self: &ClipModel, row: i32) -> QString;
+        /// The text that was read in the image at `row`, if any.
+        #[qinvokable]
+        fn image_text(self: &ClipModel, row: i32) -> QString;
+        /// `OcrStatus` as JSON, or `{"error": "..."}`.
+        #[qinvokable]
+        fn ocr_status(self: &ClipModel) -> QString;
         /// The entry's HTML, cleaned for Qt's rich text on a card of the color
         /// `card` ("#rrggbb"); empty if it has none, or none worth showing.
         #[qinvokable]
@@ -838,6 +844,18 @@ impl qobject::ClipModel {
         match self.call::<Entry>(method::GET, IdParams { id }) {
             Ok(e) => QString::from(e.text.unwrap_or_default().as_str()),
             Err(_) => QString::default(),
+        }
+    }
+
+    fn image_text(&self, row: i32) -> QString {
+        let text = self.id_at(row).and_then(|id| self.call::<Entry>(method::GET, IdParams { id }).ok()?.image_text);
+        QString::from(text.unwrap_or_default().as_str())
+    }
+
+    fn ocr_status(&self) -> QString {
+        match self.call::<qlip_proto::OcrStatus>(method::OCR_STATUS, serde_json::json!({})) {
+            Ok(s) => json_qs(&s),
+            Err(e) => json_qs(&serde_json::json!({ "error": e.to_string() })),
         }
     }
 

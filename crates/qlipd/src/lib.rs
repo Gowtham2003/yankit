@@ -9,6 +9,7 @@ mod html;
 pub mod import;
 pub mod ingest;
 mod keyring;
+pub mod ocr;
 pub mod pause;
 pub mod rules;
 pub mod server;

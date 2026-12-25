@@ -68,6 +68,7 @@ Item {
             privacy: cfg.privacy || {},
             ui: cfg.ui || {},
             paste: cfg.paste || {},
+            ocr: cfg.ocr || {},
             scripts: cfg.scripts || {},
             actions: (cfg.actions || []).map(normalizeAction)
         };
@@ -149,7 +150,7 @@ Item {
             return false;
         }
         const values = {};
-        for (const section of ["history", "privacy", "ui", "paste", "scripts"]) {
+        for (const section of ["history", "privacy", "ui", "paste", "ocr", "scripts"]) {
             for (const key of Object.keys(draft[section])) {
                 if (JSON.stringify(draft[section][key]) === JSON.stringify(original[section][key]))
                     continue;
@@ -860,6 +861,91 @@ Item {
                         generation: page.generation
                         onEdited: v => page.set("history", "primary_merge_secs", v)
                         onValidChanged: page.setInvalid("history.primary_merge_secs", !valid)
+                    }
+                }
+            }
+
+            // ------------------------------------------------ images
+            SettingsCard {
+                id: imagesCard
+                title: "Images"
+                property var status: ({})
+                readonly property var languages: page.draft?.ocr.languages ?? []
+                readonly property var missing: languages.filter(l => (status.installed ?? []).indexOf(l) < 0)
+                readonly property bool on: page.draft?.ocr.enabled ?? false
+
+                function refresh() {
+                    status = page.parse(page.clips.ocrStatus());
+                }
+                // Looked up again each time the page opens: it may be installed now.
+                Component.onCompleted: refresh()
+                Connections {
+                    target: page
+                    function onActiveChanged() {
+                        if (page.active)
+                            imagesCard.refresh();
+                    }
+                    function onOriginalChanged() {
+                        imagesCard.refresh();
+                    }
+                }
+                Timer {
+                    interval: 1500
+                    repeat: true
+                    running: page.active && imagesCard.status.enabled === true && imagesCard.status.waiting > 0
+                    onTriggered: imagesCard.refresh()
+                }
+
+                SettingRow {
+                    divider: false
+                    label: "Find the text in images"
+                    description: {
+                        const s = imagesCard.status;
+                        if (s.error)
+                            return s.error;
+                        if (s.state === "no_program")
+                            return "Needs Tesseract, which is not installed. Arch: tesseract and tesseract-data-eng. Debian and Ubuntu: tesseract-ocr. Then open this page again.";
+                        const what = "Search finds screenshots by the words in them. Images are read in the background and never leave this computer.";
+                        if (!s.enabled)
+                            return what;
+                        const n = [s.read + " read"];
+                        if (s.waiting > 0)
+                            n.push(s.waiting + " waiting");
+                        if (s.failed > 0)
+                            n.push(s.failed + " could not be read");
+                        return what + "\n" + n.join("  ·  ");
+                    }
+                    ToggleSwitch {
+                        // It can always be switched off.
+                        enabled: imagesCard.on || imagesCard.status.state !== "no_program"
+                        checked: imagesCard.on
+                        onToggled: v => page.set("ocr", "enabled", v)
+                    }
+                }
+                SettingRow {
+                    visible: imagesCard.status.state !== "no_program" && (imagesCard.status.installed ?? []).length > 0
+                    dim: !imagesCard.on
+                    label: "Languages in images"
+                    description: imagesCard.missing.length > 0
+                        ? "Not installed: " + imagesCard.missing.join(", ") + ". Images wait until it is, or until you remove it here."
+                        : "More languages are separate packages, such as tesseract-data-deu (Arch) or tesseract-ocr-deu (Debian). Each one makes reading slower."
+                    Flow {
+                        width: Math.min(300, implicitWidth)
+                        spacing: 6
+                        Repeater {
+                            model: (imagesCard.status.installed ?? []).concat(imagesCard.missing)
+                            Chip {
+                                required property string modelData
+                                toggle: true
+                                label: modelData
+                                selected: imagesCard.languages.indexOf(modelData) >= 0
+                                onClicked: {
+                                    const l = selected ? imagesCard.languages.filter(x => x !== modelData) : imagesCard.languages.concat([modelData]);
+                                    if (l.length > 0)
+                                        page.set("ocr", "languages", l);
+                                }
+                            }
+                        }
                     }
                 }
             }

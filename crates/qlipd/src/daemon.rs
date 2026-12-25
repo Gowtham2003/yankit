@@ -100,6 +100,8 @@ pub struct Settings {
 }
 
 pub struct Daemon {
+    /// Look again whether images can be read.
+    pub(crate) ocr_wake: tokio::sync::Notify,
     /// Connected popup UIs (subscribers with `ui: true`).
     pub ui_clients: std::sync::atomic::AtomicUsize,
     /// Last timestamp handed out; keeps recency strictly increasing.
@@ -227,6 +229,7 @@ impl Daemon {
             rt: Mutex::new(Runtime::default()),
             pause_file: Mutex::new(None),
             pause_changed: tokio::sync::Notify::new(),
+            ocr_wake: tokio::sync::Notify::new(),
         })
     }
 
@@ -363,6 +366,7 @@ impl Daemon {
     fn apply_config(&self, cfg: Config, reload_scripts: bool) -> Result<(), String> {
         let actions = actions::build(&cfg.actions)?;
         let ignore = Rules::new(&cfg.privacy.ignore_text)?;
+        crate::ocr::check(&cfg.ocr)?;
         if let Some(wl) = &self.wl {
             wl.send(Command::Options(cfg.read_options()));
         }
@@ -423,7 +427,7 @@ impl Daemon {
     }
 
     /// Run a store operation on the blocking pool.
-    async fn db<T: Send + 'static>(
+    pub(crate) async fn db<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Store) -> qlip_store::Result<T> + Send + 'static,
     ) -> Result<T, RpcError> {
@@ -855,6 +859,7 @@ impl Daemon {
                 let ImportParams { path } = params(p)?;
                 self.import_klipper(path).await
             }
+            method::OCR_STATUS => json(self.ocr_status().await),
             method::EXPORT => json(self.export(params(p)?).await?),
             method::IMPORT => json(self.import(params(p)?).await?),
             method::SCRIPTS => json(match self.scripts() {

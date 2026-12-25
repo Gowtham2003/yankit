@@ -35,6 +35,7 @@ Recommends:
 Suggests:
  fzf,
  gnome-keyring | libkf6wallet-bin,
+ tesseract-ocr,
 Description: clipboard history for Wayland, made for KDE Plasma
  qlip remembers what you copy: text, images, files and formatted text. A
  popup searches the history and copies or pastes an entry; a manager window

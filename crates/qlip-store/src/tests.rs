@@ -313,7 +313,7 @@ fn upgrades_version_1_without_changing_entries() {
     let id = s.insert(text_entry("old pinned"), 2).unwrap().summary().id;
     s.set_pinned(id, true).unwrap();
     // What version 1 looked like: the same without the tags table.
-    s.conn.execute_batch("DROP TABLE entry_tags; DROP TABLE entry_notes; DROP INDEX entries_pinned;
+    s.conn.execute_batch("DROP TABLE entry_image_text; DROP TABLE entry_tags; DROP TABLE entry_notes; DROP INDEX entries_pinned;
          ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 1;",
     ).unwrap();
     drop(s);
@@ -369,7 +369,7 @@ fn pins_keep_their_order() {
 
     // Upgraded from version 2: the last used pin comes first.
     s.touch(ids[3], 20).unwrap();
-    s.conn.execute_batch("DROP TABLE entry_notes; DROP INDEX entries_pinned; ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 2;").unwrap();
+    s.conn.execute_batch("DROP TABLE entry_image_text; DROP TABLE entry_notes; DROP INDEX entries_pinned; ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 2;").unwrap();
     drop(s);
     let s = Store::open(d.path()).unwrap();
     assert_eq!(first(&s, None), ["d", "a", "b"]);
@@ -477,4 +477,61 @@ fn regex_speed() {
             eprintln!("{n} × {} bytes, {q:14} {:?}", words * 12, times[2]);
         }
     }
+}
+
+#[test]
+fn text_in_images_is_searched() {
+    let (_d, mut s) = store();
+    let image = |n: u8| NewEntry {
+        kind: Kind::Image,
+        search_text: "image png https://kde.org".into(),
+        hash: [n; 32],
+        reps: vec![("image/png".into(), vec![n])],
+        ..text_entry(&format!("Image {n}"))
+    };
+    let a = s.insert(image(1), 1).unwrap().summary().id;
+    let b = s.insert(image(2), 2).unwrap().summary().id;
+    s.insert(text_entry("connection"), 3).unwrap();
+    assert_eq!(s.next_unread_image("t eng").unwrap(), Some(b), "newest first");
+    s.set_image_text(b, "t eng", Some("Error 42\nConnection refused"), 9).unwrap().unwrap();
+    assert_eq!(s.next_unread_image("t eng").unwrap(), Some(a));
+    s.set_image_text(a, "t eng", None, 9).unwrap();
+    assert_eq!(s.next_unread_image("t eng").unwrap(), None, "a failure is not repeated");
+    assert_eq!(s.image_text_counts("t eng").unwrap(), (1, 1, 0));
+
+    // Every kind of search finds it, and shows where.
+    assert_eq!(list(&s, Some("connection")), ["connection", "Image 2"]);
+    assert_eq!(list(&s, Some("42 refused")), ["Image 2"]);
+    assert_eq!(list(&s, Some("kde.org")), ["Image 2", "Image 1"]);
+    let find = |q: &str, regex| s.list(&ListParams { limit: 9, query: Some(q.into()), regex, ..Default::default() }).unwrap().items;
+    let hit = find("refused", false).remove(0);
+    assert_eq!(hit.snippet.unwrap(), qlip_proto::Snippet { text: "…Connection refused".into(), ranges: vec![(12, 7)] });
+    assert!(find("connection", false)[0].snippet.is_none(), "text entries show their preview");
+    assert_eq!(find("^conn.*refused$", true).len(), 1);
+    assert_eq!(s.get(b).unwrap().unwrap().image_text.as_deref(), Some("Error 42\nConnection refused"));
+    assert_eq!(s.get(b).unwrap().unwrap().text, None);
+
+    // Another language: read again, and the old text is gone.
+    assert_eq!(s.image_text_counts("t tam").unwrap(), (0, 0, 2));
+    s.set_image_text(b, "t tam", Some("other"), 9).unwrap();
+    assert!(list(&s, Some("refused")).is_empty());
+    assert_eq!(list(&s, Some("other")), ["Image 2"]);
+    s.set_image_text(b, "t tam", Some(""), 9).unwrap();
+    assert!(list(&s, Some("other")).is_empty());
+    assert_eq!(list(&s, Some("kde.org")).len(), 2);
+    s.delete(&[b]).unwrap();
+    assert_eq!(s.set_image_text(b, "t tam", Some("x"), 9).unwrap(), None);
+    assert_eq!(s.image_text_counts("t tam").unwrap(), (0, 0, 1));
+}
+
+#[test]
+fn upgrade_from_version_3() {
+    let (d, mut s) = store();
+    s.insert(text_entry("kept"), 1).unwrap();
+    s.conn.execute_batch("DROP TABLE entry_image_text; PRAGMA user_version = 3;").unwrap();
+    drop(s);
+    let s = Store::open(d.path()).unwrap();
+    assert_eq!(list(&s, None), ["kept"]);
+    assert_eq!(s.image_text_counts("x").unwrap(), (0, 0, 0));
+    assert!(d.path().join("qlip.db.v3-backup").exists());
 }

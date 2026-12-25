@@ -7,7 +7,7 @@ use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
     JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, SequenceParams, SequenceStatus, EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
-    AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, PasteResult, RpcError, ShortcutResult, ShortcutSetParams,
+    AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, OcrState, OcrStatus, PasteResult, RpcError, ShortcutResult, ShortcutSetParams,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
     RunActionParams, RunActionResult, ScriptsResult, Stats, TagParams, TagsResult, Target, UiResult, method,
@@ -60,6 +60,9 @@ enum Cmd {
         /// Print the entry's metadata as JSON.
         #[arg(long, conflicts_with = "mime")]
         json: bool,
+        /// Print the text that was read in an image.
+        #[arg(long, conflicts_with_all = ["mime", "json"])]
+        image_text: bool,
     },
     /// Put an entry back on the clipboard; several are joined into a new one.
     Copy {
@@ -562,7 +565,11 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 }
             }
         }
-        Cmd::Get { id, mime, json } => {
+        Cmd::Get { id, image_text: true, .. } => {
+            let e: Entry = c.call(method::GET, IdParams { id })?;
+            println!("{}", e.image_text.ok_or("no text was read in this entry")?);
+        }
+        Cmd::Get { id, mime, json, .. } => {
             if let Some(mime) = mime {
                 let r: ReadResult = c.call(method::READ, ReadParams { id, mime })?;
                 let data = match (r.path, r.base64) {
@@ -856,6 +863,15 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                     (true, None) => "paused".to_owned(),
                     (true, Some(t)) => format!("paused for another {}", age(t, now_ms())),
                 });
+                let o: OcrStatus = c.call(method::OCR_STATUS, json!({}))?;
+                if o.enabled {
+                    let why = match o.state {
+                        OcrState::Ready => "",
+                        OcrState::NoProgram => " (the program is not installed)",
+                        OcrState::MissingLanguages => " (a language is not installed)",
+                    };
+                    println!("image text  {} read, {} waiting{why}, {} failed", o.read, o.waiting, o.failed);
+                }
                 println!("qlipd       {}", s.version);
             }
         }

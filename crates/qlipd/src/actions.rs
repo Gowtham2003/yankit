@@ -237,7 +237,7 @@ pub async fn run_captured(
 /// Wait for the command to exit while reading at most `max` bytes of stdout
 /// (and a little stderr). Output still open after the exit (a background
 /// grandchild holding the pipe) gets a short grace period, not the timeout.
-async fn collect(
+pub(crate) async fn collect(
     child: &mut tokio::process::Child,
     max: usize,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), ActionError> {

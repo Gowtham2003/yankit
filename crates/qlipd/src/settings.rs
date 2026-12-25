@@ -89,6 +89,7 @@ pub fn apply(file: &str, patch: &Value, actions: Option<&[Value]>) -> Result<(St
     let cfg = Config::parse(&text).map_err(|e| e.message().to_owned())?;
     crate::actions::build(&cfg.actions)?;
     crate::rules::Rules::new(&cfg.privacy.ignore_text)?;
+    crate::ocr::check(&cfg.ocr)?;
     Ok((text, cfg))
 }
 

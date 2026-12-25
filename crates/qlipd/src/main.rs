@@ -45,6 +45,7 @@ fn run(args: Args) -> Result<(), String> {
     };
     qlipd::actions::build(&cfg.actions)?; // reject a bad regex at startup
     qlipd::rules::Rules::new(&cfg.privacy.ignore_text)?;
+    qlipd::ocr::check(&cfg.ocr)?;
     let data_dir = args
         .data_dir
         .or_else(|| dirs::data_dir().map(|d| d.join("qlip")))
@@ -82,6 +83,7 @@ fn run(args: Args) -> Result<(), String> {
         tokio::spawn(Arc::clone(&daemon).run_script_requests());
         daemon.set_data_dir(data_dir.clone());
         tokio::spawn(Arc::clone(&daemon).run_unlock());
+        tokio::spawn(Arc::clone(&daemon).run_ocr());
         daemon.set_pause_file(data_dir.join("paused.json"));
         tokio::spawn(Arc::clone(&daemon).run_pause_timer());
         daemon.set_script_data(data_dir.join("scripts"));

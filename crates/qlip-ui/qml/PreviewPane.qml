@@ -30,6 +30,10 @@ Rectangle {
         return t.length > 20000 ? t.slice(0, 20000) + "\n…" : t;
     }
 
+    // What was read in an image; only looked for while the pane is open.
+    readonly property string imageText: kind === "image" && visible ? clips.imageText(row) : ""
+    readonly property bool showImageText: imageText !== "" && !composing && !showQr
+
     // The entry's HTML, cleaned; only looked for while the pane is open.
     readonly property string richText: hasText && visible ? clips.richText(row, String(Qt.rgba(richCard.r, richCard.g, richCard.b, 1))) : ""
     readonly property color richCard: Theme.glass ? Theme.surface : Theme.cardColor
@@ -118,6 +122,17 @@ Rectangle {
         }
         stopEdit();
         created(newRow, copy);
+        focusRequested();
+    }
+
+    // As a new entry, like the results of actions.
+    function copyImageText() {
+        const newRow = clips.addText(imageText, true);
+        if (newRow === -2) {
+            errorText = clips.opError || "Could not copy the text";
+            return;
+        }
+        created(newRow, true);
         focusRequested();
     }
 
@@ -258,7 +273,10 @@ Rectangle {
         visible: pane.active
 
         Image {
-            anchors.fill: parent
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: pane.showImageText ? imageTextBox.top : parent.bottom
             anchors.margins: 8
             visible: pane.kind === "image" && !pane.showQr && !pane.composing
             source: pane.kind === "image" ? pane.clips.imageSource(pane.row) : ""
@@ -266,6 +284,60 @@ Rectangle {
             asynchronous: true
             smooth: true
             mipmap: true
+        }
+
+        Item {
+            id: imageTextBox
+            visible: pane.showImageText
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 12
+            height: Math.min(parent.height * 0.45, imageTextView.implicitHeight + 40)
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: Theme.outlineVariant
+            }
+            Text {
+                anchors.left: parent.left
+                anchors.verticalCenter: copyImageText.verticalCenter
+                text: "Text in the image"
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 12
+            }
+            TonalButton {
+                id: copyImageText
+                anchors.top: parent.top
+                anchors.topMargin: 6
+                anchors.right: parent.right
+                height: 28
+                text: "Copy text"
+                onClicked: pane.copyImageText()
+            }
+            Flickable {
+                anchors.top: copyImageText.bottom
+                anchors.topMargin: 4
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                contentHeight: imageTextView.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                TextEdit {
+                    id: imageTextView
+                    width: parent.width
+                    text: pane.imageText
+                    textFormat: TextEdit.PlainText
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.Wrap
+                    color: Theme.fgSurface
+                    selectionColor: Theme.primaryContainer
+                    selectedTextColor: Theme.fgPrimaryContainer
+                    font.pixelSize: 13
+                }
+            }
         }
 
         Column {

@@ -336,6 +336,33 @@ Rules are regular expressions (Rust syntax). `^` and `$` stand for the start and
 without the spaces and line breaks around it. Entries you saved earlier are kept, and `qlip add` and
 editing save text even if it matches.
 
+### Finding images by their text
+
+qlip can read the text in images, so that searching for a word finds the screenshot that shows it. This
+is off by default and needs [Tesseract](https://github.com/tesseract-ocr/tesseract), which qlip does not
+require: without it, everything else works.
+
+```sh
+sudo pacman -S tesseract tesseract-data-eng   # Arch
+sudo apt install tesseract-ocr                # Debian, Ubuntu
+```
+
+Then turn on *Settings → Images → Find the text in images*. No restart is needed. Images are read on
+this computer, in the background and one at a time, also the ones you copied earlier. The preview shows
+the text, with *Copy text*. `qlip get ID --image-text` prints it, and `qlip stats` shows how many images
+are left.
+
+```toml
+[ocr]
+enabled = true
+languages = ["eng", "deu"]   # each one is a package, such as tesseract-data-deu or tesseract-ocr-deu
+# command = ["my-reader", "{languages}"]   # another program: image on stdin, text on stdout
+```
+
+Small letters, photos and busy backgrounds are often read wrongly. Text that matches a rule under
+[Text that is never saved](#text-that-is-never-saved), as a whole, a line or a word, is not stored; the
+image itself is.
+
 ### Lua scripts
 
 Scripts are `*.lua` files in `~/.config/qlip/scripts/`, loaded again whenever they change. They can look at every new copy
