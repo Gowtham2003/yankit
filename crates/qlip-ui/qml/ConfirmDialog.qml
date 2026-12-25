@@ -69,6 +69,7 @@ Item {
 
             Text {
                 width: parent.width
+                textFormat: Text.PlainText
                 text: dlg.title
                 color: Theme.fgSurface
                 font.pixelSize: Theme.titleSize
@@ -77,6 +78,7 @@ Item {
             Text {
                 width: parent.width
                 visible: dlg.text !== ""
+                textFormat: Text.PlainText
                 text: dlg.text
                 color: Theme.fgSurfaceVariant
                 font.pixelSize: 14

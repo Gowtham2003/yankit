@@ -193,6 +193,10 @@ pub mod qobject {
         /// (`{dir?, scripts}`), or `{"error": "..."}`.
         #[qinvokable]
         fn scripts(self: &ClipModel) -> QString;
+        /// Open the settings window, in a process of its own. False on
+        /// failure, with the message in `op_error`.
+        #[qinvokable]
+        fn open_settings(self: Pin<&mut ClipModel>) -> bool;
         /// Create the folder `path` if it does not exist. Returns an error
         /// message, or empty.
         #[qinvokable]
@@ -959,6 +963,27 @@ impl qobject::ClipModel {
         match self.call::<ScriptsResult>(method::SCRIPTS, serde_json::json!({})) {
             Ok(r) => json_qs(&r),
             Err(e) => json_qs(&serde_json::json!({ "error": e.to_string() })),
+        }
+    }
+
+    fn open_settings(self: Pin<&mut Self>) -> bool {
+        // By name: after an update, current_exe is "qlip-ui (deleted)".
+        let program = std::env::current_exe()
+            .ok()
+            .map(|p| p.with_file_name("qlip-ui"))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| "qlip-ui".into());
+        let null = std::process::Stdio::null;
+        match std::process::Command::new(&program).arg("--settings").stdin(null()).stdout(null()).stderr(null()).spawn() {
+            Ok(mut child) => {
+                // Reap it when its window closes.
+                std::thread::spawn(move || child.wait());
+                true
+            }
+            Err(e) => {
+                self.set_op_error(QString::from(format!("cannot start {}: {e}", program.display()).as_str()));
+                false
+            }
         }
     }
 

@@ -1108,6 +1108,7 @@ Window {
                 anchors.leftMargin: 16
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: messageBar.isError ? win.errorText : win.statusText
                 color: messageBar.isError ? Theme.fgErrorContainer : Theme.fgSecondaryContainer
                 font.pixelSize: 13

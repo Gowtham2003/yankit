@@ -134,6 +134,8 @@ enum Cmd {
     Show,
     /// Open the history manager window (bulk delete/pin, stats, Klipper import).
     Manager,
+    /// Open the settings window (`qlip config` changes settings from the shell).
+    Settings,
     /// Show or change qlipd's settings (config.toml; comments are kept).
     Config {
         #[command(subcommand)]
@@ -246,9 +248,14 @@ fn edit_in_editor(text: &str) -> Result<String> {
 }
 
 fn run(cmd: Cmd) -> Result<ExitCode> {
-    // The manager shows its own "qlipd is not running" state, so it needs no connection here.
-    if matches!(cmd, Cmd::Manager) {
-        launch_ui("--manager")?;
+    // These windows show their own "qlipd is not running" state, so they need no connection here.
+    let window = match cmd {
+        Cmd::Manager => Some("--manager"),
+        Cmd::Settings => Some("--settings"),
+        _ => None,
+    };
+    if let Some(mode) = window {
+        launch_ui(mode)?;
         return Ok(ExitCode::SUCCESS);
     }
     let mut c = Client::connect()?;
@@ -420,7 +427,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 eprintln!("{} more were dropped at once by the history limits (max_age, max_entries, max_total_size)", r.expired);
             }
         }
-        Cmd::Manager => unreachable!("handled before connecting"),
+        Cmd::Manager | Cmd::Settings => unreachable!("handled before connecting"),
         Cmd::Config { cmd } => {
             let r: ConfigResult = match cmd.unwrap_or(ConfigCmd::Show) {
                 ConfigCmd::Show => c.call(method::CONFIG_GET, json!({}))?,
@@ -482,7 +489,6 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Start `qlip-ui --show` in the background: next to this binary if present, else from PATH.
 /// Start qlip-ui (the binary next to this one, else from PATH) with `mode`.
 fn launch_ui(mode: &str) -> Result<()> {
     let sibling = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("qlip-ui")));

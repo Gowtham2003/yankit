@@ -51,6 +51,7 @@ Rectangle {
                 anchors.right: parent.right
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
+                textFormat: Text.PlainText
                 text: menuItem.modelData.name
                 elide: Text.ElideRight
                 color: menuItem.current ? Theme.fgSecondaryContainer : Theme.fgSurface

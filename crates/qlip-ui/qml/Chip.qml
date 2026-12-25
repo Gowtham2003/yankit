@@ -28,6 +28,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {
+            textFormat: Text.PlainText
             text: chip.label
             color: chip.selected ? Theme.fgSelected : Theme.fgSurfaceVariant
             font.pixelSize: 13

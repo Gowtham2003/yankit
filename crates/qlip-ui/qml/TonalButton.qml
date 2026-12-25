@@ -27,6 +27,7 @@ Rectangle {
     Text {
         id: label
         anchors.centerIn: parent
+        textFormat: Text.PlainText
         text: button.text
         font.pixelSize: 13
         font.weight: Font.Medium

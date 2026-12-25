@@ -1220,6 +1220,7 @@ Item {
             Text {
                 width: parent.width
                 visible: page.editError !== ""
+                textFormat: Text.PlainText
                 text: page.editError
                 color: Theme.error
                 font.pixelSize: 12

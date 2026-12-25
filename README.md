@@ -30,6 +30,7 @@ install -Dm755 target/release/{qlipd,qlip,qlip-ui} -t ~/.local/bin
 qlipd &              # or install data/qlipd.service as a systemd user unit
 qlip toggle          # open/close the popup (starts qlip-ui on first use)
 qlip manager         # history manager window: multi-select, bulk pin/delete, stats, import
+qlip settings        # settings window
 qlip list            # recent history: ID, kind, age, preview
 qlip list -q ssh     # substring search
 qlip list -s         # only mouse selections, if you enabled them (-c: only copies)
@@ -77,6 +78,7 @@ for example on Meta+V.
 | Ctrl+P | pin / unpin |
 | Ctrl+T | add or remove tags; type `#work` in the search to find them |
 | Del (at the end of the search text) | delete entry |
+| Ctrl+, | open the settings |
 | Esc | clear the search, then close |
 
 ### Look
@@ -147,7 +149,7 @@ sync              = "off"    # "to_selection" or "both"; see below
 ```
 
 Changes apply without a restart. Change settings on the manager's settings page
-(`qlip-ui --settings`, or ⚙ in `qlip manager`; edits apply with Apply / Ctrl+S) or with
+(`qlip settings`, or ⚙ / Ctrl+, in the popup and in `qlip manager`; edits apply with Apply / Ctrl+S) or with
 `qlip config`. Both edit the file in place and keep your comments:
 
 ```sh
@@ -274,7 +276,7 @@ Scripts can only run programs, use the network or keep files if you allow it in
 capabilities = ["exec"]        # "exec": qlip.spawn, "net": qlip.http, "fs": qlip.fs
 ```
 
-The manager's Settings page (`qlip-ui --settings`) shows all scripts with their errors, and has
+The manager's Settings page (`qlip settings`) shows all scripts with their errors, and has
 buttons for these permissions.
 
 Without `fn`, a program started by `qlip.spawn` keeps running on its own; with it, the

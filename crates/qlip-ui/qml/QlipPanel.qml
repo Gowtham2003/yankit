@@ -179,6 +179,50 @@ Item {
         }
     }
 
+    function openSettings() {
+        if (preview.editing)
+            return; // closing the popup would lose the edit
+        if (clips.openSettings())
+            closeRequested();
+        else
+            errorText = clips.opError;
+    }
+
+    // Round icon button at the end of the search bar.
+    component BarButton: Rectangle {
+        id: barButton
+        property string icon
+        property bool on
+        signal clicked
+
+        anchors.verticalCenter: parent.verticalCenter
+        width: Theme.plasma ? 28 : 36
+        height: width
+        radius: Theme.pill(height)
+        color: on ? Theme.selectedColor : "transparent"
+        Behavior on color { ColorAnimation { duration: Theme.animFast } }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: Theme.fgSurface
+            opacity: buttonArea.pressed ? 0.16 : (buttonArea.containsMouse ? 0.08 : 0)
+        }
+        ThemeIcon {
+            anchors.centerIn: parent
+            icon: barButton.icon
+            size: Theme.plasma ? 16 : 20
+            color: barButton.on ? Theme.fgSelected : Theme.fgSurfaceVariant
+        }
+        MouseArea {
+            id: buttonArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: barButton.clicked()
+        }
+    }
+
     function focusSearch() {
         search.forceActiveFocus();
     }
@@ -339,6 +383,8 @@ Item {
                         panel.setFilter(panel.filters[event.key - Qt.Key_1].value);
                     } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
                         panel.cycleFilter(event.key === Qt.Key_Backtab ? -1 : 1);
+                    } else if (ctrl && event.key === Qt.Key_Comma) {
+                        panel.openSettings();
                     } else if (ctrl && event.key === Qt.Key_Space) {
                         panel.togglePreview();
                     } else if (ctrl && event.key === Qt.Key_E) {
@@ -376,40 +422,23 @@ Item {
                 font.pixelSize: 13
             }
 
-            // Preview toggle.
-            Rectangle {
+            BarButton {
                 id: previewToggle
+                anchors.right: settingsButton.left
+                anchors.rightMargin: 2
+                icon: "preview"
+                on: panel.previewShown
+                onClicked: {
+                    panel.togglePreview();
+                    panel.focusSearch();
+                }
+            }
+            BarButton {
+                id: settingsButton
                 anchors.right: parent.right
                 anchors.rightMargin: Theme.plasma ? 5 : 8
-                anchors.verticalCenter: parent.verticalCenter
-                width: Theme.plasma ? 28 : 36
-                height: width
-                radius: Theme.pill(height)
-                color: panel.previewShown ? Theme.selectedColor : "transparent"
-                Behavior on color { ColorAnimation { duration: Theme.animFast } }
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: parent.radius
-                    color: Theme.fgSurface
-                    opacity: toggleArea.pressed ? 0.16 : (toggleArea.containsMouse ? 0.08 : 0)
-                }
-                ThemeIcon {
-                    anchors.centerIn: parent
-                    icon: "preview"
-                    size: Theme.plasma ? 16 : 20
-                    color: panel.previewShown ? Theme.fgSelected : Theme.fgSurfaceVariant
-                }
-                MouseArea {
-                    id: toggleArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        panel.togglePreview();
-                        panel.focusSearch();
-                    }
-                }
+                icon: "settings"
+                onClicked: panel.openSettings()
             }
         }
 
@@ -505,6 +534,7 @@ Item {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
                     text: panel.clips.errorText !== "" ? panel.clips.errorText : (search.text !== "" ? "Try fewer or shorter words." : "Copy something and it shows up here.")
                     color: Theme.fgSurfaceVariant
                     font.pixelSize: 13
@@ -585,6 +615,7 @@ Item {
                 id: errorLabel
                 anchors.centerIn: parent
                 width: Math.min(implicitWidth, card.width - 56)
+                textFormat: Text.PlainText
                 text: panel.errorText
                 color: Theme.fgErrorContainer
                 font.pixelSize: 12

@@ -139,6 +139,7 @@ Rectangle {
         Text {
             width: parent.width
             visible: pane.item !== null && pane.item.sourceUrl !== ""
+            textFormat: Text.PlainText
             text: pane.item ? "from " + pane.item.sourceUrl : ""
             color: Theme.primary
             font.pixelSize: 12
@@ -185,6 +186,7 @@ Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
             }
             Text {
+                textFormat: Text.PlainText
                 text: pane.isColor ? pane.item.preview : ""
                 color: Theme.fgSurface
                 font.family: Theme.monoFamily
@@ -293,6 +295,7 @@ Rectangle {
             anchors.leftMargin: 12
             anchors.rightMargin: 12
             verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
             text: pane.errorText
             color: Theme.fgErrorContainer
             font.pixelSize: 12

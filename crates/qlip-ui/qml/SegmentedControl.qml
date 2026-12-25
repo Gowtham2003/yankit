@@ -66,6 +66,7 @@ Rectangle {
                     }
                     Text {
                         id: segLabel
+                        textFormat: Text.PlainText
                         text: segment.modelData.label
                         color: segment.chosen ? Theme.fgSecondaryContainer : Theme.fgSurface
                         font.pixelSize: seg.compact ? 12 : 13
