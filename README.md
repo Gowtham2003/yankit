@@ -215,6 +215,51 @@ Data lives in `~/.local/share/qlip/` (`qlip.db`, plus `blobs/` for large items).
 Clipboard content that a password manager marks as secret (`x-kde-passwordManagerHint`)
 is never stored.
 
+### Lua scripts
+
+Scripts are `*.lua` files in `~/.config/qlip/scripts/`. They can look at every new copy
+before it is saved, and add actions to the Ctrl+O menu. Start from the ones in
+[`scripts/examples`](scripts/examples):
+
+```sh
+mkdir -p ~/.config/qlip/scripts
+cp scripts/examples/strip-tracking.lua ~/.config/qlip/scripts/
+qlip config reload   # load new and changed scripts
+qlip scripts         # what is loaded, and any errors
+```
+
+```lua
+-- Runs for every copy. Change e.text, return qlip.DROP to not save it, or do nothing.
+qlip.on("capture", function(e)
+  if e.kind == "url" then e.text = qlip.url.strip_tracking(e.text) end
+end)
+
+-- Shown for matching entries. `match` is a regex or a function; leave it out for any text.
+qlip.action {
+  name  = "Pretty-print JSON",
+  match = function(e) return e:looks_like("json") end,
+  run   = function(e) qlip.set_clipboard(qlip.json.pretty(e.text)) end,
+}
+```
+
+| | |
+|---|---|
+| Entry fields | `id` (nil in capture hooks), `kind`, `text`, `mimes`, `source_url`, `created_at` (ms), `pinned` |
+| `e:looks_like(what)` | `"json"`, `"url"`, `"email"`, `"path"` or `"color"` |
+| `qlip.action` fields | `name`, `run`, and optionally `match` and `kinds` (such as `{"image"}`) |
+| `qlip.set_clipboard(text)` | in an action: save `text` as a new entry and copy it |
+| `qlip.json` | `decode`, `encode`, `pretty`, `null` |
+| `qlip.url` | `parse` (scheme, host, port, path, query, fragment), `strip_tracking` |
+| `qlip.log` | `info`, `warn`, `error` (also `print`): qlipd's log |
+
+A capture hook changes what qlip saves, not the clipboard itself: pasting right away still
+gives the original. Changed text is saved as plain text only.
+
+Scripts cannot run programs or reach files or the network. A capture hook gets 50 ms, an
+action 500 ms, and each script 64 MiB of memory. A hook that fails three times in a row is
+turned off, and so is a script that does not stop; `qlip config reload` turns them on again.
+`qlip config set scripts.enabled false` turns all scripts off.
+
 ## Development
 
 ```sh

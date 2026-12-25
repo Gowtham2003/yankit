@@ -13,6 +13,7 @@ name = "qlipd"
 path = "src/main.rs"
 
 [dependencies]
+qlip-lua.workspace = true
 qlip-proto.workspace = true
 qlip-store.workspace = true
 qlip-wayland.workspace = true

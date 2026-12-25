@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
+use qlip_lua::{Engine as ScriptEngine, Verdict};
 use qlip_proto::{
-    ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, EntrySummary, IdParams, IdsParams,
+    ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
     ImportParams, ImportResult, Kind, ListParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
-    RunActionResult, Stats, Target, UiResult, method,
+    RunActionResult, ScriptsResult, Stats, Target, UiResult, method,
 };
 use qlip_store::{InsertOutcome, RepData, Store};
 use qlip_wayland::{Capture, Event, IgnoreReason, Representation, Selection};
@@ -71,6 +72,8 @@ pub struct Daemon {
     store: Arc<Mutex<Store>>,
     settings: std::sync::RwLock<Arc<Settings>>,
     config_path: Mutex<Option<std::path::PathBuf>>,
+    /// Lua scripts; `None` if they are off or there is no config directory.
+    scripts: std::sync::RwLock<Option<Arc<ScriptEngine>>>,
     wl: Option<WaylandHandle>,
     events: broadcast::Sender<DaemonEvent>,
     rt: Mutex<Runtime>,
@@ -111,6 +114,7 @@ impl Daemon {
             store: Arc::new(Mutex::new(store)),
             settings,
             config_path: Mutex::new(None),
+            scripts: std::sync::RwLock::new(None),
             wl,
             events,
             rt: Mutex::new(Runtime::default()),
@@ -134,9 +138,22 @@ impl Daemon {
         Arc::clone(&self.settings.read().unwrap_or_else(|p| p.into_inner()))
     }
 
-    /// The config file `config.set` writes and `config.reload` reads.
+    /// The config file `config.set` writes and `config.reload` reads. Scripts
+    /// are loaded from `scripts/` next to it.
     pub fn set_config_path(&self, path: Option<std::path::PathBuf>) {
         *self.config_path.lock().unwrap() = path;
+        self.load_scripts();
+    }
+
+    /// (Re)load all Lua scripts.
+    fn load_scripts(&self) {
+        let dir = self.config_path.lock().unwrap().as_ref().and_then(|p| Some(p.parent()?.join("scripts")));
+        let engine = dir.filter(|_| self.settings().cfg.scripts.enabled).map(|d| Arc::new(ScriptEngine::new(d)));
+        *self.scripts.write().unwrap_or_else(|p| p.into_inner()) = engine;
+    }
+
+    fn scripts(&self) -> Option<Arc<ScriptEngine>> {
+        self.scripts.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     fn apply_config(&self, cfg: Config) -> Result<(), String> {
@@ -144,17 +161,22 @@ impl Daemon {
         if let Some(wl) = &self.wl {
             wl.send(Command::Options(cfg.read_options()));
         }
+        let scripts_changed = cfg.scripts != self.settings().cfg.scripts;
         *self.settings.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(Settings { cfg, actions });
+        if scripts_changed {
+            self.load_scripts();
+        }
         self.emit(DaemonEvent::ConfigChanged);
         Ok(())
     }
 
-    /// Re-read the config file (`config.reload`, SIGHUP). A bad file keeps the
-    /// current settings.
+    /// Re-read the config file and the scripts (`config.reload`, SIGHUP). A
+    /// bad config file keeps the current settings and scripts.
     pub fn reload_config(&self) -> Result<(), String> {
         let path = self.config_path.lock().unwrap().clone().ok_or("qlipd has no config file")?;
         let cfg = Config::load(&path)?;
         self.apply_config(cfg)?;
+        self.load_scripts();
         tracing::info!(path = %path.display(), "settings reloaded");
         Ok(())
     }
@@ -283,13 +305,33 @@ impl Daemon {
         if c.selection == Selection::Primary && st.cfg.history.ignore_primary {
             return;
         }
-        let entry = match ingest::prepare(&c, &st.cfg.history) {
+        let mut entry = match ingest::prepare(&c, &st.cfg.history) {
             Ok(e) => e,
             Err(skip) => {
                 tracing::debug!(?skip, selection = ?c.selection, "capture not stored");
                 return;
             }
         };
+        if let Some(scripts) = self.scripts() {
+            match scripts.capture(script_entry(&entry)).await {
+                Verdict::Keep => {}
+                Verdict::Drop => {
+                    tracing::debug!("a script dropped the capture");
+                    return;
+                }
+                // The other formats (HTML…) still hold the old text: drop them.
+                Verdict::Replace(text) => {
+                    let new = synthetic_capture(vec![("text/plain;charset=utf-8".to_owned(), text.into_bytes())]);
+                    entry = match ingest::prepare(&new, &st.cfg.history) {
+                        Ok(e) => qlip_store::NewEntry { source_url: entry.source_url, origin: entry.origin, ..e },
+                        Err(skip) => {
+                            tracing::debug!(?skip, "text changed by a script not stored");
+                            return;
+                        }
+                    };
+                }
+            }
+        }
         let is_reoffer = c.offered.iter().any(|m| m == KLIPPER_REOFFER_MIME);
         let selection = c.selection;
 
@@ -513,8 +555,17 @@ impl Daemon {
             }
             method::ACTIONS => {
                 let IdParams { id } = params(p)?;
-                let (kind, text) = self.entry_text(id).await?;
-                let actions = self.settings().actions.iter().filter(|a| a.applies(kind, text.as_deref())).map(Action::info).collect();
+                let e = self.entry(id).await?;
+                let mut actions: Vec<_> = self
+                    .settings()
+                    .actions
+                    .iter()
+                    .filter(|a| a.applies(e.summary.kind, e.text.as_deref()))
+                    .map(Action::info)
+                    .collect();
+                if let Some(scripts) = self.scripts() {
+                    actions.extend(scripts.actions(stored_entry(e)).await);
+                }
                 json(ActionsResult { actions })
             }
             method::RUN_ACTION => {
@@ -525,6 +576,12 @@ impl Daemon {
                 let ImportParams { path } = params(p)?;
                 self.import_klipper(path).await
             }
+            method::SCRIPTS => json(match self.scripts() {
+                Some(s) => {
+                    ScriptsResult { dir: Some(s.dir().to_string_lossy().into_owned()), scripts: s.status().await }
+                }
+                None => ScriptsResult::default(),
+            }),
             method::CONFIG_GET => self.config_result(),
             method::CONFIG_SET => self.set_config(params(p)?).await,
             method::CONFIG_RELOAD => {
@@ -542,10 +599,8 @@ impl Daemon {
         }
     }
 
-    /// The kind and full text of entry `id`.
-    async fn entry_text(&self, id: i64) -> Result<(Kind, Option<String>), RpcError> {
-        let e = self.db(move |s| s.get(id)).await?.ok_or_else(|| not_found(id))?;
-        Ok((e.summary.kind, e.text))
+    async fn entry(&self, id: i64) -> Result<Entry, RpcError> {
+        self.db(move |s| s.get(id)).await?.ok_or_else(|| not_found(id))
     }
 
     /// Store `text` as an entry (or bump the identical one), and copy it if `copy`.
@@ -613,7 +668,21 @@ impl Daemon {
     }
 
     async fn run_action(&self, id: i64, action_id: &str) -> RpcResult {
-        let (kind, text) = self.entry_text(id).await?;
+        let e = self.entry(id).await?;
+        if action_id.starts_with("lua:") {
+            let scripts = self.scripts().ok_or_else(|| RpcError::new(RpcError::NOT_FOUND, "scripts are off"))?;
+            tracing::info!(id, action = %action_id, "running action");
+            let copied = scripts
+                .run(action_id, stored_entry(e))
+                .await
+                .map_err(|e| RpcError::new(RpcError::ACTION_FAILED, e))?;
+            let entry = match copied {
+                Some(text) => Some(self.add_text(text, true).await?),
+                None => None,
+            };
+            return json(RunActionResult { entry });
+        }
+        let (kind, text) = (e.summary.kind, e.text);
         let st = self.settings();
         let action = st
             .actions
@@ -738,6 +807,32 @@ impl Daemon {
         }
         self.emit(DaemonEvent::EntryUpdated { entry: summary.clone() });
         json(summary)
+    }
+}
+
+/// A stored entry as scripts see it.
+fn stored_entry(e: Entry) -> qlip_lua::Entry {
+    qlip_lua::Entry {
+        id: Some(e.summary.id),
+        kind: e.summary.kind,
+        text: e.text,
+        mimes: e.mimes,
+        source_url: e.summary.source_url,
+        created_at: e.summary.created_at,
+        pinned: e.summary.pinned,
+    }
+}
+
+/// A capture about to be stored, as scripts see it.
+fn script_entry(e: &qlip_store::NewEntry) -> qlip_lua::Entry {
+    qlip_lua::Entry {
+        id: None,
+        kind: e.kind,
+        text: (e.kind != Kind::Image).then(|| e.search_text.clone()),
+        mimes: e.reps.iter().map(|(m, _)| m.clone()).collect(),
+        source_url: e.source_url.clone(),
+        created_at: now_ms(),
+        pinned: false,
     }
 }
 

@@ -12,8 +12,22 @@ pub struct Config {
     pub history: History,
     pub privacy: Privacy,
     pub ui: Ui,
+    pub scripts: Scripts,
     /// `[[actions]]`: commands offered for entries whose text matches.
     pub actions: Vec<ActionConfig>,
+}
+
+/// Lua scripts (`scripts/*.lua` next to config.toml).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Scripts {
+    pub enabled: bool,
+}
+
+impl Default for Scripts {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// How qlip-ui looks. The daemon only stores and validates these.

@@ -278,6 +278,57 @@ fn actions_list_and_run() {
 }
 
 #[test]
+fn lua_scripts() {
+    let h = Harness::new(Config::default());
+    let conf = tempfile::tempdir().unwrap();
+    let scripts = conf.path().join("scripts");
+    std::fs::create_dir(&scripts).unwrap();
+    let hook = r#"
+        qlip.on("capture", function(e)
+          if e.text == "token" then return qlip.DROP end
+          if e.kind == "url" then e.text = qlip.url.strip_tracking(e.text) end
+        end)
+        qlip.action { name = "Shout", kinds = {"text"}, run = function(e) qlip.set_clipboard(e.text:upper() .. "!") end }
+    "#;
+    std::fs::write(scripts.join("a.lua"), hook).unwrap();
+    std::fs::write(scripts.join("bad.lua"), "nope(").unwrap();
+    h.daemon.set_config_path(Some(conf.path().join("config.toml")));
+
+    h.text("token");
+    let html: &[u8] = b"<a href='https://kde.org/?utm_source=x'>KDE</a>";
+    let url: &[u8] = b"https://kde.org/?utm_source=x";
+    h.capture(Selection::Clipboard, &[("text/plain;charset=utf-8", url), ("text/html", html)]);
+    h.text("hello");
+    let mut c = h.client();
+    let all: ListResult = c.call(method::LIST, json!({})).unwrap();
+    assert_eq!(previews(&all), ["hello", "https://kde.org/"]);
+    let e: Entry = c.call(method::GET, IdParams { id: all.items[1].id }).unwrap();
+    assert_eq!(e.mimes, ["text/plain;charset=utf-8"], "no stale HTML with the old link");
+    assert_eq!(e.summary.kind, Kind::Url);
+
+    let id = all.items[0].id;
+    let r: qlip_proto::ActionsResult = c.call(method::ACTIONS, IdParams { id }).unwrap();
+    assert_eq!(r.actions.last().unwrap().name, "Shout");
+    let r: qlip_proto::RunActionResult = c.call(method::RUN_ACTION, json!({ "id": id, "action": "lua:a.lua:Shout" })).unwrap();
+    assert_eq!(r.entry.unwrap().preview, "HELLO!");
+
+    let s: qlip_proto::ScriptsResult = c.call(method::SCRIPTS, json!({})).unwrap();
+    assert_eq!(s.scripts.len(), 2);
+    assert_eq!((s.scripts[0].capture_hooks, s.scripts[0].error.as_deref()), (1, None));
+    assert!(s.scripts[1].error.is_some());
+
+    // Reloading picks up changed files; switching scripts off removes them.
+    std::fs::remove_file(scripts.join("a.lua")).unwrap();
+    let _: serde_json::Value = c.call(method::CONFIG_RELOAD, json!({})).unwrap();
+    h.text("token");
+    let all: ListResult = c.call(method::LIST, json!({})).unwrap();
+    assert_eq!(all.items[0].preview, "token");
+    let _: serde_json::Value = c.call(method::CONFIG_SET, json!({ "values": { "scripts": { "enabled": false } } })).unwrap();
+    let s: qlip_proto::ScriptsResult = c.call(method::SCRIPTS, json!({})).unwrap();
+    assert_eq!((s.dir, s.scripts.len()), (None, 0));
+}
+
+#[test]
 fn import_klipper_history3() {
     let h = Harness::new(Config::default());
     h.text("already here");

@@ -1,5 +1,6 @@
 //! Actions offered for an entry (DESIGN.md §9, Klipper's "actions"): a few
-//! built-in ones plus `[[actions]]` from config.toml. Lua actions come in M4.
+//! built-in ones plus `[[actions]]` from config.toml. Lua actions are
+//! separate (`qlip-lua`); the daemon lists them after these.
 
 use std::time::Duration;
 

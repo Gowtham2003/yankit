@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use qlip_proto::{
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PausedResult, ReadParams, ReadResult,
-    RunActionParams, RunActionResult, Stats, Target, UiResult, method,
+    RunActionParams, RunActionResult, ScriptsResult, Stats, Target, UiResult, method,
 };
 use serde_json::json;
 
@@ -104,6 +104,8 @@ enum Cmd {
         id: i64,
         action: String,
     },
+    /// List the Lua scripts, their actions and errors (`qlip config reload` reloads them).
+    Scripts,
     /// Import Klipper's history (default: ~/.local/share/klipper). Klipper's files are not changed.
     ImportKlipper {
         /// A Klipper data directory, history3.sqlite or history2.lst.
@@ -348,6 +350,29 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             let r: RunActionResult = c.call(method::RUN_ACTION, RunActionParams { id, action: found.id.clone() })?;
             if let Some(e) = r.entry {
                 eprintln!("copied {}: {}", e.id, e.preview);
+            }
+        }
+        Cmd::Scripts => {
+            let r: ScriptsResult = c.call(method::SCRIPTS, json!({}))?;
+            let Some(dir) = r.dir else {
+                eprintln!("scripts are off ([scripts] enabled = false)");
+                return Ok(ExitCode::SUCCESS);
+            };
+            if r.scripts.is_empty() {
+                eprintln!("no scripts in {dir}");
+            }
+            for s in r.scripts {
+                let mut what = Vec::new();
+                if s.capture_hooks > 0 {
+                    what.push("capture hook".to_owned());
+                }
+                if !s.actions.is_empty() {
+                    what.push(format!("actions: {}", s.actions.join(", ")));
+                }
+                if let Some(e) = s.error {
+                    what.push(format!("ERROR: {e}"));
+                }
+                println!("{}\t{}", s.name, what.join("; "));
             }
         }
         Cmd::ImportKlipper { path } => {

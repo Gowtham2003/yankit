@@ -347,6 +347,27 @@ pub struct RunActionParams {
     pub action: String,
 }
 
+/// A Lua script in the scripts directory (`scripts`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScriptInfo {
+    /// File name.
+    pub name: String,
+    /// Why the script, or its capture hooks, are off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub capture_hooks: u32,
+    /// Names of its actions.
+    pub actions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScriptsResult {
+    /// Where scripts are loaded from; `None` if scripts are off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    pub scripts: Vec<ScriptInfo>,
+}
+
 /// `config.get` / `config.set` / `config.reload` result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigResult {
@@ -446,6 +467,7 @@ pub mod method {
     pub const CONFIG_GET: &str = "config.get";
     pub const CONFIG_SET: &str = "config.set";
     pub const CONFIG_RELOAD: &str = "config.reload";
+    pub const SCRIPTS: &str = "scripts";
     pub const UI_TOGGLE: &str = "ui.toggle";
     pub const UI_SHOW: &str = "ui.show";
 }
