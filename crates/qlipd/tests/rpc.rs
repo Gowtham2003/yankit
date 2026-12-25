@@ -156,6 +156,74 @@ fn pause_retention_and_stats() {
 }
 
 #[test]
+fn add_entries_by_hand() {
+    let mut cfg = Config::default();
+    cfg.history.max_entries = 3;
+    cfg.history.max_image_size = 100;
+    cfg.history.max_text_size = 100;
+    cfg.history.ignore_images = true;
+    let h = Harness::new(cfg);
+    let mut c = h.client();
+    let mut add = |p: serde_json::Value| c.call::<qlip_proto::AddResult>(method::ADD, p);
+    let text = |t: &str| json!([{ "mime": "text/plain", "text": t }]);
+
+    // Pins and tags protect it from `max_entries` at once, also while paused.
+    let _: serde_json::Value = h.client().call(method::PAUSE, json!({})).unwrap();
+    let a = add(json!({ "reps": text("a"), "pin": true })).unwrap();
+    assert!(a.created && a.entry.pinned);
+    let b = add(json!({ "reps": text("b"), "tags": ["#Work", "x y"] })).unwrap();
+    assert_eq!(b.entry.tags, ["work", "x-y"]);
+    let plain = add(json!({ "reps": text("c") })).unwrap().entry.id;
+    add(json!({ "reps": text("d") })).unwrap();
+    let list: ListResult = h.client().call(method::LIST, json!({})).unwrap();
+    assert_eq!(previews(&list), ["d", "b", "a"], "{plain} was removed by the limit");
+    let again = add(json!({ "reps": text("b") })).unwrap();
+    assert_eq!((again.created, again.entry.id, again.entry.tags.len()), (false, b.entry.id, 2));
+
+    // With only protected entries the limit leaves no room. Say so, and do
+    // not let an edit lose the entry.
+    let _: serde_json::Value = h.client().call(method::PIN, json!({ "id": list.items[0].id })).unwrap();
+    assert!(add(json!({ "reps": text("e") })).unwrap_err().to_string().contains("full"));
+    let e = h.client().call::<EntrySummary>(method::EDIT, json!({ "id": a.entry.id, "text": "a2" })).unwrap_err();
+    assert!(e.to_string().contains("full"));
+    let list: ListResult = h.client().call(method::LIST, json!({})).unwrap();
+    assert_eq!(previews(&list), ["b", "d", "a"]);
+    let _: serde_json::Value = h.client().call(method::DELETE, json!({ "ids": [list.items[1].id] })).unwrap();
+
+    // Files and images, even if copied images are ignored.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x.png");
+    std::fs::write(&file, b"\x89PNG\r\n\x1a\nxx").unwrap();
+    let image = |p: &std::path::Path| json!({ "reps": [{ "mime": "image/png", "path": p }] });
+    assert_eq!(add(image(&file)).unwrap().entry.kind, Kind::Image);
+    let html = add(json!({ "reps": [{ "mime": "text/html", "base64": "PGI+aGk8L2I+" }] })).unwrap().entry;
+    assert_eq!((html.preview.as_str(), html.kind), ("hi", Kind::Text));
+
+    // Everything that cannot be stored whole is refused.
+    std::fs::write(&file, [0u8; 101]).unwrap();
+    let refused = [
+        (image(&file), "larger than"),
+        (image(dir.path()), "not a regular file"),
+        (image(&dir.path().join("none")), "No such file"),
+        (image(std::path::Path::new("x.png")), "not an absolute path"),
+        (json!({ "reps": [{ "mime": "text/plain", "text": "ok" }, { "mime": "text/html", "text": "x".repeat(101) }] }), "larger than"),
+        (json!({ "reps": [] }), "no text"),
+        (json!({ "reps": text("  ") }), "empty"),
+        (json!({ "reps": [{ "mime": "text/plain", "base64": "/w==" }] }), "UTF-8"),
+        (json!({ "reps": [{ "mime": "text/plain" }] }), "give one of"),
+        (json!({ "reps": [{ "mime": "text", "text": "x" }] }), "MIME"),
+        (json!({ "reps": text("x"), "tags": [""] }), "tag"),
+        (json!({ "reps": text("x"), "copy": true }), "nothing was added"),
+    ];
+    let before = h.client().call::<Stats>(method::STATS, json!({})).unwrap().entries;
+    for (p, why) in refused {
+        let e = add(p.clone()).unwrap_err().to_string();
+        assert!(e.contains(why), "{p}: {e}");
+    }
+    assert_eq!(h.client().call::<Stats>(method::STATS, json!({})).unwrap().entries, before);
+}
+
+#[test]
 fn pause_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("paused.json");

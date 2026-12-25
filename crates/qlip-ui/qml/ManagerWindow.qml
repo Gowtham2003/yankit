@@ -472,6 +472,11 @@ Window {
         onActivated: win.openTags()
     }
     Shortcut {
+        sequence: "Ctrl+N"
+        enabled: win.onHistory && !win.modal && !preview.editing
+        onActivated: preview.startNew()
+    }
+    Shortcut {
         sequence: "Ctrl+E"
         enabled: win.onHistory && !win.modal && !preview.editing && list.currentIndex >= 0
         onActivated: preview.startEdit()
@@ -528,7 +533,7 @@ Window {
             id: searchBar
             anchors.top: parent.top
             anchors.left: parent.left
-            anchors.right: settingsButton.left
+            anchors.right: newButton.left
             anchors.margins: Theme.margin
             anchors.rightMargin: 8
             height: Theme.toolbarHeight
@@ -603,6 +608,40 @@ Window {
                 text: win.clips.connected ? win.count(win.clips.total) + (win.clips.total === 1 ? " entry" : " entries") + (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? " match" : "") : ""
                 color: Theme.fgSurfaceVariant
                 font.pixelSize: 13
+            }
+        }
+
+        // New entry button.
+        Rectangle {
+            id: newButton
+            anchors.top: parent.top
+            anchors.right: settingsButton.left
+            anchors.margins: Theme.margin
+            anchors.rightMargin: 8
+            width: Theme.toolbarHeight
+            height: width
+            radius: Theme.pill(height)
+            visible: win.onHistory
+            color: Theme.glass ? Theme.toolColor : Theme.surfaceContainerHigh
+            border.width: Theme.frameWidth
+            border.color: newArea.containsMouse ? Theme.primary : Theme.frameColor
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                color: Theme.fgSurface
+                opacity: newArea.pressed ? 0.12 : (newArea.containsMouse ? 0.08 : 0)
+            }
+            ThemeIcon {
+                anchors.centerIn: parent
+                icon: "add"
+                size: Theme.plasma ? 16 : 20
+            }
+            MouseArea {
+                id: newArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: preview.startNew()
             }
         }
 
@@ -1059,6 +1098,11 @@ Window {
             }
             onActionsRequested: win.openActions()
             onFocusRequested: list.forceActiveFocus()
+            onCreated: (newRow, copied) => {
+                if (newRow >= 0)
+                    win.selectRow(newRow, 0);
+                win.report(true, copied ? "Added and copied the entry" : "Added the entry");
+            }
             onEdited: newRow => {
                 if (newRow >= 0)
                     win.selectRow(newRow, 0);

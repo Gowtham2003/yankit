@@ -27,6 +27,16 @@ Item {
         previewShown = !previewShown;
     }
 
+    // ---------------------------------------------------------- new entry
+    property bool previewWasHidden: false
+    function newEntry() {
+        if (preview.editing)
+            return;
+        previewWasHidden = !previewShown;
+        previewShown = true;
+        preview.startNew();
+    }
+
     // ---------------------------------------------------------- actions menu
     property bool menuOpen: false
     property var actionList: []
@@ -267,7 +277,10 @@ Item {
         opacity: Theme.scrimOpacity * card.opacity
         MouseArea {
             anchors.fill: parent
-            onClicked: panel.closeRequested()
+            onClicked: {
+                if (!preview.editing) // a stray click must not lose the text
+                    panel.closeRequested();
+            }
         }
     }
 
@@ -389,6 +402,8 @@ Item {
                         panel.setFilter(panel.filters[event.key - Qt.Key_1].value);
                     } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
                         panel.cycleFilter(event.key === Qt.Key_Backtab ? -1 : 1);
+                    } else if (ctrl && event.key === Qt.Key_N) {
+                        panel.newEntry();
                     } else if (ctrl && event.key === Qt.Key_Comma) {
                         panel.openSettings();
                     } else if (ctrl && event.key === Qt.Key_Space) {
@@ -593,6 +608,20 @@ Item {
             }
             onActionsRequested: panel.openActions()
             onFocusRequested: panel.focusSearch()
+            onCreatingChanged: {
+                if (!creating && panel.previewWasHidden) {
+                    panel.previewShown = false;
+                    panel.previewWasHidden = false;
+                }
+            }
+            onCreated: (newRow, copied) => {
+                if (copied) {
+                    panel.closeRequested();
+                    return;
+                }
+                list.currentIndex = newRow >= 0 ? newRow : panel.clips.firstRow();
+                list.positionViewAtIndex(Math.max(list.currentIndex, 0), ListView.Contain);
+            }
             onEdited: newRow => {
                 list.currentIndex = newRow >= 0 ? newRow : panel.clips.firstRow();
                 list.positionViewAtIndex(Math.max(list.currentIndex, 0), ListView.Contain);
@@ -653,11 +682,12 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             maxWidth: card.width - 32
             visible: panel.errorText === ""
-            hints: preview.editing ? [["Ctrl+S", "save"], ["Esc", "cancel"]]
+            hints: preview.creating ? [["Ctrl+S", "save"], ["Ctrl enter", "save and copy"], ["Esc", "cancel"]]
+                : preview.editing ? [["Ctrl+S", "save"], ["Esc", "cancel"]]
                 : panel.menuOpen ? [["updown", "choose"], ["enter", "run"], ["Esc", "back"]]
                 : panel.tagsOpen ? [["enter", "add"], ["Esc", "done"]]
-                : panel.previewShown ? [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["shift enter", "to selection"], ["Esc", "close"]]
-                : [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+1–9", "quick copy"], ["shift enter", "to selection"]]
+                : panel.previewShown ? [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["shift enter", "to selection"], ["Esc", "close"]]
+                : [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Ctrl+1–9", "quick copy"], ["shift enter", "to selection"]]
         }
     }
 }

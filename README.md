@@ -47,6 +47,8 @@ qlip edit 42 --text 'new text'   # or set it directly; `--text -` reads stdin
 qlip actions 42      # actions that apply to entry 42 (ID and name)
 qlip run 42 'Join lines'         # run one, by ID or name
 qlip import-klipper  # import Klipper's history (see below)
+qlip add "some text"   # add an entry yourself; or pipe into it, or no text for $EDITOR
+qlip add --file a.png --pin --tag work   # --copy also puts it on the clipboard
 qlip pause / qlip resume   # a pause also survives a restart
 qlip pause --for 10m       # resumes by itself
 qlip stats
@@ -80,6 +82,7 @@ for example on Meta+V.
 | Ctrl+P | pin / unpin |
 | Ctrl+T | add or remove tags; type `#work` in the search to find them |
 | Del (at the end of the search text) | delete entry |
+| Ctrl+N | write a new entry (Ctrl+S saves, Ctrl+Enter saves and copies) |
 | Ctrl+, | open the settings |
 | Esc | clear the search, then close |
 

@@ -15,6 +15,7 @@ Rectangle {
     signal deleteRequested
     signal actionsRequested
     signal focusRequested // give keyboard focus back to the search field
+    signal created(int newRow, bool copied) // a new entry was added
     signal edited(int newRow) // the entry was replaced; newRow is -1 if hidden
 
     readonly property string kind: item ? item.kind : ""
@@ -30,6 +31,8 @@ Rectangle {
     }
 
     property bool editing: false
+    property bool creating: false // editing a new entry, not the selected one
+    readonly property bool active: item !== null || creating
     property bool qrVisible: false
     property string errorText: ""
     readonly property bool showQr: qrVisible && hasText && !editing
@@ -45,7 +48,8 @@ Rectangle {
         if (id === shownId)
             return;
         shownId = id;
-        reset(false);
+        if (!creating) // keep what is being written when the list changes
+            reset(false);
     }
 
     function reset(all) {
@@ -67,8 +71,36 @@ Rectangle {
         textView.forceActiveFocus();
     }
 
+    // Write a new entry; also works with an empty history.
+    function startNew() {
+        if (editing)
+            return;
+        errorText = "";
+        creating = true;
+        editing = true;
+        textView.text = "";
+        flick.contentY = 0;
+        textView.forceActiveFocus();
+    }
+
+    function saveNew(copy) {
+        if (textView.text.trim() === "") {
+            cancelEdit();
+            return;
+        }
+        const newRow = clips.addText(textView.text, copy);
+        if (newRow === -2) {
+            errorText = clips.opError || "Could not add the entry";
+            return;
+        }
+        stopEdit();
+        created(newRow, copy);
+        focusRequested();
+    }
+
     function stopEdit() {
         editing = false;
+        creating = false;
         textView.text = Qt.binding(() => pane.fullText);
     }
 
@@ -81,6 +113,10 @@ Rectangle {
     function saveEdit() {
         if (!editing)
             return;
+        if (creating) {
+            saveNew(false);
+            return;
+        }
         const text = textView.text;
         if (text === clips.fullText(row)) {
             cancelEdit(); // unchanged
@@ -113,10 +149,10 @@ Rectangle {
         anchors.right: parent.right
         anchors.margins: 16
         spacing: 4
-        visible: pane.item !== null
+        visible: pane.active
 
         Text {
-            text: pane.item ? ({
+            text: pane.creating ? "New entry" : pane.item ? ({
                     "text": "Text",
                     "url": "Link",
                     "code": "Code",
@@ -131,6 +167,7 @@ Rectangle {
         }
         Text {
             width: parent.width
+            visible: !pane.creating
             text: pane.item ? [pane.item.sizeText, (pane.item.age === "now" ? "just now" : pane.item.age + " ago"), pane.item.uses > 0 ? "copied " + (pane.item.uses + 1) + "×" : ""].filter(s => s).join("  ·  ") : ""
             color: Theme.fgSurfaceVariant
             font.pixelSize: 12
@@ -138,7 +175,7 @@ Rectangle {
         }
         Text {
             width: parent.width
-            visible: pane.item !== null && pane.item.sourceUrl !== ""
+            visible: !pane.creating && pane.item !== null && pane.item.sourceUrl !== ""
             textFormat: Text.PlainText
             text: pane.item ? "from " + pane.item.sourceUrl : ""
             color: Theme.primary
@@ -159,12 +196,12 @@ Rectangle {
         border.width: pane.editing ? Theme.focusWidth : Theme.frameWidth
         border.color: pane.editing ? Theme.primary : Theme.frameColor
         clip: true
-        visible: pane.item !== null
+        visible: pane.active
 
         Image {
             anchors.fill: parent
             anchors.margins: 8
-            visible: pane.kind === "image" && !pane.showQr
+            visible: pane.kind === "image" && !pane.showQr && !pane.creating
             source: pane.kind === "image" ? pane.clips.imageSource(pane.row) : ""
             fillMode: Image.PreserveAspectFit
             asynchronous: true
@@ -199,7 +236,7 @@ Rectangle {
             id: flick
             anchors.fill: parent
             anchors.margins: 12
-            visible: pane.hasText && (!pane.isColor || pane.editing) && !pane.showQr
+            visible: pane.creating || pane.hasText && (!pane.isColor || pane.editing) && !pane.showQr
             contentWidth: width
             contentHeight: textView.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
@@ -227,7 +264,7 @@ Rectangle {
                 selectionColor: Theme.primaryContainer
                 selectedTextColor: Theme.fgPrimaryContainer
                 font.pixelSize: 13
-                font.family: pane.kind === "code" || pane.kind === "files" ? Theme.monoFamily : Qt.application.font.family
+                font.family: !pane.creating && (pane.kind === "code" || pane.kind === "files") ? Theme.monoFamily : Qt.application.font.family
 
                 Keys.onPressed: event => {
                     if (!pane.editing)
@@ -235,6 +272,8 @@ Rectangle {
                     const ctrl = event.modifiers & Qt.ControlModifier;
                     if (event.key === Qt.Key_Escape) {
                         pane.cancelEdit();
+                    } else if (ctrl && pane.creating && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                        pane.saveNew(true);
                     } else if (ctrl && (event.key === Qt.Key_S || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                         pane.saveEdit();
                     } else {
@@ -284,7 +323,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: 12
-        visible: pane.errorText !== "" && pane.item !== null
+        visible: pane.errorText !== "" && pane.active
         height: errorLabel.implicitHeight + 16
         radius: Theme.radiusSmall
         color: Theme.errorContainer
@@ -311,7 +350,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.margins: 12
         spacing: 8
-        visible: pane.item !== null
+        visible: pane.active
 
         Row {
             anchors.right: parent.right
@@ -363,6 +402,11 @@ Rectangle {
                 onClicked: pane.cancelEdit()
             }
             TonalButton {
+                text: "Save and copy"
+                visible: pane.creating
+                onClicked: pane.saveNew(true)
+            }
+            TonalButton {
                 text: "Save"
                 filled: true
                 onClicked: pane.saveEdit()
@@ -372,7 +416,7 @@ Rectangle {
 
     Text {
         anchors.centerIn: parent
-        visible: pane.item === null
+        visible: !pane.active
         text: "Nothing selected"
         color: Theme.fgSurfaceVariant
         font.pixelSize: 13

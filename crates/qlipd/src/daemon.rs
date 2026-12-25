@@ -7,6 +7,7 @@ use std::time::Duration;
 use base64::Engine;
 use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
 use qlip_proto::{
+    AddParams, AddRep, AddResult,
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
     ImportParams, ImportResult, Kind, ListParams, PauseParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
     RunActionResult, ScriptsResult, Stats, Target, UiResult, method, TagParams, TagsResult,
@@ -105,6 +106,45 @@ fn json(v: impl Serialize) -> RpcResult {
 
 fn not_found(id: i64) -> RpcError {
     RpcError::new(RpcError::NOT_FOUND, format!("no entry with id {id}"))
+}
+
+/// The data of one format given to `add`, checked against the size limits.
+fn read_rep(r: AddRep, limits: &crate::config::History) -> Result<(String, Vec<u8>), String> {
+    let mime = r.mime.trim();
+    if !mime.contains('/') || mime.len() > 200 || mime.contains(char::is_control) {
+        return Err(format!("{mime:?} is not a MIME type"));
+    }
+    let mime = if mime == "text/plain" { "text/plain;charset=utf-8" } else { mime }.to_owned();
+    let limit = if mime.starts_with("image/") { limits.max_image_size } else { limits.max_text_size };
+    let too_large = || format!("{mime} is larger than {} bytes, the limit in the settings", limit);
+    let data = match (r.text, r.base64, r.path) {
+        (Some(t), None, None) => t.into_bytes(),
+        (None, Some(b), None) => {
+            base64::engine::general_purpose::STANDARD.decode(b).map_err(|e| format!("{mime}: bad base64: {e}"))?
+        }
+        (None, None, Some(path)) => {
+            use std::io::Read;
+            let err = |e: std::io::Error| format!("{path}: {e}");
+            if !path.starts_with('/') {
+                return Err(format!("{path}: not an absolute path"));
+            }
+            // Checked before opening, as opening a pipe would block.
+            if !std::fs::metadata(&path).map_err(err)?.is_file() {
+                return Err(format!("{path}: not a regular file"));
+            }
+            let mut data = Vec::new();
+            std::fs::File::open(&path).map_err(err)?.take(limit.saturating_add(1)).read_to_end(&mut data).map_err(err)?;
+            data
+        }
+        _ => return Err(format!("{mime}: give one of text, base64 and path")),
+    };
+    if data.len() as u64 > limit {
+        return Err(too_large());
+    }
+    if mime.starts_with("text/plain") && std::str::from_utf8(&data).is_err() {
+        return Err("the text is not UTF-8".into());
+    }
+    Ok((mime, data))
 }
 
 impl Daemon {
@@ -669,6 +709,7 @@ impl Daemon {
                 self.set_paused(None);
                 json(PausedResult { paused: false, until: None })
             }
+            method::ADD => json(self.add(params(p)?).await?),
             method::EDIT => {
                 let EditParams { id, text } = params(p)?;
                 self.edit(id, text).await
@@ -741,35 +782,96 @@ impl Daemon {
     }
 
     async fn add_reps(&self, reps: Vec<(String, Vec<u8>)>, copy: bool) -> Result<EntrySummary, RpcError> {
+        let hist = self.settings().cfg.history.clone();
+        Ok(self.store_new(reps, hist, Vec::new(), false, copy).await?.entry)
+    }
+
+    /// `add`: an entry the user made. Unlike a capture it is stored while
+    /// paused and with `ignore_images`, and never in part.
+    async fn add(&self, p: AddParams) -> Result<AddResult, RpcError> {
+        let invalid = |m: String| RpcError::new(RpcError::INVALID_PARAMS, m);
+        let mut tags = Vec::new();
+        for t in &p.tags {
+            tags.push(qlip_proto::normalize_tag(t).ok_or_else(|| invalid("a tag needs 1 to 40 characters".into()))?);
+        }
+        if p.copy && self.wl.is_none() {
+            return Err(RpcError::new(RpcError::NO_CLIPBOARD, "no clipboard access; nothing was added"));
+        }
+        let mut hist = self.settings().cfg.history.clone();
+        hist.ignore_images = false;
+        let limits = hist.clone();
+        let reps = tokio::task::spawn_blocking(move || p.reps.into_iter().map(|r| read_rep(r, &limits)).collect::<Result<Vec<_>, _>>())
+            .await
+            .map_err(internal)?
+            .map_err(invalid)?;
+        if !p.copy {
+            // If the clipboard is emptied before anything is copied, the newest
+            // entry is offered. That must not become this one.
+            let known = self.rt.lock().unwrap().clipboard_entry;
+            if known.is_none() {
+                let newest = self.db(|s| s.newest()).await?;
+                self.rt.lock().unwrap().clipboard_entry = newest;
+            }
+        }
+        self.store_new(reps, hist, tags, p.pin, p.copy).await
+    }
+
+    async fn store_new(
+        &self,
+        reps: Vec<(String, Vec<u8>)>,
+        hist: crate::config::History,
+        tags: Vec<String>,
+        pin: bool,
+        copy: bool,
+    ) -> Result<AddResult, RpcError> {
         let now = self.tick();
-        let st = self.settings();
-        let retention = st.cfg.retention();
-        let hist = st.cfg.history.clone();
+        let retention = self.settings().cfg.retention();
         let capture = synthetic_capture(reps);
         // Hashing and previewing large text happens off the async thread.
-        let (outcome, removed, reps) = self
+        let (result, removed, reps) = self
             .db(move |s| {
                 let entry = match ingest::prepare(&capture, &hist) {
                     Ok(e) => e,
                     Err(skip) => return Ok(Err(skip)),
                 };
                 let outcome = s.insert(entry, now)?;
-                Ok(Ok((outcome, s.enforce_retention(&retention, now)?, capture.reps)))
+                let created = matches!(outcome, InsertOutcome::Inserted(_));
+                let mut summary = outcome.summary().clone();
+                // Before the limits are applied: both protect the entry.
+                if pin {
+                    summary = s.set_pinned(summary.id, true)?.unwrap_or(summary);
+                }
+                for t in &tags {
+                    summary = s.set_tag(&[summary.id], t, true)?.pop().unwrap_or(summary);
+                }
+                Ok(Ok((AddResult { entry: summary, created }, s.enforce_retention(&retention, now)?, capture.reps)))
             })
             .await?
-            .map_err(|skip| RpcError::new(RpcError::INVALID_PARAMS, format!("this cannot be stored ({skip:?})")))?;
-        let summary = outcome.summary().clone();
-        match outcome {
-            InsertOutcome::Inserted(s) => self.emit(DaemonEvent::EntryAdded { entry: s }),
-            InsertOutcome::Bumped(s) => self.emit(DaemonEvent::EntryUpdated { entry: s }),
+            .map_err(|skip| {
+                let why = match skip {
+                    ingest::Skip::Whitespace => "it is empty",
+                    ingest::Skip::TooLarge => "it is larger than the limits in the settings",
+                    ingest::Skip::Nothing => "it has no text, image or files",
+                };
+                RpcError::new(RpcError::INVALID_PARAMS, format!("this cannot be stored: {why}"))
+            })?;
+        // Pinned and tagged entries alone can fill the history.
+        if !copy && removed.contains(&result.entry.id) {
+            self.emit(DaemonEvent::EntriesRemoved { ids: removed });
+            return Err(RpcError::new(
+                RpcError::INVALID_PARAMS,
+                "the history is full of pinned and tagged entries; raise its limits in the settings",
+            ));
         }
+        let entry = result.entry.clone();
+        self.emit(if result.created { DaemonEvent::EntryAdded { entry } } else { DaemonEvent::EntryUpdated { entry } });
         if !removed.is_empty() {
             self.emit(DaemonEvent::EntriesRemoved { ids: removed });
         }
         if copy && let Some(wl) = &self.wl {
-            self.set_clipboard(wl, summary.id, reps);
+            self.set_clipboard(wl, result.entry.id, reps);
         }
-        Ok(summary)
+        Ok(result)
     }
 
     /// Replace entry `id` with `text`. The new entry keeps the pin and tags, and is
@@ -784,7 +886,12 @@ impl Daemon {
         }
         let old = entry.summary;
         let was_clipboard = self.rt.lock().unwrap().clipboard_entry == Some(id);
-        let mut new = self.add_text(text, was_clipboard).await?;
+        let reps = vec![("text/plain;charset=utf-8".to_owned(), text.into_bytes())];
+        // Copied below: only once it is certain that the new entry was kept.
+        let mut new = self.add_reps(reps.clone(), false).await?;
+        if was_clipboard && let Some(wl) = &self.wl {
+            self.set_clipboard(wl, new.id, synthetic_capture(reps).reps);
+        }
         if new.id != id {
             let new_id = new.id;
             let (kept, removed) = self

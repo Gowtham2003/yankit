@@ -129,6 +129,9 @@ pub mod qobject {
         /// the message in `op_error`.
         #[qinvokable]
         fn edit(self: Pin<&mut ClipModel>, row: i32, text: &QString) -> i32;
+        /// Add a text entry, and copy it if `copy`. Returns its row like `edit`.
+        #[qinvokable]
+        fn add_text(self: Pin<&mut ClipModel>, text: &QString, copy: bool) -> i32;
         /// Actions applicable to the entry at `row`, as a JSON array of
         /// `{"id", "name"}` objects (`JSON.parse` it in QML).
         #[qinvokable]
@@ -248,6 +251,7 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
+    AddParams, AddRep, AddResult,
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin,
     PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, TagParams, TagsResult, Target,
@@ -690,6 +694,21 @@ impl qobject::ClipModel {
         match self.call::<Entry>(method::GET, IdParams { id }) {
             Ok(e) => QString::from(e.mimes.join(", ").as_str()),
             Err(_) => QString::default(),
+        }
+    }
+
+    fn add_text(mut self: Pin<&mut Self>, text: &QString, copy: bool) -> i32 {
+        let rep = AddRep { mime: "text/plain".into(), text: Some(text.to_string()), ..Default::default() };
+        match self.call::<AddResult>(method::ADD, AddParams { reps: vec![rep], copy, ..Default::default() }) {
+            Ok(r) => {
+                self.as_mut().set_op_error(QString::default());
+                self.as_mut().reload();
+                self.row_of_id(r.entry.id)
+            }
+            Err(e) => {
+                self.set_op_error(QString::from(e.to_string().as_str()));
+                -2
+            }
         }
     }
 

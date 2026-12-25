@@ -373,6 +373,39 @@ pub struct PausedResult {
     pub until: Option<i64>,
 }
 
+/// One format of a new entry. Give exactly one of `text`, `base64`, `path`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AddRep {
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
+    /// Absolute path of a file that qlipd reads (requests are limited in size).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AddParams {
+    pub reps: Vec<AddRep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub pin: bool,
+    /// Also put it on the clipboard.
+    #[serde(default)]
+    pub copy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddResult {
+    pub entry: EntrySummary,
+    /// False if the same content was in the history: that entry moved to the
+    /// top, and formats it did not have were not added.
+    pub created: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditParams {
     pub id: i64,
@@ -542,6 +575,7 @@ pub mod method {
     pub const RESUME: &str = "resume";
     pub const SUBSCRIBE: &str = "subscribe";
     pub const EDIT: &str = "edit";
+    pub const ADD: &str = "add";
     pub const ACTIONS: &str = "actions";
     pub const RUN_ACTION: &str = "run_action";
     pub const IMPORT_KLIPPER: &str = "import.klipper";

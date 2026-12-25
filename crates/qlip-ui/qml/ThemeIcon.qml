@@ -14,6 +14,7 @@ Item {
     readonly property var names: ({
             "search": ["magnifying-glass", "search"],
             "settings": ["gear-six", "configure"],
+            "add": ["plus", "list-add"],
             "back": ["arrow-left", "go-previous"],
             "up": ["arrow-up", "go-up"],
             "down": ["arrow-down", "go-down"],

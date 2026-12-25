@@ -1,11 +1,12 @@
 //! qlip: command-line client for qlipd (DESIGN.md §7).
 
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
+    AddParams, AddRep, AddResult,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
     RunActionParams, RunActionResult, ScriptsResult, Stats, TagParams, TagsResult, Target, UiResult, method,
@@ -107,6 +108,29 @@ enum Cmd {
     Clear {
         #[arg(long)]
         all: bool,
+    },
+    /// Add an entry: TEXT, a file, what is piped in, or else what you write in $VISUAL/$EDITOR.
+    ///
+    /// Prints the entry's ID. TEXT ends up in your shell history and is visible to other
+    /// programs while this runs, so use a pipe or the editor for secrets.
+    Add {
+        /// The text; `-` reads it from stdin.
+        text: Option<String>,
+        /// Add a text or image file.
+        #[arg(short, long, conflicts_with = "text")]
+        file: Option<std::path::PathBuf>,
+        /// The MIME type, such as text/html (default: plain text or the image's type).
+        #[arg(long = "type", value_name = "MIME")]
+        mime: Option<String>,
+        /// Tag it (can be repeated).
+        #[arg(short, long)]
+        tag: Vec<String>,
+        /// Pin it.
+        #[arg(short, long)]
+        pin: bool,
+        /// Also put it on the clipboard.
+        #[arg(short, long)]
+        copy: bool,
     },
     /// Change an entry's text in $VISUAL/$EDITOR, or set it with --text.
     Edit {
@@ -254,6 +278,70 @@ fn edit_in_editor(text: &str) -> Result<String> {
     Ok(result?)
 }
 
+/// The type of an image by its first bytes.
+fn image_type(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'B', b'M', ..] if std::str::from_utf8(data).is_err() => Some("image/bmp"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// What `qlip add` should store. `None`: nothing was given.
+fn new_rep(text: Option<String>, file: Option<std::path::PathBuf>, mime: Option<String>) -> Result<Option<AddRep>> {
+    const PLAIN: &str = "text/plain";
+    if let Some(file) = file {
+        let path = std::path::absolute(&file)?;
+        if !std::fs::metadata(&path).map_err(|e| format!("{}: {e}", file.display()))?.is_file() {
+            return Err(format!("{}: not a regular file", file.display()).into());
+        }
+        let mime = match mime {
+            Some(m) => m,
+            None => {
+                let mut start = Vec::new();
+                std::fs::File::open(&path)?.take(64).read_to_end(&mut start)?;
+                image_type(&start).unwrap_or(PLAIN).to_owned() // qlipd refuses what is not text
+            }
+        };
+        let path = path.to_str().ok_or("the file name is not UTF-8")?.to_owned();
+        return Ok(Some(AddRep { mime, path: Some(path), ..Default::default() }));
+    }
+    let data = match text {
+        Some(t) if t != "-" => return Ok(Some(AddRep { mime: mime.unwrap_or(PLAIN.into()), text: Some(t), ..Default::default() })),
+        None if std::io::stdin().is_terminal() => edit_in_editor("")?.into_bytes(),
+        _ => {
+            let mut data = Vec::new();
+            std::io::stdin().lock().read_to_end(&mut data)?;
+            data
+        }
+    };
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let mime = mime.unwrap_or_else(|| image_type(&data).unwrap_or(PLAIN).into());
+    let rep = match String::from_utf8(data) {
+        Ok(mut t) => {
+            // Commands and editors end their output with a newline.
+            if mime.starts_with("text/") && t.ends_with('\n') {
+                t.pop();
+                if t.ends_with('\r') {
+                    t.pop();
+                }
+            }
+            AddRep { mime, text: Some(t), ..Default::default() }
+        }
+        Err(_) if mime == PLAIN => return Err("this is neither text nor a known image; give its --type".into()),
+        Err(e) => {
+            let base64 = Some(base64::engine::general_purpose::STANDARD.encode(e.as_bytes()));
+            AddRep { mime, base64, ..Default::default() }
+        }
+    };
+    Ok(Some(rep))
+}
+
 fn run(cmd: Cmd) -> Result<ExitCode> {
     // These windows show their own "qlipd is not running" state, so they need no connection here.
     let window = match cmd {
@@ -353,6 +441,17 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
         Cmd::Clear { all } => {
             let r: CountResult = c.call(method::CLEAR, json!({ "keep_pinned": !all }))?;
             eprintln!("deleted {}", r.count);
+        }
+        Cmd::Add { text, file, mime, tag, pin, copy } => {
+            let Some(rep) = new_rep(text, file, mime)? else {
+                eprintln!("nothing to add");
+                return Ok(ExitCode::FAILURE);
+            };
+            let r: AddResult = c.call(method::ADD, AddParams { reps: vec![rep], tags: tag, pin, copy })?;
+            if !r.created {
+                eprintln!("already in the history; moved to the top");
+            }
+            println!("{}", r.entry.id);
         }
         Cmd::Edit { id, text } => {
             let text = match text {
