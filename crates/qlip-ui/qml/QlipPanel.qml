@@ -658,7 +658,7 @@ Item {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: !panel.clips.connected ? "Can't reach qlipd" : (search.text !== "" || panel.clips.kindFilter !== "" || panel.clips.tagFilter !== "" ? "No matches" : "Nothing copied yet")
+                    text: !panel.clips.connected ? "Can't reach qlipd" : panel.clips.locked ? "The history is locked" : (search.text !== "" || panel.clips.kindFilter !== "" || panel.clips.tagFilter !== "" ? "No matches" : "Nothing copied yet")
                     color: Theme.fgSurface
                     font.pixelSize: 16
                     font.weight: Font.Medium
@@ -671,6 +671,13 @@ Item {
                     text: panel.clips.errorText !== "" ? panel.clips.errorText : (search.text !== "" ? (panel.clips.regex ? "No entry matches this expression." : "Try fewer or shorter words.") : "Copy something and it shows up here.")
                     color: Theme.fgSurfaceVariant
                     font.pixelSize: 13
+                }
+                TonalButton {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: panel.clips.locked
+                    text: "Unlock"
+                    filled: true
+                    onClicked: panel.clips.encryption("unlock", "")
                 }
             }
         }

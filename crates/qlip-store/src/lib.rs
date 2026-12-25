@@ -5,7 +5,12 @@
 //! Timestamps are Unix milliseconds supplied by the caller (testable, monotonic
 //! enough for ordering).
 
+mod active;
+mod crypt;
 mod pattern;
+
+pub use active::Active;
+pub use crypt::Key;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -40,6 +45,14 @@ pub enum Error {
     FutureSchema(i64),
     #[error("{0}")]
     Pattern(String),
+    #[error("the history is encrypted and needs its key")]
+    Locked,
+    #[error("this is not the key of the history")]
+    WrongKey,
+    #[error("this is not a complete recovery key; check it for typing mistakes")]
+    BadRecoveryKey,
+    #[error("{0}")]
+    Damaged(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -102,6 +115,8 @@ pub struct StoreStats {
 pub struct Store {
     conn: Connection,
     blob_dir: PathBuf,
+    /// Encrypts the blobs; `None` if this history is not encrypted.
+    key: Option<Key>,
     /// The last regex search, so that its later pages neither repeat nor skip
     /// entries: its parameters (without the page), its hits, if incomplete.
     found: RefCell<Option<(ListParams, Vec<i64>, bool)>>,
@@ -151,24 +166,46 @@ const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/p
 impl Store {
     /// Open (creating if needed) `dir/qlip.db` and `dir/blobs/`.
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_with(dir, None)
+    }
+
+    fn open_with(dir: &Path, key: Option<&Key>) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         set_private(dir);
-        let conn = Connection::open(dir.join("qlip.db"))?;
-        Self::init(conn, dir.join("blobs"))
+        let path = dir.join("qlip.db");
+        let conn = Connection::open(&path)?;
+        if let Some(key) = key {
+            // It would write to the standard error output by itself.
+            conn.pragma_update(None, "cipher_log_level", "NONE")?;
+            conn.pragma_update(None, "key", key.sql().as_str())?;
+        }
+        // The first access is what notices a wrong key or a damaged file.
+        match conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())) {
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+                return Err(Error::Damaged(format!("{} is damaged or encrypted with another key", path.display())));
+            }
+            r => r?,
+        }
+        Self::init(conn, dir.join("blobs"), key.cloned())
+    }
+
+    pub fn encrypted(&self) -> bool {
+        self.key.is_some()
     }
 
     /// In-memory database with blobs in `blob_dir` (tests, benchmarks).
     pub fn open_in_memory(blob_dir: &Path) -> Result<Self> {
-        Self::init(Connection::open_in_memory()?, blob_dir.to_path_buf())
+        Self::init(Connection::open_in_memory()?, blob_dir.to_path_buf(), None)
     }
 
-    fn init(conn: Connection, blob_dir: PathBuf) -> Result<Self> {
+    fn init(conn: Connection, blob_dir: PathBuf, key: Option<Key>) -> Result<Self> {
         std::fs::create_dir_all(&blob_dir)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?; // no readable text in temporary files
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let store = Self { conn, blob_dir, found: RefCell::new(None) };
+        let store = Self { conn, blob_dir, key, found: RefCell::new(None) };
         store.migrate()?;
         Ok(store)
     }
@@ -604,11 +641,13 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        Ok(row.map(|(data, blob)| match (data, blob) {
-            (_, Some(hash)) => RepData::File(self.blob_path(&hash)),
-            (Some(data), None) => RepData::Inline(data),
-            (None, None) => RepData::Inline(Vec::new()),
-        }))
+        row.map(|(data, blob)| match (data, blob) {
+            (_, Some(hash)) if self.key.is_some() => self.read_blob(&hash).map(RepData::Inline),
+            (_, Some(hash)) => Ok(RepData::File(self.blob_path(&hash))),
+            (Some(data), None) => Ok(RepData::Inline(data)),
+            (None, None) => Ok(RepData::Inline(Vec::new())),
+        })
+        .transpose()
     }
 
     /// One representation's bytes.
@@ -798,7 +837,12 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let page_count: i64 = self.conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
-        let page_size: i64 = self.conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+        let page_size: Value = self.conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+        let page_size = match page_size {
+            Value::Integer(n) => n,
+            Value::Text(t) => t.parse().unwrap_or(4096), // SQLCipher answers this way
+            _ => 4096,
+        };
         Ok(StoreStats {
             entries: entries as u64,
             pinned: pinned as u64,
@@ -820,14 +864,28 @@ impl Store {
         self.blob_dir.join(&hash[..2]).join(hash)
     }
 
+    fn read_blob(&self, hash: &str) -> Result<Vec<u8>> {
+        let file = std::fs::read(self.blob_path(hash))?;
+        match &self.key {
+            Some(key) => key.open(hash, &file),
+            None => Ok(file),
+        }
+    }
+
     fn write_blob(&self, data: &[u8]) -> Result<String> {
-        let hash = blake3::hash(data).to_hex().to_string();
+        let hash = match &self.key {
+            Some(key) => key.blob_name(data),
+            None => blake3::hash(data).to_hex().to_string(),
+        };
         let path = self.blob_path(&hash);
         if !path.exists() {
             let dir = path.parent().expect("blob path has a parent");
             std::fs::create_dir_all(dir)?;
             let tmp = dir.join(format!(".{hash}.tmp"));
-            std::fs::write(&tmp, data)?;
+            match &self.key {
+                Some(key) => std::fs::write(&tmp, key.seal(&hash, data)?)?,
+                None => std::fs::write(&tmp, data)?,
+            }
             std::fs::rename(&tmp, &path)?;
         }
         Ok(hash)
@@ -873,5 +931,7 @@ fn set_private(dir: &Path) {
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
 }
 
+#[cfg(test)]
+mod crypt_tests;
 #[cfg(test)]
 mod tests;

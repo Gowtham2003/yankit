@@ -36,6 +36,8 @@ pub mod qobject {
         #[qproperty(QString, kind_filter)]
         #[qproperty(i32, total)]
         #[qproperty(bool, connected)]
+        /// The history is encrypted and waits for its key.
+        #[qproperty(bool, locked)]
         #[qproperty(QString, error_text)]
         #[qproperty(bool, start_visible)]
         /// Message of the last failed edit / action (empty after a success).
@@ -232,6 +234,11 @@ pub mod qobject {
         /// was not pasted, or empty.
         #[qinvokable]
         fn paste(self: &ClipModel, id: i64) -> QString;
+        /// Call `encryption.<what>`: status, prepare, enable, disable, unlock.
+        /// The answer comes as `encryption_reply`, since the password store
+        /// may wait for its owner.
+        #[qinvokable]
+        fn encryption(self: &ClipModel, what: &QString, recovery_key: &QString);
         /// The key that opens the popup, as a `ShortcutResult` JSON object or
         /// `{"error": "..."}`.
         #[qinvokable]
@@ -259,6 +266,12 @@ pub mod qobject {
         /// Lua scripts were loaded, or one was turned off (`scripts_changed`).
         #[qsignal]
         fn scripts_changed(self: Pin<&mut ClipModel>);
+        /// The history was unlocked, or encryption was switched.
+        #[qsignal]
+        fn encryption_changed(self: Pin<&mut ClipModel>);
+        /// The answer to `encryption(what, …)`: the daemon's, or `{"error"}`.
+        #[qsignal]
+        fn encryption_reply(self: Pin<&mut ClipModel>, what: QString, reply: QString);
         /// qlipd's settings changed (`config_changed`, from any client).
         #[qsignal]
         fn config_changed(self: Pin<&mut ClipModel>);
@@ -321,6 +334,7 @@ pub struct ClipModelRust {
     kind_filter: QString,
     total: i32,
     connected: bool,
+    locked: bool,
     error_text: QString,
     start_visible: bool,
     op_error: QString,
@@ -358,6 +372,7 @@ impl Default for ClipModelRust {
             kind_filter: QString::default(),
             total: 0,
             connected: false,
+            locked: false,
             error_text: QString::default(),
             start_visible: std::env::args().any(|a| a == "--show"),
             op_error: QString::default(),
@@ -658,6 +673,7 @@ impl qobject::ClipModel {
                 unsafe { self.as_mut().end_reset_model() };
                 self.as_mut().set_counts(pin_rows, pins.total as i32, recent_total);
                 self.as_mut().set_connected(true);
+                self.as_mut().set_locked(false);
                 self.as_mut().set_error_text(QString::default());
             }
             Err(e) => {
@@ -688,8 +704,10 @@ impl qobject::ClipModel {
     fn set_failure(mut self: Pin<&mut Self>, e: &ClientError) {
         let connected = !matches!(e, ClientError::Connect(..) | ClientError::Io(_));
         self.as_mut().set_connected(connected);
+        self.as_mut().set_locked(matches!(e, ClientError::Rpc(e) if e.code == qlip_proto::RpcError::LOCKED));
         let text = match e {
             ClientError::Connect(..) => "qlipd is not running. Start it with: qlipd &".to_owned(),
+            ClientError::Rpc(e) if e.code == qlip_proto::RpcError::LOCKED => "It opens by itself once your password store is unlocked. New copies are kept until then.".to_owned(),
             e => e.to_string(),
         };
         self.set_error_text(QString::from(text.as_str()));
@@ -899,6 +917,12 @@ impl qobject::ClipModel {
                 self.images.borrow_mut().clear();
                 self.as_mut().reload();
                 self.history_touched();
+            }
+            "encryption_changed" => {
+                self.images.borrow_mut().clear();
+                self.as_mut().reload();
+                self.as_mut().history_touched();
+                self.encryption_changed();
             }
             "paused_changed" => {
                 if let Some(p) = n.params["paused"].as_bool() {
@@ -1235,6 +1259,20 @@ impl qobject::ClipModel {
             Err(e) => e.to_string(),
         };
         QString::from(why.as_str())
+    }
+
+    fn encryption(&self, what: &QString, recovery_key: &QString) {
+        let (qt, what, key) = (self.qt_thread(), what.to_string(), recovery_key.to_string());
+        std::thread::spawn(move || {
+            let params = if key.is_empty() { serde_json::json!({}) } else { serde_json::json!({ "recovery_key": key }) };
+            let reply = Client::connect().and_then(|mut c| c.call::<serde_json::Value>(&format!("encryption.{what}"), params));
+            let reply = match reply {
+                Ok(v) => v,
+                Err(ClientError::Rpc(e)) => serde_json::json!({ "error": e.message }),
+                Err(e) => serde_json::json!({ "error": e.to_string() }),
+            };
+            let _ = qt.queue(move |m| m.encryption_reply(QString::from(what.as_str()), json_qs(&reply)));
+        });
     }
 
     fn shortcut_get(&self) -> QString {

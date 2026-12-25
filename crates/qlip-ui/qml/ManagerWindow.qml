@@ -1088,14 +1088,14 @@ Window {
                     width: Math.min(parent.width - 48, 420)
                     ThemeIcon {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        icon: !win.clips.connected ? "warning" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? "search" : "empty")
+                        icon: !win.clips.connected || win.clips.locked ? "warning" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? "search" : "empty")
                         size: 48
                     }
                     Text {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
-                        text: !win.clips.connected ? "qlipd is not running" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? "No matches" : "Nothing copied yet")
+                        text: !win.clips.connected ? "qlipd is not running" : win.clips.locked ? "The history is locked" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? "No matches" : "Nothing copied yet")
                         color: Theme.fgSurface
                         font.pixelSize: 18
                         font.weight: Font.Medium
@@ -1104,7 +1104,7 @@ Window {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
-                        text: !win.clips.connected ? "Start it with “qlipd &” (or enable its systemd user service). This window reconnects automatically." : (search.text !== "" ? "Try fewer or shorter words." : "Copied text, links, images and files show up here.")
+                        text: !win.clips.connected ? "Start it with “qlipd &” (or enable its systemd user service). This window reconnects automatically." : win.clips.locked ? win.clips.errorText + " You can also unlock it in Settings, under Privacy." : (search.text !== "" ? "Try fewer or shorter words." : "Copied text, links, images and files show up here.")
                         color: Theme.fgSurfaceVariant
                         font.pixelSize: 13
                         lineHeight: 1.15

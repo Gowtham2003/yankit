@@ -27,7 +27,8 @@ Item {
 
     readonly property bool dirty: draft !== null && JSON.stringify(draft) !== JSON.stringify(original)
     readonly property bool canApply: dirty && invalidCount === 0 && clips.connected
-    readonly property bool modal: actionDialog.visible || reloadDialog.visible
+    readonly property bool modal: actionDialog.visible || reloadDialog.visible || encryptionModal
+    property bool encryptionModal // set from the form, which is loaded separately
     readonly property var h: draft ? draft.history : ({})
     readonly property var priv: draft ? draft.privacy : ({})
 
@@ -866,6 +867,17 @@ Item {
                     ToggleSwitch {
                         checked: page.priv.respect_secret_hint !== false
                         onToggled: on => page.set("privacy", "respect_secret_hint", on)
+                    }
+                }
+                SettingRow {
+                    label: "Encrypt the history"
+                    description: encryption.description
+                    EncryptionField {
+                        id: encryption
+                        onModalChanged: page.encryptionModal = modal
+                        Component.onDestruction: page.encryptionModal = false
+                        clips: page.clips
+                        dialogHost: page.dialogHost
                     }
                 }
             }

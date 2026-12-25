@@ -3,9 +3,11 @@
 pub mod actions;
 pub mod config;
 pub mod daemon;
+mod encryption;
 pub mod host;
 pub mod import;
 pub mod ingest;
+mod keyring;
 pub mod pause;
 pub mod server;
 pub mod settings;

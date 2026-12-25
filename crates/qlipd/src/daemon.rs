@@ -10,7 +10,7 @@ use qlip_proto::{
     AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus,
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
     ImportParams, ImportResult, Kind, ListParams, PauseParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
-    RunActionResult, ScriptsResult, Stats, Target, UiResult, method, TagParams, TagsResult,
+    RunActionResult, ScriptsResult, Stats, Target, UiResult, method, RecoveryKey, TagParams, TagsResult, UnlockParams,
 };
 use qlip_store::{InsertOutcome, RepData, Store};
 use qlip_wayland::{Capture, Event, IgnoreReason, Representation, Selection};
@@ -22,6 +22,7 @@ use tokio::time::Instant;
 
 use crate::actions::{self, Action, Outcome};
 use crate::config::{Config, Sync};
+use crate::encryption::{Encryption, Held, Slot, locked};
 use crate::import;
 use crate::pause::{self, Pause};
 use crate::ingest::{self, KLIPPER_REOFFER_MIME};
@@ -76,7 +77,8 @@ pub struct Daemon {
     pub ui_clients: std::sync::atomic::AtomicUsize,
     /// Last timestamp handed out; keeps recency strictly increasing.
     clock: std::sync::atomic::AtomicI64,
-    store: Arc<Mutex<Store>>,
+    pub(crate) store: Arc<Mutex<Slot>>,
+    pub(crate) encryption: Encryption,
     settings: std::sync::RwLock<Arc<Settings>>,
     config_path: Mutex<Option<std::path::PathBuf>>,
     /// Lua scripts; `None` if they are off or there is no config directory.
@@ -153,7 +155,9 @@ fn read_rep(r: AddRep, limits: &crate::config::History) -> Result<(String, Vec<u
 }
 
 impl Daemon {
-    pub fn new(store: Store, cfg: Config, wl: Option<WaylandHandle>) -> Arc<Self> {
+    /// Without a store the history is locked, see `run_unlock`.
+    pub fn new(store: impl Into<Option<Store>>, cfg: Config, wl: Option<WaylandHandle>) -> Arc<Self> {
+        let store = store.into().map_or_else(|| Slot::Locked(Held::default()), |s| Slot::Open(Box::new(s)));
         let (events, _) = broadcast::channel(256);
         let (script_requests, script_requests_rx) = mpsc::unbounded_channel();
         // main() validates the configured actions; tests may pass anything.
@@ -166,6 +170,7 @@ impl Daemon {
             clock: std::sync::atomic::AtomicI64::new(0),
             ui_clients: std::sync::atomic::AtomicUsize::new(0),
             store: Arc::new(Mutex::new(store)),
+            encryption: Encryption::default(),
             settings,
             config_path: Mutex::new(None),
             scripts: std::sync::RwLock::new(None),
@@ -230,7 +235,7 @@ impl Daemon {
 
     /// Current time in ms, strictly greater than any earlier result, so two
     /// uses within one millisecond still order correctly.
-    fn tick(&self) -> i64 {
+    pub(crate) fn tick(&self) -> i64 {
         use std::sync::atomic::Ordering;
         let now = now_ms();
         let prev = self
@@ -367,7 +372,7 @@ impl Daemon {
         self.events.subscribe()
     }
 
-    fn emit(&self, e: DaemonEvent) {
+    pub(crate) fn emit(&self, e: DaemonEvent) {
         let _ = self.events.send(e); // no subscribers is fine
     }
 
@@ -378,11 +383,14 @@ impl Daemon {
     ) -> Result<T, RpcError> {
         let store = Arc::clone(&self.store);
         tokio::task::spawn_blocking(move || {
-            let mut s = store.lock().unwrap_or_else(|p| p.into_inner());
-            f(&mut s)
+            match &mut *store.lock().unwrap_or_else(|p| p.into_inner()) {
+                Slot::Open(s) => Some(f(s)),
+                Slot::Locked(_) => None,
+            }
         })
         .await
         .map_err(internal)?
+        .ok_or_else(locked)?
         .map_err(|e| match e {
             qlip_store::Error::Pattern(m) => RpcError::new(RpcError::BAD_PATTERN, m),
             e => internal(e),
@@ -510,6 +518,10 @@ impl Daemon {
 
         let retention = st.cfg.retention();
         let now = self.tick();
+        if let Slot::Locked(held) = &mut *self.store.lock().unwrap_or_else(|p| p.into_inner()) {
+            held.push(entry, now);
+            return;
+        }
         let result = self
             .db(move |s| {
                 // Klipper re-offering something we already have is not a new copy.
@@ -777,6 +789,17 @@ impl Daemon {
                 enabled: self.settings().cfg.paste.enabled,
                 unsupported: keyboard().await.err(),
             }),
+            method::ENCRYPTION_STATUS => json(self.encryption_status().await?),
+            method::ENCRYPTION_PREPARE => json(self.encryption_prepare().await?),
+            method::ENCRYPTION_ENABLE => {
+                let p: RecoveryKey = params(p)?;
+                json(self.encryption_enable(&p.recovery_key).await?)
+            }
+            method::ENCRYPTION_DISABLE => json(self.encryption_disable().await?),
+            method::ENCRYPTION_UNLOCK => {
+                let p: UnlockParams = params(p)?;
+                json(self.encryption_unlock(p.recovery_key.as_deref()).await?)
+            }
             method::SHORTCUT_GET => json(crate::shortcut::get().await?),
             method::SHORTCUT_SET => {
                 // Next to paused.json, in the data directory.
@@ -1148,7 +1171,10 @@ impl Daemon {
                     Err(_) => std::thread::sleep(Duration::from_millis(1)),
                 }
             };
-            store.load(id, mime).map_err(|e| e.to_string())
+            match &*store {
+                Slot::Open(s) => s.load(id, mime).map_err(|e| e.to_string()),
+                Slot::Locked(_) => Err(locked().message),
+            }
         });
         qlip_lua::Entry { data, ..stored_entry(e) }
     }

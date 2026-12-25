@@ -57,7 +57,11 @@ fn run(args: Args) -> Result<(), String> {
         return Err(format!("qlipd is already running (lock {} is held)", lock_path.display()));
     }
 
-    let store = Store::open(&data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
+    let store = match Store::open_active(&data_dir, None) {
+        Ok(s) => Some(s),
+        Err(qlip_store::Error::Locked) => None, // see Daemon::run_unlock
+        Err(e) => return Err(format!("{}: {e}", data_dir.display())),
+    };
 
     let (wl, wl_rx) = if args.no_wayland {
         (None, None)
@@ -75,6 +79,8 @@ fn run(args: Args) -> Result<(), String> {
     let result = rt.block_on(async move {
         let daemon = Daemon::new(store, cfg, wl);
         tokio::spawn(Arc::clone(&daemon).run_script_requests());
+        daemon.set_data_dir(data_dir.clone());
+        tokio::spawn(Arc::clone(&daemon).run_unlock());
         daemon.set_pause_file(data_dir.join("paused.json"));
         tokio::spawn(Arc::clone(&daemon).run_pause_timer());
         daemon.set_script_data(data_dir.join("scripts"));

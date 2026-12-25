@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
+    EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
     AddParams, AddRep, AddResult, NoteParams, PasteResult, RpcError, ShortcutResult, ShortcutSetParams,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
@@ -196,6 +197,10 @@ enum Cmd {
         cmd: Option<ConfigCmd>,
     },
     /// Stop recording the clipboard, also after a restart, until `qlip resume`.
+    Encryption {
+        #[command(subcommand)]
+        cmd: Option<EncryptionCmd>,
+    },
     Pause {
         /// Resume by itself after this time, such as 10m or 2h.
         #[arg(long = "for", value_name = "TIME", value_parser = parse_pause)]
@@ -268,6 +273,22 @@ fn main() -> ExitCode {
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Subcommand)]
+enum EncryptionCmd {
+    /// Show whether the history is encrypted (default).
+    Status,
+    /// Encrypt the history. Shows a recovery key to save first.
+    Enable,
+    /// Store the history unencrypted again.
+    Disable,
+    /// Open a locked history with the key from the password store.
+    Unlock {
+        /// Ask for the recovery key instead.
+        #[arg(long)]
+        recovery: bool,
+    },
+}
 
 #[derive(Subcommand)]
 enum ConfigCmd {
@@ -630,6 +651,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 launch_ui("--show")?;
             }
         }
+        Cmd::Encryption { cmd } => encryption(&mut c, cmd.unwrap_or(EncryptionCmd::Status))?,
         Cmd::Pause { for_secs } => {
             let _: PausedResult = c.call(method::PAUSE, PauseParams { for_secs })?;
         }
@@ -773,4 +795,53 @@ fn human(n: u64) -> String {
         i += 1;
     }
     if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITS[i]) }
+}
+
+fn ask(question: &str) -> Result<String> {
+    eprint!("{question} ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
+
+fn encryption(c: &mut Client, cmd: EncryptionCmd) -> Result<()> {
+    let s: EncryptionStatus = match cmd {
+        EncryptionCmd::Status => c.call(method::ENCRYPTION_STATUS, json!({}))?,
+        EncryptionCmd::Enable => {
+            let key: RecoveryKey = c.call(method::ENCRYPTION_PREPARE, json!({}))?;
+            println!("Your recovery key:\n\n    {}\n", key.recovery_key);
+            println!("Save it outside this computer. If the password store loses the key, this is the");
+            println!("only way to open the history. Nobody can recover it without.\n");
+            let last = key.recovery_key.rsplit('-').next().unwrap_or_default();
+            if !ask("Type its last 4 characters once you have saved it:")?.eq_ignore_ascii_case(last) {
+                return Err("these are not its last 4 characters; nothing was changed".into());
+            }
+            c.call(method::ENCRYPTION_ENABLE, key)?
+        }
+        EncryptionCmd::Disable => {
+            if !ask("Store the history unencrypted, readable for anyone with access to the disk? [y/N]")?.eq_ignore_ascii_case("y") {
+                return Err("nothing was changed".into());
+            }
+            c.call(method::ENCRYPTION_DISABLE, json!({}))?
+        }
+        EncryptionCmd::Unlock { recovery } => {
+            let recovery_key = if recovery { Some(ask("Recovery key:")?) } else { None };
+            c.call(method::ENCRYPTION_UNLOCK, UnlockParams { recovery_key })?
+        }
+    };
+    match s.state {
+        EncryptionState::Off => println!("not encrypted"),
+        EncryptionState::On => println!("encrypted"),
+        EncryptionState::Locked => {
+            println!("locked: {}", s.reason.as_deref().unwrap_or("waiting for the password store"));
+            println!("{} new copies are kept in memory until it is unlocked", s.held);
+        }
+    }
+    if !s.readable.is_empty() {
+        println!("\nStill readable without the key. Delete these yourself once you no longer need them:");
+        for path in &s.readable {
+            println!("    {path}");
+        }
+    }
+    Ok(())
 }

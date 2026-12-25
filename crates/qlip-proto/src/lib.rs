@@ -98,6 +98,10 @@ impl RpcError {
     pub const NO_SHORTCUTS: i64 = 6;
     /// The regular expression is not valid (yet).
     pub const BAD_PATTERN: i64 = 7;
+    /// The history is encrypted, and its key is not available yet.
+    pub const LOCKED: i64 = 8;
+    /// Encryption could not be switched, or the key is wrong or missing.
+    pub const ENCRYPTION_FAILED: i64 = 9;
 
     pub fn new(code: i64, message: impl Into<String>) -> Self {
         Self { code, message: message.into() }
@@ -577,6 +581,9 @@ pub enum DaemonEvent {
     ConfigChanged,
     /// Lua scripts were loaded, or one was turned off: see `scripts`.
     ScriptsChanged,
+    /// The history was unlocked, or encryption was switched: reload any list
+    /// you show, and see `encryption.status`.
+    EncryptionChanged,
     /// Show the popup if hidden, hide it if shown (sent to UI subscribers).
     UiToggle,
     UiShow,
@@ -593,6 +600,45 @@ pub struct SubscribeParams {
 pub struct UiResult {
     /// How many running UIs received the request (0 = none is running).
     pub delivered: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EncryptionState {
+    Off,
+    On,
+    /// Encrypted, and the key is not available: only `encryption.*`, settings
+    /// and pausing work. New copies wait in memory.
+    Locked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EncryptionStatus {
+    pub state: EncryptionState,
+    /// Why it is locked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Copies waiting in memory while it is locked.
+    #[serde(default)]
+    pub held: u64,
+    /// Older histories and backups that are not encrypted. qlip leaves them
+    /// for their owner to delete.
+    #[serde(default)]
+    pub readable: Vec<String>,
+}
+
+/// Result of `encryption.prepare`; parameters of `encryption.enable`, which
+/// wants it back as the sign that its owner saved it.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RecoveryKey {
+    pub recovery_key: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct UnlockParams {
+    /// Without it, the key comes from the password store, which may ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
 }
 
 /// The key that opens the popup.
@@ -635,6 +681,11 @@ pub struct PasteStatus {
 pub mod method {
     pub const PASTE: &str = "paste";
     pub const PASTE_STATUS: &str = "paste.status";
+    pub const ENCRYPTION_STATUS: &str = "encryption.status";
+    pub const ENCRYPTION_PREPARE: &str = "encryption.prepare";
+    pub const ENCRYPTION_ENABLE: &str = "encryption.enable";
+    pub const ENCRYPTION_DISABLE: &str = "encryption.disable";
+    pub const ENCRYPTION_UNLOCK: &str = "encryption.unlock";
     pub const SHORTCUT_GET: &str = "shortcut.get";
     pub const SHORTCUT_SET: &str = "shortcut.set";
     pub const LIST: &str = "list";

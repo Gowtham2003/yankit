@@ -14,8 +14,25 @@ impl Drop for Killed {
 }
 
 /// The bus and its address; `None` if dbus-daemon is not installed.
+#[allow(dead_code)]
 pub fn bus() -> Option<(Killed, String)> {
-    let bus = Command::new("dbus-daemon").args(["--session", "--nofork", "--print-address"]).stdout(Stdio::piped()).spawn();
+    start_bus(&["--session"])
+}
+
+/// A bus that starts no services: the installed password stores would open
+/// the user's real keyrings.
+#[allow(dead_code)]
+pub fn closed_bus() -> Option<(Killed, String)> {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("bus.conf");
+    let text = r#"<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>
+        <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#;
+    std::fs::write(&config, text).unwrap();
+    start_bus(&[&format!("--config-file={}", config.display())])
+}
+
+fn start_bus(args: &[&str]) -> Option<(Killed, String)> {
+    let bus = Command::new("dbus-daemon").args(args).args(["--nofork", "--print-address"]).stdout(Stdio::piped()).spawn();
     let Ok(mut bus) = bus.map(Killed) else {
         eprintln!("skipped: dbus-daemon is not installed");
         return None;

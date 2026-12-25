@@ -143,6 +143,19 @@ The preview (Ctrl+Space) shows text copied from web pages and documents with its
 tables and colors; switch to *Plain* there, or for good with `ui.preview_format`. Pictures, styles
 and addresses are removed first, so looking at an entry never contacts a website.
 
+### Encrypting the history
+
+Off by default. Switch it on under *Settings → Privacy* or with `qlip encryption enable`. The key is
+kept in KWallet or GNOME Keyring, and you get a **recovery key**: save it outside the computer, as
+nobody can open the history without one of the two.
+
+- It protects a stolen disk and copies of your files. Programs running as you can still read the
+  history, and what scripts save is not covered. Disk encryption (LUKS) protects everything.
+- If the password store is locked, qlip keeps new copies in memory (up to 64 MiB) and opens the
+  history by itself once it is unlocked. `qlip encryption unlock` asks for it at once, and
+  `qlip encryption unlock --recovery` takes the recovery key.
+- The old, unencrypted history stays until you delete it. `qlip encryption` lists such files.
+
 ### Coming from Klipper
 
 `qlip import-klipper` reads Klipper's history from `~/.local/share/klipper` (or a
