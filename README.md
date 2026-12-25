@@ -16,11 +16,14 @@ This builds `target/release/qlipd` (the daemon), `target/release/qlip` (the CLI)
 `target/release/qlip-ui` (the popup). The popup needs Qt 6 (Quick, Wayland) development
 files; LayerShellQt (Qt 6) makes it an overlay, and without it a normal window is used.
 
-Put the three binaries on your PATH, for example:
+To build and install the three binaries in `~/.local/bin` (or another folder on your PATH):
 
 ```sh
-install -Dm755 target/release/{qlipd,qlip,qlip-ui} -t ~/.local/bin
+./install.sh         # or ./install.sh DIR
 ```
+
+Run it again to update: it also restarts the `qlipd` service, if it runs from that folder, and
+closes the hidden popup, so that the new version opens next time.
 
 ## Run
 
