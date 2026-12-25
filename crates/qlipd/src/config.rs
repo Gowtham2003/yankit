@@ -22,11 +22,30 @@ pub struct Config {
 #[serde(default)]
 pub struct Scripts {
     pub enabled: bool,
+    /// `[scripts."name.lua"]`, by file name.
+    #[serde(flatten)]
+    pub scripts: std::collections::BTreeMap<String, ScriptConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScriptConfig {
+    /// What the script may do beyond handling text.
+    pub capabilities: Vec<Capability>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    /// Run programs.
+    Exec,
+    /// Use the network.
+    Net,
 }
 
 impl Default for Scripts {
     fn default() -> Self {
-        Self { enabled: true }
+        Self { enabled: true, scripts: Default::default() }
     }
 }
 
@@ -310,6 +329,17 @@ mod tests {
         assert_eq!(c.history.max_age, 30 * 86_400_000);
         assert_eq!(c.history.max_text_size, 1024);
         assert!(!c.history.ignore_primary);
+    }
+
+    #[test]
+    fn script_capabilities() {
+        let c = Config::parse("[scripts]\nenabled = false\n[scripts.\"a.lua\"]\ncapabilities = [\"exec\", \"net\"]").unwrap();
+        assert!(!c.scripts.enabled);
+        assert_eq!(c.scripts.scripts["a.lua"].capabilities, [Capability::Exec, Capability::Net]);
+        let c = Config::parse("[scripts.\"a.lua\"]\ncapabilities = []").unwrap();
+        assert!(c.scripts.enabled, "on unless switched off");
+        assert!(Config::parse("[scripts.\"a.lua\"]\ncapabilities = [\"root\"]").is_err());
+        assert!(Config::parse("[scripts.\"a.lua\"]\ncapability = [\"net\"]").is_err(), "typos are not ignored");
     }
 
     #[test]

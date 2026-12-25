@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
-use qlip_lua::{Engine as ScriptEngine, Verdict};
+use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
 use qlip_proto::{
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
     ImportParams, ImportResult, Kind, ListParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
@@ -74,6 +74,10 @@ pub struct Daemon {
     config_path: Mutex<Option<std::path::PathBuf>>,
     /// Lua scripts; `None` if they are off or there is no config directory.
     scripts: std::sync::RwLock<Option<Arc<ScriptEngine>>>,
+    /// Where `qlip.store` keeps its files.
+    script_data: Mutex<Option<std::path::PathBuf>>,
+    script_requests: mpsc::UnboundedSender<Request>,
+    script_requests_rx: Mutex<Option<mpsc::UnboundedReceiver<Request>>>,
     wl: Option<WaylandHandle>,
     events: broadcast::Sender<DaemonEvent>,
     rt: Mutex<Runtime>,
@@ -102,6 +106,7 @@ fn not_found(id: i64) -> RpcError {
 impl Daemon {
     pub fn new(store: Store, cfg: Config, wl: Option<WaylandHandle>) -> Arc<Self> {
         let (events, _) = broadcast::channel(256);
+        let (script_requests, script_requests_rx) = mpsc::unbounded_channel();
         // main() validates the configured actions; tests may pass anything.
         let actions = actions::build(&cfg.actions).unwrap_or_else(|e| {
             tracing::error!("{e}; using only the built-in actions");
@@ -115,6 +120,9 @@ impl Daemon {
             settings,
             config_path: Mutex::new(None),
             scripts: std::sync::RwLock::new(None),
+            script_data: Mutex::new(None),
+            script_requests,
+            script_requests_rx: Mutex::new(Some(script_requests_rx)),
             wl,
             events,
             rt: Mutex::new(Runtime::default()),
@@ -145,25 +153,65 @@ impl Daemon {
         self.load_scripts();
     }
 
+    /// Where scripts keep their data. Call before `set_config_path`.
+    pub fn set_script_data(&self, dir: std::path::PathBuf) {
+        *self.script_data.lock().unwrap() = Some(dir);
+    }
+
+    pub fn scripts_dir(&self) -> Option<std::path::PathBuf> {
+        self.config_path.lock().unwrap().as_ref().and_then(|p| Some(p.parent()?.join("scripts")))
+    }
+
     /// (Re)load all Lua scripts.
-    fn load_scripts(&self) {
-        let dir = self.config_path.lock().unwrap().as_ref().and_then(|p| Some(p.parent()?.join("scripts")));
-        let engine = dir.filter(|_| self.settings().cfg.scripts.enabled).map(|d| Arc::new(ScriptEngine::new(d)));
+    pub fn load_scripts(&self) {
+        let cfg = self.settings().cfg.scripts.clone();
+        let requests = self.script_requests.clone();
+        let engine = self.scripts_dir().filter(|_| cfg.enabled).map(|dir| {
+            let capabilities = cfg.scripts.into_iter().map(|(name, s)| {
+                let list = s.capabilities.into_iter().map(|c| match c {
+                    crate::config::Capability::Exec => qlip_lua::Capability::Exec,
+                    crate::config::Capability::Net => qlip_lua::Capability::Net,
+                });
+                (name, list.collect())
+            });
+            Arc::new(ScriptEngine::new(qlip_lua::Options {
+                dir,
+                data_dir: self.script_data.lock().unwrap().clone(),
+                capabilities: capabilities.collect(),
+                host: Arc::new(move |r| drop(requests.send(r))),
+            }))
+        });
         *self.scripts.write().unwrap_or_else(|p| p.into_inner()) = engine;
+    }
+
+    /// Do what scripts ask for. Runs until the daemon stops.
+    pub async fn run_script_requests(self: Arc<Self>) {
+        let Some(mut rx) = self.script_requests_rx.lock().unwrap().take() else { return };
+        while let Some(r) = rx.recv().await {
+            match r {
+                Request::Copy(text) => {
+                    if let Err(e) = self.add_text(text, true).await {
+                        tracing::warn!("cannot copy a script's text: {}", e.message);
+                    }
+                }
+                other => crate::host::perform(other, self.settings().cfg.history.max_text_size as usize),
+            }
+        }
     }
 
     fn scripts(&self) -> Option<Arc<ScriptEngine>> {
         self.scripts.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    fn apply_config(&self, cfg: Config) -> Result<(), String> {
+    /// Scripts are loaded again if their settings changed, or if `reload_scripts`.
+    fn apply_config(&self, cfg: Config, reload_scripts: bool) -> Result<(), String> {
         let actions = actions::build(&cfg.actions)?;
         if let Some(wl) = &self.wl {
             wl.send(Command::Options(cfg.read_options()));
         }
         let scripts_changed = cfg.scripts != self.settings().cfg.scripts;
         *self.settings.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(Settings { cfg, actions });
-        if scripts_changed {
+        if scripts_changed || reload_scripts {
             self.load_scripts();
         }
         self.emit(DaemonEvent::ConfigChanged);
@@ -175,8 +223,7 @@ impl Daemon {
     pub fn reload_config(&self) -> Result<(), String> {
         let path = self.config_path.lock().unwrap().clone().ok_or("qlipd has no config file")?;
         let cfg = Config::load(&path)?;
-        self.apply_config(cfg)?;
-        self.load_scripts();
+        self.apply_config(cfg, true)?;
         tracing::info!(path = %path.display(), "settings reloaded");
         Ok(())
     }
@@ -206,7 +253,7 @@ impl Daemon {
             crate::settings::write(&path, &new_text).map_err(|e| internal(format!("{}: {e}", path.display())))?;
             tracing::info!(path = %path.display(), "settings changed");
         }
-        self.apply_config(cfg).map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e))?;
+        self.apply_config(cfg, false).map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e))?;
         self.config_result()
     }
 
@@ -806,6 +853,11 @@ impl Daemon {
             }
         }
         self.emit(DaemonEvent::EntryUpdated { entry: summary.clone() });
+        if let Some(scripts) = self.scripts()
+            && let Ok(e) = self.entry(id).await
+        {
+            scripts.activated(stored_entry(e));
+        }
         json(summary)
     }
 }

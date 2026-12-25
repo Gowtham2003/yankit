@@ -358,6 +358,11 @@ pub struct ScriptInfo {
     pub capture_hooks: u32,
     /// Names of its actions.
     pub actions: Vec<String>,
+    #[serde(default)]
+    pub timers: u32,
+    /// What config.toml allows it: `exec`, `net`.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -329,6 +329,81 @@ fn lua_scripts() {
 }
 
 #[test]
+fn reload_starts_scripts_once() {
+    let h = Harness::new(Config::default());
+    let conf = tempfile::tempdir().unwrap();
+    std::fs::create_dir(conf.path().join("scripts")).unwrap();
+    let code = r#"
+        qlip.on("startup", function() qlip.store.set("n", (qlip.store.get("n") or 0) + 1) end)
+        qlip.action { name = "n", run = function() qlip.set_clipboard("n=" .. qlip.store.get("n")) end }
+    "#;
+    std::fs::write(conf.path().join("scripts/a.lua"), code).unwrap();
+    h.daemon.set_script_data(conf.path().join("data"));
+    h.daemon.set_config_path(Some(conf.path().join("config.toml")));
+    h.text("x");
+    let mut c = h.client();
+    let id = c.call::<ListResult>(method::LIST, json!({})).unwrap().items[0].id;
+    let mut started = || {
+        let r: qlip_proto::RunActionResult = c.call(method::RUN_ACTION, json!({ "id": id, "action": "lua:a.lua:n" })).unwrap();
+        r.entry.unwrap().preview
+    };
+    assert_eq!(started(), "n=1");
+    // Also when the scripts' own settings changed.
+    std::fs::write(conf.path().join("config.toml"), "[scripts.\"a.lua\"]\ncapabilities = [\"net\"]").unwrap();
+    h.daemon.reload_config().unwrap();
+    assert_eq!(started(), "n=2");
+}
+
+/// Poll `list` until its first entry reads `want`.
+fn wait_for(c: &mut Client, want: &str) {
+    let mut first = String::new();
+    for _ in 0..100 {
+        let all: ListResult = c.call(method::LIST, json!({})).unwrap();
+        first = all.items.first().map(|e| e.preview.clone()).unwrap_or_default();
+        if first == want {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("expected {want:?} on top, found {first:?}");
+}
+
+#[test]
+fn lua_programs_and_auto_reload() {
+    let cfg = Config::parse("[scripts.\"a.lua\"]\ncapabilities = [\"exec\"]").unwrap();
+    let h = Harness::new(cfg);
+    let conf = tempfile::tempdir().unwrap();
+    h.daemon.set_config_path(Some(conf.path().join("config.toml")));
+    h.rt.spawn(Arc::clone(&h.daemon).run_script_requests());
+    h.rt.spawn(qlipd::watch::scripts(Arc::clone(&h.daemon)));
+    std::thread::sleep(Duration::from_millis(200));
+    let mut c = h.client();
+    h.text("hello");
+    let id = c.call::<ListResult>(method::LIST, json!({})).unwrap().items[0].id;
+
+    // The directory does not exist yet; then a file appears, and changes.
+    let scripts = conf.path().join("scripts");
+    std::fs::create_dir(&scripts).unwrap();
+    for (i, program) in ["rev", "tac"].iter().enumerate() {
+        let code = format!(
+            r#"qlip.action {{ name = "Run{i}", run = function(e)
+                 qlip.spawn({{"{program}", input = e.text}}, function(r) qlip.set_clipboard(r.stdout .. "{i}") end)
+               end }}"#
+        );
+        std::fs::write(scripts.join("a.lua"), code).unwrap();
+        let name = format!("Run{i}");
+        let loaded = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            let r: qlip_proto::ActionsResult = c.call(method::ACTIONS, IdParams { id }).unwrap();
+            r.actions.iter().any(|a| a.name == name)
+        });
+        assert!(loaded, "{name} was not loaded by itself");
+        let _: serde_json::Value = c.call(method::RUN_ACTION, json!({ "id": id, "action": format!("lua:a.lua:{name}") })).unwrap();
+        wait_for(&mut c, ["olleh0", "hello1"][i]);
+    }
+}
+
+#[test]
 fn import_klipper_history3() {
     let h = Harness::new(Config::default());
     h.text("already here");

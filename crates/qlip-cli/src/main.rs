@@ -369,6 +369,12 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 if !s.actions.is_empty() {
                     what.push(format!("actions: {}", s.actions.join(", ")));
                 }
+                if s.timers > 0 {
+                    what.push(format!("timers: {}", s.timers));
+                }
+                if !s.capabilities.is_empty() {
+                    what.push(format!("may use: {}", s.capabilities.join(", ")));
+                }
                 if let Some(e) = s.error {
                     what.push(format!("ERROR: {e}"));
                 }

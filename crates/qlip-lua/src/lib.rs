@@ -1,4 +1,4 @@
-//! Lua scripting engine: capture hooks and actions (DESIGN.md §8).
+//! Lua scripting engine: hooks, actions and timers (DESIGN.md §8).
 //!
 //! Every script has its own Lua state with its own memory limit; all of them
 //! live on one worker thread. Calls are bounded twice:
@@ -10,6 +10,8 @@
 //!   replaced, so scripts can never stall capture for long.
 
 mod api;
+mod host;
+mod kv;
 mod script;
 mod util;
 
@@ -22,20 +24,52 @@ use std::time::{Duration, Instant};
 use qlip_proto::{ActionInfo, Kind, ScriptInfo};
 use tokio::sync::oneshot;
 
+pub use host::{Host, Reply, Request, Response};
 use script::Script;
 
 /// Time budget of one capture hook.
 pub const CAPTURE_BUDGET: Duration = Duration::from_millis(50);
 /// Time budget of an action's `match` function.
 pub const MATCH_BUDGET: Duration = Duration::from_millis(50);
-/// Time budget of loading a script, and of running an action.
+/// Time budget of loading a script, and of running an action, timer, event
+/// handler or callback.
 pub const RUN_BUDGET: Duration = Duration::from_millis(500);
 /// A script still running after this is abandoned with its worker thread.
 pub const HANG: Duration = Duration::from_millis(1500);
 /// Memory limit of each script.
 pub const MEMORY_LIMIT: usize = 64 << 20;
-/// Capture hooks are turned off after this many failures in a row.
+/// Capture hooks, and timers, are turned off after this many failures in a row.
 pub const MAX_STRIKES: u32 = 3;
+
+/// Something a script may only do if the user allows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    /// `qlip.spawn`
+    Exec,
+    /// `qlip.http`
+    Net,
+}
+
+impl Capability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Capability::Exec => "exec",
+            Capability::Net => "net",
+        }
+    }
+}
+
+/// Where scripts are, and what they may do.
+#[derive(Clone)]
+pub struct Options {
+    /// Load `dir/*.lua`.
+    pub dir: PathBuf,
+    /// Where `qlip.store` keeps its files.
+    pub data_dir: Option<PathBuf>,
+    /// By file name; scripts that are not listed have none.
+    pub capabilities: BTreeMap<String, Vec<Capability>>,
+    pub host: Host,
+}
 
 /// What scripts see of an entry.
 #[derive(Debug, Clone)]
@@ -64,6 +98,13 @@ enum Job {
     Actions(Arc<Entry>, oneshot::Sender<Vec<ActionInfo>>),
     /// Run an action by ID; the reply is the text it copied, if any.
     Run(String, Arc<Entry>, oneshot::Sender<Result<Option<String>, String>>),
+    /// An entry was copied from the history.
+    Activate(Arc<Entry>),
+    /// The answer to a script's request `id`.
+    Done { script: String, id: u64, result: Result<Response, String> },
+    /// The worker is not needed any more. (It holds a sender itself, so the
+    /// channel never closes.)
+    Stop,
 }
 
 /// What a worker is doing, shared with the watchdog.
@@ -93,21 +134,20 @@ struct State {
 
 /// The loaded scripts of one directory. Dropping it stops the worker.
 pub struct Engine {
-    dir: PathBuf,
+    options: Options,
     state: Mutex<State>,
 }
 
 impl Engine {
-    /// Load `dir/*.lua` in name order. Returns at once: loading happens on
+    /// Load the scripts in name order. Returns at once: loading happens on
     /// the worker, and calls made meanwhile wait for it.
-    pub fn new(dir: impl Into<PathBuf>) -> Self {
-        let dir = dir.into();
-        let worker = spawn(0, &dir, &BTreeMap::new());
-        Self { dir, state: Mutex::new(State { worker, hung: BTreeMap::new() }) }
+    pub fn new(options: Options) -> Self {
+        let worker = spawn(0, &options, &BTreeMap::new());
+        Self { options, state: Mutex::new(State { worker, hung: BTreeMap::new() }) }
     }
 
     pub fn dir(&self) -> &Path {
-        &self.dir
+        &self.options.dir
     }
 
     /// Pass a new capture through every script's hooks.
@@ -128,6 +168,11 @@ impl Engine {
         self.call(|tx| Job::Run(id.to_owned(), Arc::clone(&e), tx))
             .await
             .unwrap_or_else(|| Err("the script engine stopped".into()))
+    }
+
+    /// Tell scripts that `e` was copied from the history. Does not wait.
+    pub fn activated(&self, e: Entry) {
+        let _ = self.state.lock().unwrap().worker.tx.send(Job::Activate(Arc::new(e)));
     }
 
     /// Every script in the directory, with its error if it failed.
@@ -174,10 +219,25 @@ impl Engine {
         };
         tracing::error!(script = %hung, "script does not stop; disabled until scripts are reloaded");
         seen.running.abandoned.store(true, Ordering::Relaxed);
-        state.hung.insert(hung, "disabled: it did not stop when its time was up".into());
-        state.worker = spawn(seen.generation + 1, &self.dir, &state.hung);
+        let _ = seen.tx.send(Job::Stop);
+        const WHY: &str = "disabled: it did not stop when its time was up";
+        script_error(&self.options.host, &hung, WHY);
+        state.hung.insert(hung, WHY.into());
+        state.worker = spawn(seen.generation + 1, &self.options, &state.hung);
         true
     }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let state = self.state.get_mut().unwrap_or_else(|p| p.into_inner());
+        let _ = state.worker.tx.send(Job::Stop);
+    }
+}
+
+/// Tell the user about a script that was turned off.
+fn script_error(host: &Host, script: &str, error: &str) {
+    host(Request::Notify { title: format!("qlip: {script}"), body: error.to_owned() });
 }
 
 impl Entry {
@@ -194,12 +254,12 @@ impl Entry {
     }
 }
 
-fn spawn(generation: u64, dir: &Path, skip: &BTreeMap<String, String>) -> Worker {
+fn spawn(generation: u64, options: &Options, skip: &BTreeMap<String, String>) -> Worker {
     let (tx, rx) = mpsc::channel();
-    let worker = Worker { generation, tx, running: Running::default(), status: Status::default() };
+    let worker = Worker { generation, tx: tx.clone(), running: Running::default(), status: Status::default() };
     let (running, status) = (Arc::clone(&worker.running), Arc::clone(&worker.status));
-    let (dir, skip) = (dir.to_owned(), skip.keys().cloned().collect::<Vec<_>>());
-    let spawned = std::thread::Builder::new().name("qlip-lua".into()).spawn(move || work(&dir, &skip, rx, running, status));
+    let (options, skip) = (options.clone(), skip.keys().cloned().collect::<Vec<_>>());
+    let spawned = std::thread::Builder::new().name("qlip-lua".into()).spawn(move || work(&options, &skip, tx, rx, running, status));
     if let Err(e) = spawned {
         // The receiver is gone, so every call returns its default.
         tracing::error!("cannot start the script thread: {e}");
@@ -220,19 +280,60 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn work(dir: &Path, skip: &[String], rx: mpsc::Receiver<Job>, running: Running, status: Status) {
+fn work(
+    options: &Options,
+    skip: &[String],
+    tx: mpsc::Sender<Job>,
+    rx: mpsc::Receiver<Job>,
+    running: Running,
+    status: Status,
+) {
     let mut scripts = Vec::new();
-    for path in files(dir) {
+    for path in files(&options.dir) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if !skip.contains(&name) {
-            scripts.push(Script::load(name, &path, Arc::clone(&running)));
+            scripts.push(Script::load(name, &path, options, tx.clone(), Arc::clone(&running)));
         }
     }
     let publish = |scripts: &[Script]| *status.write().unwrap() = scripts.iter().map(Script::info).collect();
     publish(&scripts);
+    for s in &scripts {
+        s.started();
+    }
 
-    while let Ok(job) = rx.recv() {
+    loop {
+        let job = match scripts.iter().filter_map(Script::next_timer).min() {
+            Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        if running.abandoned.load(Ordering::Relaxed) {
+            return;
+        }
+        // Also when jobs keep coming: they must not starve the timers.
+        let now = Instant::now();
+        if scripts.iter().filter_map(Script::next_timer).any(|at| at <= now) {
+            for s in &mut scripts {
+                s.run_timers(now);
+            }
+            publish(&scripts);
+        }
+        let job = match job {
+            Ok(job) => job,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
         match job {
+            Job::Stop => return,
+            Job::Activate(e) => {
+                for s in &scripts {
+                    s.activated(&e);
+                }
+            }
+            Job::Done { script, id, result } => {
+                if let Some(s) = scripts.iter().find(|s| s.name() == script) {
+                    s.done(id, result);
+                }
+            }
             Job::Capture(e, reply) => {
                 let mut verdict = Verdict::Keep;
                 let mut entry = Entry::clone(&e);

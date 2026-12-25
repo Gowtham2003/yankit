@@ -1,12 +1,14 @@
 //! The `qlip` table and entry objects that scripts use.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use mlua::{Function, LightUserData, Lua, LuaSerdeExt, Table, Value};
 use qlip_proto::Kind;
 
-use crate::Entry;
-use crate::script::{Action, Matcher, Registry};
+use crate::host::{Request, Response};
+use crate::script::{Action, Matcher, Mode, Registry, Timer};
+use crate::{Capability, Entry};
 use crate::util;
 
 /// `qlip.DROP`: a unique value that cannot be confused with an entry.
@@ -24,7 +26,8 @@ fn err<T>(msg: impl Into<String>) -> mlua::Result<T> {
     Err(mlua::Error::runtime(msg.into()))
 }
 
-pub(crate) fn install(lua: &Lua, script: &str, registry: &Rc<Registry>) -> mlua::Result<()> {
+pub(crate) fn install(lua: &Lua, registry: &Rc<Registry>) -> mlua::Result<()> {
+    let script = registry.script.as_str();
     let g = lua.globals();
     // Loaders reach outside the script, or accept bytecode.
     for name in ["dofile", "loadfile", "load", "require", "collectgarbage"] {
@@ -42,11 +45,43 @@ pub(crate) fn install(lua: &Lua, script: &str, registry: &Rc<Registry>) -> mlua:
             loading(&reg, "qlip.on")?;
             match event.as_str() {
                 "capture" => reg.capture.borrow_mut().push(f),
-                other => return err(format!("unknown event {other:?} (only \"capture\" exists so far)")),
+                "activate" => reg.activate.borrow_mut().push(f),
+                "startup" => reg.startup.borrow_mut().push(f),
+                other => return err(format!("unknown event {other:?} (capture, activate or startup)")),
             }
             Ok(())
         })?,
     )?;
+
+    let reg = Rc::clone(registry);
+    qlip.set(
+        "every",
+        lua.create_function(move |_, (seconds, run): (f64, Function)| {
+            loading(&reg, "qlip.every")?;
+            if !(1.0..=1e9).contains(&seconds) {
+                return err("qlip.every: the interval must be at least 1 second");
+            }
+            let every = Duration::from_secs_f64(seconds);
+            reg.timers.borrow_mut().push(Timer { every, next: Instant::now() + every, run, strikes: 0 });
+            Ok(())
+        })?,
+    )?;
+
+    let reg = Rc::clone(registry);
+    qlip.set(
+        "notify",
+        lua.create_function(move |_, (title, body): (String, Option<String>)| {
+            let clip = |s: String| s.chars().take(500).collect::<String>();
+            reg.notify(clip(title), clip(body.unwrap_or_default()));
+            Ok(())
+        })?,
+    )?;
+    qlip.set("spawn", spawn(lua, registry)?)?;
+    let http = lua.create_table()?;
+    http.set("get", http_request(lua, registry, false)?)?;
+    http.set("post", http_request(lua, registry, true)?)?;
+    qlip.set("http", http)?;
+    qlip.set("store", store(lua, registry)?)?;
 
     let reg = Rc::clone(registry);
     qlip.set(
@@ -65,12 +100,13 @@ pub(crate) fn install(lua: &Lua, script: &str, registry: &Rc<Registry>) -> mlua:
     let reg = Rc::clone(registry);
     qlip.set(
         "set_clipboard",
-        lua.create_function(move |_, text: String| match &mut *reg.clipboard.borrow_mut() {
-            Some(slot) => {
-                *slot = Some(text);
-                Ok(())
+        lua.create_function(move |_, text: String| {
+            match reg.mode.get() {
+                Mode::Action => *reg.clipboard.borrow_mut() = Some(text),
+                Mode::Background => (reg.host)(Request::Copy(text)),
+                _ => return err("qlip.set_clipboard does not work in capture hooks, match functions or while loading"),
             }
-            None => err("qlip.set_clipboard only works in an action's run function"),
+            Ok(())
         })?,
     )?;
 
@@ -108,7 +144,7 @@ pub(crate) fn install(lua: &Lua, script: &str, registry: &Rc<Registry>) -> mlua:
 }
 
 fn loading(reg: &Registry, what: &str) -> mlua::Result<()> {
-    if reg.loading.get() { Ok(()) } else { err(format!("{what} only works while the script loads")) }
+    if reg.mode.get() == Mode::Loading { Ok(()) } else { err(format!("{what} only works while the script loads")) }
 }
 
 /// An entry as scripts see it. A copy: changing it affects nothing by itself.
@@ -123,6 +159,105 @@ pub(crate) fn entry(lua: &Lua, e: &Entry) -> mlua::Result<Table> {
     t.raw_set("pinned", e.pinned)?;
     let meta: Table = lua.named_registry_value("qlip.entry")?;
     t.set_metatable(Some(meta))?;
+    Ok(t)
+}
+
+fn need(reg: &Registry, c: Capability, what: &str) -> mlua::Result<()> {
+    if reg.capabilities.contains(&c) {
+        return Ok(());
+    }
+    let (script, c) = (&reg.script, c.as_str());
+    err(format!("{what} is not allowed. To allow it, add this to config.toml: [scripts.{script:?}] capabilities = [{c:?}]"))
+}
+
+/// `qlip.spawn({"prog", "arg", input = "stdin"}, function(result, error) end)`.
+fn spawn(lua: &Lua, registry: &Rc<Registry>) -> mlua::Result<Function> {
+    let reg = Rc::clone(registry);
+    lua.create_function(move |_, (spec, callback): (Table, Option<Function>)| {
+        need(&reg, Capability::Exec, "qlip.spawn")?;
+        let argv = spec.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?;
+        if argv.first().is_none_or(|p| p.is_empty()) {
+            return err("qlip.spawn: expected {\"program\", \"argument\", ...}");
+        }
+        if argv.iter().any(|a| a.contains('\0')) {
+            return err("qlip.spawn: arguments cannot contain NUL");
+        }
+        let input: Option<String> = spec.get("input")?;
+        let reply = callback.map(|f| reg.expect(f)).transpose().map_err(mlua::Error::runtime)?;
+        (reg.host)(Request::Spawn { argv, input, reply });
+        Ok(())
+    })
+}
+
+/// `qlip.http.get(url, [{headers = {}, body = ""},] function(response, error) end)`.
+fn http_request(lua: &Lua, registry: &Rc<Registry>, post: bool) -> mlua::Result<Function> {
+    let reg = Rc::clone(registry);
+    lua.create_function(move |_, (url, a, b): (String, Value, Value)| {
+        need(&reg, Capability::Net, "qlip.http")?;
+        let (options, callback) = match (a, b) {
+            (Value::Function(f), Value::Nil) => (None, f),
+            (Value::Table(t), Value::Function(f)) => (Some(t), f),
+            _ => return err("qlip.http: expected (url, callback) or (url, options, callback)"),
+        };
+        if !util::is_web_url(&url) {
+            return err(format!("qlip.http: not an http(s) URL: {url:?}"));
+        }
+        let (mut headers, mut body) = (Vec::new(), String::new());
+        if let Some(t) = options {
+            if let Some(h) = t.get::<Option<Table>>("headers")? {
+                headers = h.pairs::<String, String>().collect::<mlua::Result<_>>()?;
+            }
+            body = t.get::<Option<String>>("body")?.unwrap_or_default();
+            if !post && !body.is_empty() {
+                return err("qlip.http.get cannot send a body");
+            }
+        }
+        let reply = reg.expect(callback).map_err(mlua::Error::runtime)?;
+        (reg.host)(Request::Http { post, url, headers, body, reply });
+        Ok(())
+    })
+}
+
+/// The arguments of a callback: `(response, nil)` or `(nil, error)`.
+pub(crate) fn response(lua: &Lua, result: Result<Response, String>) -> mlua::Result<(Option<Table>, Option<String>)> {
+    let t = lua.create_table()?;
+    match result {
+        Err(e) => return Ok((None, Some(e))),
+        Ok(Response::Exit { code, stdout, stderr }) => {
+            t.set("ok", code == Some(0))?;
+            t.set("code", code)?;
+            t.set("stdout", stdout)?;
+            t.set("stderr", stderr)?;
+        }
+        Ok(Response::Http { status, body }) => {
+            t.set("ok", (200..300).contains(&status))?;
+            t.set("status", status)?;
+            t.set("body", body)?;
+        }
+    }
+    Ok((Some(t), None))
+}
+
+fn store(lua: &Lua, registry: &Rc<Registry>) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let reg = Rc::clone(registry);
+    t.set(
+        "get",
+        lua.create_function(move |lua, key: String| {
+            match reg.store.borrow_mut().get(&key).map_err(mlua::Error::runtime)? {
+                Some(v) => lua.to_value(&v),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    let reg = Rc::clone(registry);
+    t.set(
+        "set",
+        lua.create_function(move |lua, (key, v): (String, Value)| {
+            let v = if v.is_nil() { None } else { Some(lua.from_value(v)?) };
+            reg.store.borrow_mut().set(&key, v).map_err(mlua::Error::runtime)
+        })?,
+    )?;
     Ok(t)
 }
 

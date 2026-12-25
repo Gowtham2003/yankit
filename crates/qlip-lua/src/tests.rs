@@ -1,11 +1,15 @@
 use super::*;
 
+fn quiet(dir: &Path) -> Options {
+    Options { dir: dir.to_owned(), data_dir: None, capabilities: BTreeMap::new(), host: Arc::new(|_| {}) }
+}
+
 fn engine(scripts: &[(&str, &str)]) -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().unwrap();
     for (name, code) in scripts {
         std::fs::write(dir.path().join(name), code).unwrap();
     }
-    let e = Engine::new(dir.path());
+    let e = Engine::new(quiet(dir.path()));
     (dir, e)
 }
 
@@ -191,7 +195,8 @@ async fn json_round_trip() {
 
 #[tokio::test]
 async fn examples_work() {
-    let e = Engine::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/examples"));
+    let data = tempfile::tempdir().unwrap();
+    let e = Engine::new(Options { data_dir: Some(data.path().to_owned()), ..quiet(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/examples"))) });
     let s = e.status().await;
     assert!(s.len() >= 4 && s.iter().all(|s| s.error.is_none()), "{s:?}");
     assert_eq!(
@@ -209,4 +214,171 @@ async fn examples_work() {
         e.run("lua:markdown-link.lua:Markdown link", url).await,
         Ok(Some("[kde.org](https://kde.org/x)".into()))
     );
+}
+
+type Asked = Arc<Mutex<Vec<Request>>>;
+
+/// An engine that records what scripts ask for, with data kept in `data`.
+fn recording(dir: &Path, data: &Path, capabilities: &[Capability]) -> (Asked, Engine) {
+    let asked = Asked::default();
+    let log = Arc::clone(&asked);
+    let e = Engine::new(Options {
+        dir: dir.to_owned(),
+        data_dir: Some(data.to_owned()),
+        capabilities: BTreeMap::from([("a.lua".to_owned(), capabilities.to_vec())]),
+        host: Arc::new(move |r| log.lock().unwrap().push(r)),
+    });
+    (asked, e)
+}
+
+fn script(code: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.lua"), code).unwrap();
+    dir
+}
+
+/// Texts copied so far, taken out of `asked`.
+fn copies(asked: &Asked) -> Vec<String> {
+    let copied = |r| if let Request::Copy(t) = r { Some(t) } else { None };
+    std::mem::take(&mut *asked.lock().unwrap()).into_iter().filter_map(copied).collect()
+}
+
+#[tokio::test]
+async fn capabilities_are_needed() {
+    let dir = script(
+        r#"
+        qlip.action { name = "spawn", run = function() qlip.spawn({"true"}) end }
+        qlip.action { name = "http", run = function() qlip.http.get("https://kde.org", function() end) end }
+        "#,
+    );
+    let data = tempfile::tempdir().unwrap();
+    for (allowed, spawn, http) in
+        [(&[][..], false, false), (&[Capability::Exec], true, false), (&[Capability::Net], false, true)]
+    {
+        let (asked, e) = recording(dir.path(), data.path(), allowed);
+        for (name, ok) in [("spawn", spawn), ("http", http)] {
+            let r = e.run(&format!("lua:a.lua:{name}"), text(Kind::Text, "x")).await;
+            assert_eq!(r.is_ok(), ok, "{name} with {allowed:?}: {r:?}");
+            if let Err(e) = r {
+                assert!(e.contains("[scripts.\"a.lua\"]"), "says how to allow it: {e}");
+            }
+        }
+        assert_eq!(asked.lock().unwrap().len(), allowed.len(), "nothing is asked for without permission");
+    }
+}
+
+#[tokio::test]
+async fn callbacks_get_answers() {
+    let dir = script(
+        r#"
+        qlip.action { name = "go", run = function(e)
+          qlip.spawn({"cat", "-n", input = e.text}, function(r, err)
+            qlip.set_clipboard(err and "error: " .. err or r.code .. " " .. tostring(r.ok) .. " " .. r.stdout)
+          end)
+        end }
+        qlip.action { name = "bad", run = function() qlip.spawn({}) end }
+        "#,
+    );
+    let data = tempfile::tempdir().unwrap();
+    let (asked, e) = recording(dir.path(), data.path(), &[Capability::Exec]);
+    let go = || e.run("lua:a.lua:go", text(Kind::Text, "in"));
+    assert!(e.run("lua:a.lua:bad", text(Kind::Text, "x")).await.is_err());
+
+    assert_eq!(go().await, Ok(None));
+    let Some(Request::Spawn { argv, input, reply: Some(reply) }) = asked.lock().unwrap().pop() else { panic!() };
+    assert_eq!((argv, input.as_deref()), (vec!["cat".to_owned(), "-n".into()], Some("in")));
+    reply.send(Ok(Response::Exit { code: Some(0), stdout: "out".into(), stderr: String::new() }));
+    e.status().await; // the callback ran before this answer
+    assert_eq!(copies(&asked), ["0 true out"]);
+
+    // A dropped request still answers, so scripts never wait forever.
+    go().await.unwrap();
+    drop(asked.lock().unwrap().pop());
+    e.status().await;
+    assert_eq!(copies(&asked), ["error: cancelled"]);
+
+    // Unanswered requests are limited.
+    for _ in 0..16 {
+        go().await.unwrap();
+    }
+    assert!(go().await.unwrap_err().contains("still waiting"));
+}
+
+#[tokio::test]
+async fn events_and_timers() {
+    let dir = script(
+        r#"
+        qlip.on("startup", function() qlip.set_clipboard("started") end)
+        qlip.on("activate", function(e) qlip.set_clipboard("used " .. e.text) end)
+        qlip.on("capture", function() qlip.set_clipboard("not allowed here") end)
+        qlip.every(1, function() qlip.set_clipboard("tick") end)
+        qlip.every(1, function() error("broken timer") end)
+        "#,
+    );
+    let data = tempfile::tempdir().unwrap();
+    let (asked, e) = recording(dir.path(), data.path(), &[]);
+    e.activated(text(Kind::Text, "it"));
+    assert_eq!(e.capture(text(Kind::Text, "x")).await, Verdict::Keep);
+    assert_eq!(e.status().await[0].timers, 2);
+    assert_eq!(copies(&asked), ["started", "used it"]);
+    tokio::time::sleep(Duration::from_millis(3600)).await;
+    let s = e.status().await;
+    assert_eq!(s[0].timers, 1, "the broken one is turned off");
+    assert!(s[0].error.as_ref().unwrap().contains("broken timer"));
+    let told = asked.lock().unwrap().iter().filter(|r| matches!(r, Request::Notify { .. })).count();
+    assert_eq!(told, 1, "the user is told once");
+    assert_eq!(copies(&asked), ["tick"; 3]);
+}
+
+#[tokio::test]
+async fn notifications_are_limited() {
+    let dir = script("qlip.on('startup', function() for i = 1, 50 do qlip.notify('n' .. i) end end)");
+    let data = tempfile::tempdir().unwrap();
+    let (asked, e) = recording(dir.path(), data.path(), &[]);
+    e.status().await;
+    assert_eq!(asked.lock().unwrap().len(), 10);
+}
+
+#[tokio::test]
+async fn stored_values_survive() {
+    let dir = script(
+        r#"
+        qlip.action { name = "add", run = function(e)
+          local list = qlip.store.get("list") or {}
+          list[#list + 1] = e.text
+          qlip.store.set("list", list)
+          qlip.set_clipboard(table.concat(list, ","))
+        end }
+        qlip.action { name = "clear", run = function() qlip.store.set("list", nil) end }
+        qlip.action { name = "big", run = function() qlip.store.set("big", ("x"):rep(2 << 20)) end }
+        "#,
+    );
+    let data = tempfile::tempdir().unwrap();
+    for want in ["a", "a,a"] {
+        let (_, e) = recording(dir.path(), data.path(), &[]);
+        assert_eq!(e.run("lua:a.lua:add", text(Kind::Text, "a")).await, Ok(Some(want.into())));
+    }
+    let (_, e) = recording(dir.path(), data.path(), &[]);
+    assert!(e.run("lua:a.lua:big", text(Kind::Text, "a")).await.unwrap_err().contains("more than"));
+    e.run("lua:a.lua:clear", text(Kind::Text, "a")).await.unwrap();
+    assert_eq!(e.run("lua:a.lua:add", text(Kind::Text, "b")).await, Ok(Some("b".into())));
+
+    // A damaged file is reported, not replaced.
+    std::fs::write(data.path().join("a.lua.json"), "{oops").unwrap();
+    let (_, e) = recording(dir.path(), data.path(), &[]);
+    assert!(e.run("lua:a.lua:add", text(Kind::Text, "a")).await.is_err());
+    assert_eq!(std::fs::read_to_string(data.path().join("a.lua.json")).unwrap(), "{oops");
+}
+
+#[tokio::test]
+async fn page_title_example() {
+    let dir = script(include_str!("../../../scripts/examples/page-title.lua"));
+    let data = tempfile::tempdir().unwrap();
+    let (asked, e) = recording(dir.path(), data.path(), &[Capability::Net]);
+    e.run("lua:a.lua:Markdown link with title", text(Kind::Url, "https://kde.org")).await.unwrap();
+    let Some(Request::Http { url, reply, .. }) = asked.lock().unwrap().pop() else { panic!() };
+    assert_eq!(url, "https://kde.org");
+    reply.send(Ok(Response::Http { status: 200, body: "<title>\n KDE &amp; you </title>".into() }));
+    e.status().await;
+    assert_eq!(copies(&asked), ["[KDE & you](https://kde.org)"]);
 }

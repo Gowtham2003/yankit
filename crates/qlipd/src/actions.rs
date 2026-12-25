@@ -181,27 +181,7 @@ impl Action {
                         Ok(Outcome::Nothing)
                     }
                     ActionOutput::Copy => {
-                        // Its own process group, so a timeout kills pipelines too.
-                        let mut child = cmd
-                            .stdout(std::process::Stdio::piped())
-                            .stderr(std::process::Stdio::piped())
-                            .process_group(0)
-                            .kill_on_drop(true)
-                            .spawn()
-                            .map_err(|e| ActionError::Spawn(format!("sh: {e}")))?;
-                        feed_stdin(&mut child, text.to_owned());
-                        let pgid = child.id();
-                        let result = tokio::time::timeout(COMMAND_TIMEOUT, collect(&mut child, max_output)).await;
-                        let result = match result {
-                            Ok(r) => r,
-                            Err(_) => Err(ActionError::Timeout),
-                        };
-                        if result.is_err()
-                            && let Some(pgid) = pgid.and_then(|p| rustix::process::Pid::from_raw(p as i32))
-                        {
-                            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
-                        }
-                        let (status, stdout, stderr) = result?;
+                        let (status, stdout, stderr) = run_captured(cmd, text.to_owned(), max_output).await?;
                         if !status.success() {
                             let err = String::from_utf8_lossy(&stderr);
                             let err = err.trim();
@@ -222,6 +202,36 @@ impl Action {
             }
         }
     }
+}
+
+/// Run `cmd` with `input` on stdin and collect its output, for at most
+/// [`COMMAND_TIMEOUT`].
+pub async fn run_captured(
+    mut cmd: tokio::process::Command,
+    input: String,
+    max_output: usize,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), ActionError> {
+    // Its own process group, so a timeout kills pipelines too.
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| ActionError::Spawn(format!("{}: {e}", cmd.as_std().get_program().to_string_lossy())))?;
+    feed_stdin(&mut child, input);
+    let pgid = child.id();
+    let result = match tokio::time::timeout(COMMAND_TIMEOUT, collect(&mut child, max_output)).await {
+        Ok(r) => r,
+        Err(_) => Err(ActionError::Timeout),
+    };
+    if result.is_err()
+        && let Some(pgid) = pgid.and_then(|p| rustix::process::Pid::from_raw(p as i32))
+    {
+        let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+    }
+    result
 }
 
 /// Wait for the command to exit while reading at most `max` bytes of stdout
@@ -269,7 +279,7 @@ async fn collect(
     Ok((status, out, err))
 }
 
-fn feed_stdin(child: &mut tokio::process::Child, text: String) {
+pub fn feed_stdin(child: &mut tokio::process::Child, text: String) {
     if let Some(mut stdin) = child.stdin.take() {
         // A command that ignores stdin closes it early; that is not an error.
         // A grandchild that keeps stdin open must not pin this task forever.

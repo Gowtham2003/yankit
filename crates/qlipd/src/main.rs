@@ -74,7 +74,10 @@ fn run(args: Args) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let result = rt.block_on(async move {
         let daemon = Daemon::new(store, cfg, wl);
+        tokio::spawn(Arc::clone(&daemon).run_script_requests());
+        daemon.set_script_data(data_dir.join("scripts"));
         daemon.set_config_path(config_path);
+        tokio::spawn(qlipd::watch::scripts(Arc::clone(&daemon)));
         let listener = server::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
         tracing::info!(socket = %socket.display(), data = %data_dir.display(), "qlipd ready");
         tokio::spawn(server::serve(listener, Arc::clone(&daemon)));

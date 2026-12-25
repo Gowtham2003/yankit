@@ -87,6 +87,12 @@ pub fn is_url(t: &str) -> bool {
     parse_url(t).is_some_and(|u| !u.host.is_empty())
 }
 
+pub fn is_web_url(t: &str) -> bool {
+    parse_url(t).is_some_and(|u| {
+        !u.host.is_empty() && (u.scheme.eq_ignore_ascii_case("http") || u.scheme.eq_ignore_ascii_case("https"))
+    })
+}
+
 pub fn is_email(t: &str) -> bool {
     let Some((user, host)) = t.split_once('@') else { return false };
     !user.is_empty()

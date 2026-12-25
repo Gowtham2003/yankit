@@ -217,14 +217,13 @@ is never stored.
 
 ### Lua scripts
 
-Scripts are `*.lua` files in `~/.config/qlip/scripts/`. They can look at every new copy
+Scripts are `*.lua` files in `~/.config/qlip/scripts/`, loaded again whenever they change. They can look at every new copy
 before it is saved, and add actions to the Ctrl+O menu. Start from the ones in
 [`scripts/examples`](scripts/examples):
 
 ```sh
 mkdir -p ~/.config/qlip/scripts
 cp scripts/examples/strip-tracking.lua ~/.config/qlip/scripts/
-qlip config reload   # load new and changed scripts
 qlip scripts         # what is loaded, and any errors
 ```
 
@@ -247,7 +246,13 @@ qlip.action {
 | Entry fields | `id` (nil in capture hooks), `kind`, `text`, `mimes`, `source_url`, `created_at` (ms), `pinned` |
 | `e:looks_like(what)` | `"json"`, `"url"`, `"email"`, `"path"` or `"color"` |
 | `qlip.action` fields | `name`, `run`, and optionally `match` and `kinds` (such as `{"image"}`) |
-| `qlip.set_clipboard(text)` | in an action: save `text` as a new entry and copy it |
+| `qlip.set_clipboard(text)` | save `text` as a new entry and copy it (not in capture hooks) |
+| `qlip.on(event, fn)` | `"capture"`, `"activate"` (an entry was copied from the history) or `"startup"` |
+| `qlip.every(seconds, fn)` | run `fn` again and again |
+| `qlip.notify(title, body)` | desktop notification, at most 10 a minute |
+| `qlip.store` | `get(key)`, `set(key, value)`: data that survives restarts, up to 1 MiB per script |
+| `qlip.spawn({"prog", "arg", input = "stdin"}, fn)` | run a program; `fn(result, err)` gets `ok`, `code`, `stdout`, `stderr`. Needs `exec` |
+| `qlip.http.get(url, fn)`, `.post(url, {body = "", headers = {}}, fn)` | `fn(response, err)` gets `ok`, `status`, `body`. Needs `net` |
 | `qlip.json` | `decode`, `encode`, `pretty`, `null` |
 | `qlip.url` | `parse` (scheme, host, port, path, query, fragment), `strip_tracking` |
 | `qlip.log` | `info`, `warn`, `error` (also `print`): qlipd's log |
@@ -255,9 +260,18 @@ qlip.action {
 A capture hook changes what qlip saves, not the clipboard itself: pasting right away still
 gives the original. Changed text is saved as plain text only.
 
-Scripts cannot run programs or reach files or the network. A capture hook gets 50 ms, an
-action 500 ms, and each script 64 MiB of memory. A hook that fails three times in a row is
-turned off, and so is a script that does not stop; `qlip config reload` turns them on again.
+Scripts cannot open files, and can only run programs or use the network if you allow it in
+`config.toml`. A script with `exec` can do anything you can, so read it first:
+
+```toml
+[scripts."open-in-mpv.lua"]
+capabilities = ["exec"]        # "exec": qlip.spawn, "net": qlip.http
+```
+
+Without `fn`, a program started by `qlip.spawn` keeps running on its own; with it, the
+program has a time limit. A capture hook gets 50 ms, everything else
+500 ms, and each script 64 MiB of memory. A hook or timer that fails three times in a row is
+turned off, and so is a script that does not stop (you get a notification); `qlip config reload` turns them on again.
 `qlip config set scripts.enabled false` turns all scripts off.
 
 ## Development
