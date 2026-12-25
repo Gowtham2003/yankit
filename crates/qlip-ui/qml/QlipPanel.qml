@@ -158,6 +158,10 @@ Item {
 
     // Called right before the popup becomes visible.
     function prepare() {
+        const paste = JSON.parse(clips.pasteStatus());
+        pastes = paste.enabled === true && !paste.unsupported;
+        held = {};
+        pasteId = null;
         hoverArmed = false;
         hoverOrigin = Qt.point(-1, -1);
         armHover.restart();
@@ -251,6 +255,41 @@ Item {
             return;
         if (clips.activate(list.currentIndex, primary))
             closeRequested();
+    }
+
+    // Pasting: the entry goes to the window that gets the keyboard back when
+    // the popup closes. Keys still held would mix with the ones qlipd sends,
+    // so the popup closes once they are up.
+    property bool pastes // turned on, and the desktop allows it
+    property var held: ({}) // keys down, by scan code
+    property var pasteId: null
+    readonly property var copyHints: pastes ? [["enter", "paste"], ["Ctrl enter", "copy"]] : [["enter", "copy"]]
+
+    function choose() { // Enter, click, Ctrl+1–9
+        if (pasteId !== null || list.currentIndex < 0)
+            return;
+        if (!pastes) {
+            copyCurrent(false);
+            return;
+        }
+        pasteId = JSON.parse(clips.idsBetween(list.currentIndex, list.currentIndex))[0] ?? null;
+        pasteIfReleased();
+    }
+    function pasteIfReleased() {
+        if (pasteId === null || Object.keys(held).length > 0)
+            return;
+        closeRequested();
+        pasteTimer.start();
+    }
+    Timer {
+        id: pasteTimer // lets the window disappear first
+        interval: 10
+        onTriggered: {
+            const why = panel.clips.paste(panel.pasteId);
+            panel.pasteId = null;
+            if (why !== "")
+                console.warn("qlip: not pasted:", why);
+        }
     }
 
     function setFilter(value) {
@@ -366,7 +405,22 @@ Item {
                     font.pixelSize: search.font.pixelSize
                 }
 
+                Keys.onReleased: event => {
+                    if (event.isAutoRepeat)
+                        return;
+                    delete panel.held[event.nativeScanCode];
+                    panel.pasteIfReleased();
+                }
                 Keys.onPressed: event => {
+                    panel.held[event.nativeScanCode] = true;
+                    if (panel.pasteId !== null) {
+                        if (event.key === Qt.Key_Escape) { // changed their mind
+                            panel.pasteId = null;
+                            panel.held = {};
+                        }
+                        event.accepted = true;
+                        return;
+                    }
                     const ctrl = event.modifiers & Qt.ControlModifier;
                     const alt = event.modifiers & Qt.AltModifier;
                     const shift = event.modifiers & Qt.ShiftModifier;
@@ -397,13 +451,16 @@ Item {
                             searchTimer.stop();
                             searchTimer.triggered();
                         }
-                        panel.copyCurrent(shift);
+                        if (shift || ctrl)
+                            panel.copyCurrent(shift);
+                        else
+                            panel.choose();
                     } else if (ctrl && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
                         // Counted from the most recent entry, not from the pins.
                         const row = panel.clips.firstRow() + event.key - Qt.Key_1;
                         if (row < list.count) {
                             list.currentIndex = row;
-                            panel.copyCurrent(false);
+                            panel.choose();
                         }
                     } else if (alt && event.key >= Qt.Key_1 && event.key <= Qt.Key_8) {
                         panel.setFilter(panel.filters[event.key - Qt.Key_1].value);
@@ -549,7 +606,7 @@ Item {
                 onHovered: pos => panel.hoverRow(index, pos)
                 onActivated: {
                     list.currentIndex = index;
-                    panel.copyCurrent(false);
+                    panel.choose();
                 }
             }
 
@@ -696,8 +753,8 @@ Item {
                 : preview.editing ? [["Ctrl+S", "save"], ["Esc", "cancel"]]
                 : panel.menuOpen ? [["updown", "choose"], ["enter", "run"], ["Esc", "back"]]
                 : panel.tagsOpen ? [["enter", "add"], ["Esc", "done"]]
-                : panel.previewShown ? [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["shift enter", "to selection"], ["Esc", "close"]]
-                : [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Ctrl+1–9", "quick copy"], ["shift enter", "to selection"]]
+                : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["shift enter", "to selection"], ["Esc", "close"]]
+                : [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Ctrl+1–9", panel.pastes ? "quick paste" : "quick copy"], ["shift enter", "to selection"]]
         }
     }
 }

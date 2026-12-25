@@ -66,6 +66,7 @@ Item {
             history: cfg.history || {},
             privacy: cfg.privacy || {},
             ui: cfg.ui || {},
+            paste: cfg.paste || {},
             scripts: cfg.scripts || {},
             actions: (cfg.actions || []).map(normalizeAction)
         };
@@ -147,7 +148,7 @@ Item {
             return false;
         }
         const values = {};
-        for (const section of ["history", "privacy", "ui", "scripts"]) {
+        for (const section of ["history", "privacy", "ui", "paste", "scripts"]) {
             for (const key of Object.keys(draft[section])) {
                 if (JSON.stringify(draft[section][key]) === JSON.stringify(original[section][key]))
                     continue;
@@ -511,6 +512,47 @@ Item {
                     ShortcutField {
                         id: shortcut
                         clips: page.clips
+                    }
+                }
+            }
+
+            // ------------------------------------------------ pasting
+            SettingsCard {
+                title: "Pasting"
+
+                SettingRow {
+                    id: pasteRow
+                    readonly property var status: JSON.parse(page.clips.pasteStatus())
+                    divider: false
+                    label: "Paste the chosen entry"
+                    description: status.unsupported ? "Not available: " + status.unsupported + "."
+                        : "Enter pastes into the window you came from, and Ctrl+Enter only copies. Other programs can then ask qlip to paste, too."
+                    ToggleSwitch {
+                        checked: page.draft?.paste.enabled ?? false
+                        onToggled: v => page.set("paste", "enabled", v)
+                    }
+                }
+                SettingRow {
+                    dim: !page.draft?.paste.enabled
+                    label: "Keys to send"
+                    description: page.draft?.paste.keys === "shift+insert" ? "Works in most programs and terminals. It also replaces the mouse selection." : "Sent by position: the V key of a US keyboard."
+                    SegmentedControl {
+                        options: [
+                            { label: "Shift+Insert", value: "shift+insert" },
+                            { label: "Ctrl+V", value: "ctrl+v" },
+                            { label: "Ctrl+Shift+V", value: "ctrl+shift+v" }
+                        ]
+                        value: page.draft?.paste.keys ?? "shift+insert"
+                        onPicked: v => page.set("paste", "keys", v)
+                    }
+                }
+                SettingRow {
+                    dim: !page.draft?.paste.enabled
+                    label: "Paste several lines"
+                    description: "Some terminals run each line as a command. When off, such entries are only copied."
+                    ToggleSwitch {
+                        checked: page.draft?.paste.multiline ?? true
+                        onToggled: v => page.set("paste", "multiline", v)
                     }
                 }
             }

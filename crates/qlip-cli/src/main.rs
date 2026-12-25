@@ -6,7 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
-    AddParams, AddRep, AddResult, NoteParams, RpcError, ShortcutResult, ShortcutSetParams,
+    AddParams, AddRep, AddResult, NoteParams, PasteResult, RpcError, ShortcutResult, ShortcutSetParams,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
     RunActionParams, RunActionResult, ScriptsResult, Stats, TagParams, TagsResult, Target, UiResult, method,
@@ -63,6 +63,8 @@ enum Cmd {
         #[command(flatten)]
         target: TargetArgs,
     },
+    /// Copy an entry and paste it into the focused window (`paste.enabled` must be on).
+    Paste { id: i64 },
     /// Choose an entry interactively and copy it ($QLIP_PICKER, default fzf).
     Pick {
         #[arg(short, long)]
@@ -432,6 +434,12 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
         }
         Cmd::Copy { id, target } => {
             let _: EntrySummary = c.call(method::ACTIVATE, ActivateParams { id, target: target.target() })?;
+        }
+        Cmd::Paste { id } => {
+            let r: PasteResult = c.call(method::PASTE, IdParams { id })?;
+            if let Some(why) = r.reason {
+                return Err(format!("copied, but not pasted: {why}").into());
+            }
         }
         Cmd::Pick { query, limit, origin, target } => {
             return pick(&mut c, query, limit, origin.origin(), target.target());

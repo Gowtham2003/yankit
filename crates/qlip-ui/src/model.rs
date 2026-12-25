@@ -216,6 +216,13 @@ pub mod qobject {
         #[qinvokable]
         fn config_reload(self: Pin<&mut ClipModel>) -> QString;
 
+        /// `PasteStatus` as JSON, or `{"error": "..."}`.
+        #[qinvokable]
+        fn paste_status(self: &ClipModel) -> QString;
+        /// Copy the entry and paste it into the focused window. Returns why it
+        /// was not pasted, or empty.
+        #[qinvokable]
+        fn paste(self: &ClipModel, id: i64) -> QString;
         /// The key that opens the popup, as a `ShortcutResult` JSON object or
         /// `{"error": "..."}`.
         #[qinvokable]
@@ -266,7 +273,7 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    AddParams, AddRep, AddResult, NoteParams, ShortcutResult, ShortcutSetParams,
+    AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus, ShortcutResult, ShortcutSetParams,
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin,
     PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, TagParams, TagsResult, Target,
@@ -1166,6 +1173,21 @@ impl qobject::ClipModel {
         };
         let r = self.call::<ConfigResult>(method::CONFIG_SET, params);
         config_reply(r)
+    }
+
+    fn paste_status(&self) -> QString {
+        match self.call::<PasteStatus>(method::PASTE_STATUS, serde_json::json!({})) {
+            Ok(s) => json_qs(&s),
+            Err(e) => json_qs(&serde_json::json!({ "error": e.to_string() })),
+        }
+    }
+
+    fn paste(&self, id: i64) -> QString {
+        let why = match self.call::<PasteResult>(method::PASTE, IdParams { id }) {
+            Ok(r) => r.reason.unwrap_or_default(),
+            Err(e) => e.to_string(),
+        };
+        QString::from(why.as_str())
     }
 
     fn shortcut_get(&self) -> QString {

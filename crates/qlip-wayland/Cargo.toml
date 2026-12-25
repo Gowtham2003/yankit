@@ -9,6 +9,7 @@ rust-version.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 wayland-protocols-wlr.workspace = true
+wayland-protocols-plasma.workspace = true
 rustix = { version = "1", features = ["event", "pipe"] }
 thiserror.workspace = true
 tracing.workspace = true

@@ -593,8 +593,28 @@ pub struct ShortcutSetParams {
     pub replace: bool,
 }
 
+/// Result of `paste`. The entry is on the clipboard either way.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PasteResult {
+    pub pasted: bool,
+    /// Why it was only copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PasteStatus {
+    /// Turned on in the settings.
+    pub enabled: bool,
+    /// Why the desktop does not allow it, if so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<String>,
+}
+
 /// Method names.
 pub mod method {
+    pub const PASTE: &str = "paste";
+    pub const PASTE_STATUS: &str = "paste.status";
     pub const SHORTCUT_GET: &str = "shortcut.get";
     pub const SHORTCUT_SET: &str = "shortcut.set";
     pub const LIST: &str = "list";

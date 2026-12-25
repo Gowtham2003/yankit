@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use qlip_proto::{
     Client, ClientError, CountResult, DaemonEvent, Entry, EntrySummary, IdParams, IdsParams, Kind, ListParams,
-    ListResult, ReadParams, ReadResult, RpcError, Stats, method,
+    ListResult, PasteResult, ReadParams, ReadResult, RpcError, Stats, method,
 };
 use qlip_wayland::{Capture, Representation, Selection};
 use qlipd::{config::Config, daemon::Daemon, server};
@@ -244,6 +244,23 @@ fn notes_survive_edits_and_merges() {
     h.capture(Selection::Primary, &[("text/plain", b"some text")]);
     assert_eq!(list().len(), 3);
     assert!(note(new.id, "").unwrap().note.is_none());
+}
+
+#[test]
+fn paste_only_when_turned_on() {
+    let code = |cfg: Config| {
+        let h = Harness::new(cfg);
+        h.text("x");
+        match h.client().call::<PasteResult>(method::PASTE, json!({ "id": 1 })).unwrap_err() {
+            ClientError::Rpc(e) => e.code,
+            e => panic!("{e}"),
+        }
+    };
+    assert!(!Config::default().paste.enabled);
+    assert_eq!(code(Config::default()), RpcError::INVALID_PARAMS);
+    let on = Config { paste: toml::from_str("enabled = true\nkeys = \"ctrl+shift+v\"").unwrap(), ..Config::default() };
+    assert_eq!(on.paste.keys.codes(), [29, 42, 47]);
+    assert_eq!(code(on), RpcError::NO_CLIPBOARD);
 }
 
 #[test]

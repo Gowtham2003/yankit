@@ -12,9 +12,52 @@ pub struct Config {
     pub history: History,
     pub privacy: Privacy,
     pub ui: Ui,
+    pub paste: Paste,
     pub scripts: Scripts,
     /// `[[actions]]`: commands offered for entries whose text matches.
     pub actions: Vec<ActionConfig>,
+}
+
+/// Pasting the chosen entry into the window that had the keyboard.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Paste {
+    pub enabled: bool,
+    pub keys: PasteKeys,
+    /// How long the window gets to take the keyboard back from the popup.
+    pub delay_ms: u64,
+    /// Also paste text of several lines. A terminal may run them.
+    pub multiline: bool,
+}
+
+impl Default for Paste {
+    fn default() -> Self {
+        Self { enabled: false, keys: PasteKeys::default(), delay_ms: 50, multiline: true }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum PasteKeys {
+    /// Works on every keyboard layout, and in terminals.
+    #[default]
+    #[serde(rename = "shift+insert")]
+    ShiftInsert,
+    /// By position: the key that is V on a US keyboard.
+    #[serde(rename = "ctrl+v")]
+    CtrlV,
+    #[serde(rename = "ctrl+shift+v")]
+    CtrlShiftV,
+}
+
+impl PasteKeys {
+    /// Linux key codes.
+    pub fn codes(self) -> &'static [u32] {
+        match self {
+            Self::ShiftInsert => &[42, 110],
+            Self::CtrlV => &[29, 47],
+            Self::CtrlShiftV => &[29, 42, 47],
+        }
+    }
 }
 
 /// Lua scripts (`scripts/*.lua` next to config.toml).

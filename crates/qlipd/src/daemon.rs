@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::Engine;
 use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
 use qlip_proto::{
-    AddParams, AddRep, AddResult, NoteParams,
+    AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus,
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
     ImportParams, ImportResult, Kind, ListParams, PauseParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
     RunActionResult, ScriptsResult, Stats, Target, UiResult, method, TagParams, TagsResult,
@@ -26,6 +26,11 @@ use crate::import;
 use crate::pause::{self, Pause};
 use crate::ingest::{self, KLIPPER_REOFFER_MIME};
 use crate::wayland::{Command, WaylandHandle, WlMessage};
+
+async fn keyboard() -> Result<qlip_wayland::Keyboard, String> {
+    let k = tokio::task::spawn_blocking(qlip_wayland::Keyboard::connect).await.map_err(|e| e.to_string())?;
+    k.map_err(|e| e.to_string())
+}
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -761,6 +766,14 @@ impl Daemon {
                 self.reload_config().map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e))?;
                 self.config_result()
             }
+            method::PASTE => {
+                let IdParams { id } = params(p)?;
+                json(self.paste(id).await?)
+            }
+            method::PASTE_STATUS => json(PasteStatus {
+                enabled: self.settings().cfg.paste.enabled,
+                unsupported: keyboard().await.err(),
+            }),
             method::SHORTCUT_GET => json(crate::shortcut::get().await?),
             method::SHORTCUT_SET => {
                 // Next to paused.json, in the data directory.
@@ -1088,6 +1101,33 @@ impl Daemon {
             scripts.activated(self.stored_entry(e));
         }
         json(summary)
+    }
+
+    /// Copy an entry and send the paste keys to the focused window. The
+    /// caller has closed its own window by now.
+    async fn paste(&self, id: i64) -> Result<PasteResult, RpcError> {
+        let cfg = self.settings().cfg.paste.clone();
+        // Only when the user turned it on: any program can ask.
+        if !cfg.enabled {
+            let m = "pasting is off; turn it on with `qlip config set paste.enabled true`";
+            return Err(RpcError::new(RpcError::INVALID_PARAMS, m));
+        }
+        // GNOME-style terminals paste the mouse selection with Shift+Insert.
+        let primary = cfg.keys == crate::config::PasteKeys::ShiftInsert && self.wl.as_ref().is_some_and(|w| w.supports_primary);
+        self.activate(id, if primary { Target::Both } else { Target::Clipboard }).await?;
+        let only_copied = |reason: String| Ok(PasteResult { pasted: false, reason: Some(reason) });
+        if !cfg.multiline && self.entry(id).await?.text.is_some_and(|t| t.trim_end().contains('\n')) {
+            return only_copied("it has several lines".into());
+        }
+        let mut keyboard = match keyboard().await {
+            Ok(k) => k,
+            Err(e) => return only_copied(e),
+        };
+        tokio::time::sleep(Duration::from_millis(cfg.delay_ms.min(2000))).await;
+        match tokio::task::spawn_blocking(move || keyboard.chord(cfg.keys.codes())).await.map_err(internal)? {
+            Ok(()) => Ok(PasteResult { pasted: true, reason: None }),
+            Err(e) => only_copied(e.to_string()),
+        }
     }
 
     /// A stored entry as scripts see it.

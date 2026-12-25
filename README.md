@@ -71,13 +71,22 @@ On KDE, set the key that opens the popup under *Settings → Shortcut*, or with
 takes it only with *Replace* or `--replace`; the other program gets it back when you change or
 remove qlip's shortcut. On other desktops, bind a key to `qlip toggle` in their settings.
 
+### Pasting
+
+With *Settings → Pasting* (or `qlip config set paste.enabled true`), choosing an entry also pastes it
+into the window you came from; Ctrl+Enter only copies. It is off by default and needs KDE Plasma 6.8
+or later. qlip sends Shift+Insert, which most programs and terminals understand; `paste.keys` can
+also be `ctrl+v` or `ctrl+shift+v`. Turn `paste.multiline` off to only copy text of several lines,
+which some terminals would run. While pasting is on, any program running as you can ask qlip to paste.
+
 ### Popup keys
 
 | Key | Action |
 |---|---|
 | type | search |
 | ↑ ↓ / Ctrl+J Ctrl+K, PgUp PgDn | move |
-| Enter / click | copy and close |
+| Enter / click | copy and close; with pasting on, paste |
+| Ctrl+Enter | copy and close, never paste |
 | Shift+Enter | copy to the primary selection |
 | Ctrl+1…9 | copy item 1…9 |
 | Tab / Shift+Tab, Alt+1…8 | switch filter (All, Text, Links, Code, Images, Files, Colors, Pinned) |
