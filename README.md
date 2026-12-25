@@ -338,3 +338,13 @@ cargo test --workspace
 cargo run -p qlip-wayland --example watch -- --keep   # log raw clipboard events
 RUST_LOG=qlipd=debug cargo run -p qlipd -- --data-dir /tmp/qlip-dev
 ```
+
+## License
+
+Copyright (C) 2026 Gowtham2003
+
+qlip is free software: you can redistribute it and/or modify it under the terms of the GNU General
+Public License as published by the Free Software Foundation, either version 3 of the License, or (at
+your option) any later version. It comes without any warranty. See [LICENSE](LICENSE).
+
+The bundled Phosphor icons are under the MIT license (`crates/qlip-ui/icons/phosphor/LICENSE`).
