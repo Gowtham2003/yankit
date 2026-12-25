@@ -118,6 +118,23 @@ pub mod qobject {
         /// Copy the entry at `row` (to the primary selection instead if `primary`).
         #[qinvokable]
         fn activate(self: Pin<&mut ClipModel>, row: i32, primary: bool) -> bool;
+        /// Copy only the text of the entry at `row`. False on failure, with
+        /// the message in `op_error`.
+        #[qinvokable]
+        fn activate_plain(self: Pin<&mut ClipModel>, row: i32) -> bool;
+        /// Copy the texts of the entries in the JSON array `ids` as one new
+        /// entry, oldest first. Returns what happened, or empty on failure,
+        /// with the message in `op_error`.
+        #[qinvokable]
+        fn join(self: Pin<&mut ClipModel>, ids: &QString) -> QString;
+        /// Paste the entries in the JSON array `ids` one after another, oldest
+        /// first. False on failure, with the message in `op_error`.
+        #[qinvokable]
+        fn start_sequence(self: Pin<&mut ClipModel>, ids: &QString) -> bool;
+        /// Swap the pin at `row` with the one above (`step` -1) or below (1).
+        /// Returns its row afterwards, or -1 if it cannot move.
+        #[qinvokable]
+        fn move_pin(self: Pin<&mut ClipModel>, row: i32, step: i32) -> i32;
         #[qinvokable]
         fn toggle_pin(self: Pin<&mut ClipModel>, row: i32);
         #[qinvokable]
@@ -233,7 +250,7 @@ pub mod qobject {
         /// Copy the entry and paste it into the focused window. Returns why it
         /// was not pasted, or empty.
         #[qinvokable]
-        fn paste(self: &ClipModel, id: i64) -> QString;
+        fn paste(self: &ClipModel, id: i64, plain: bool) -> QString;
         /// Call `encryption.<what>`: status, prepare, enable, disable, unlock.
         /// The answer comes as `encryption_reply`, since the password store
         /// may wait for its owner.
@@ -296,7 +313,7 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus, ShortcutResult, Snippet, ShortcutSetParams,
+    AddParams, AddRep, AddResult, JoinParams, JoinResult, MovePinParams, NoteParams, PasteParams, PasteResult, PinOrder, SequenceParams, SequenceStatus, PasteStatus, ShortcutResult, Snippet, ShortcutSetParams,
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin,
     PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, TagParams, TagsResult, Target,
@@ -716,12 +733,80 @@ impl qobject::ClipModel {
     fn activate(self: Pin<&mut Self>, row: i32, primary: bool) -> bool {
         let Some(id) = self.id_at(row) else { return false };
         let target = if primary { Target::Primary } else { Target::Clipboard };
-        match self.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target }) {
+        match self.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target, plain: false }) {
             Ok(_) => true,
             Err(e) => {
                 self.set_failure(&e);
                 false
             }
+        }
+    }
+
+    fn activate_plain(self: Pin<&mut Self>, row: i32) -> bool {
+        let Some(id) = self.id_at(row) else { return false };
+        let r = self.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target: Target::Clipboard, plain: true });
+        self.op_result(r).is_some()
+    }
+
+    fn join(self: Pin<&mut Self>, ids: &QString) -> QString {
+        let p = JoinParams { ids: parse_ids(ids), separator: None, oldest_first: true, copy: true };
+        let r = self.call::<JoinResult>(method::JOIN, p);
+        let Some(r) = self.op_result(r) else { return QString::default() };
+        let mut text = format!("Copied {} entries as one, oldest first", r.joined);
+        if r.skipped > 0 {
+            text += &format!(" ({} without text left out)", r.skipped);
+        }
+        QString::from(text.as_str())
+    }
+
+    fn start_sequence(self: Pin<&mut Self>, ids: &QString) -> bool {
+        let p = SequenceParams { ids: parse_ids(ids), oldest_first: true };
+        let r = self.call::<SequenceStatus>(method::SEQUENCE_START, p);
+        self.op_result(r).is_some()
+    }
+
+    fn move_pin(mut self: Pin<&mut Self>, row: i32, step: i32) -> i32 {
+        let pin = |row: i32| usize::try_from(row).ok().and_then(|r| self.items.get(r)).filter(|e| e.pinned).map(|e| e.id);
+        let (Some(id), Some(to)) = (pin(row), pin(row + step)) else { return -1 };
+        if !self.pins_in_order() || self.grouped() && row.max(row + step) >= self.pin_rows {
+            return -1;
+        }
+        let r = self.call::<PinOrder>(method::PIN_MOVE, MovePinParams { id, to });
+        let Some(PinOrder { ids }) = self.as_mut().op_result(r) else { return -1 };
+        self.as_mut().order_pins(&ids);
+        self.row_of(id).map_or(-1, |r| r as i32)
+    }
+
+    /// Put the pins that are loaded into the order of `ids`, which has all pins.
+    fn order_pins(mut self: Pin<&mut Self>, ids: &[i64]) {
+        if !self.pins_in_order() {
+            return;
+        }
+        let (shown, all) = if self.grouped() {
+            (self.pin_rows as usize, self.pins_total as usize)
+        } else {
+            let pins = self.items.iter().take_while(|e| e.pinned).count();
+            (pins, if pins < self.items.len() { pins } else { self.recent_total as usize })
+        };
+        let here: HashSet<i64> = self.items[..shown].iter().map(|e| e.id).collect();
+        if shown < all && !ids.iter().take(shown).all(|id| here.contains(id)) {
+            self.reload(); // another pin moved into view
+            return;
+        }
+        for (at, id) in ids.iter().filter(|id| here.contains(id)).enumerate() {
+            let Some(row) = self.row_of(*id).filter(|r| *r > at) else { continue };
+            let root = QModelIndex::default();
+            let (r, d) = (row as i32, at as i32);
+            if !unsafe { self.as_mut().begin_move_rows(&root, r, r, &root, d) } {
+                continue;
+            }
+            {
+                let mut this = self.as_mut().rust_mut();
+                let items = &mut this.as_mut().get_mut().items;
+                let entry = items.remove(row);
+                items.insert(at, entry);
+            }
+            unsafe { self.as_mut().end_move_rows() };
         }
     }
 
@@ -912,6 +997,11 @@ impl qobject::ClipModel {
                 }
                 self.as_mut().remove_ids(&ids.into_iter().collect());
                 self.history_touched();
+            }
+            "pins_reordered" => {
+                if let Ok(PinOrder { ids }) = serde_json::from_value(n.params) {
+                    self.order_pins(&ids);
+                }
             }
             "history_changed" => {
                 self.images.borrow_mut().clear();
@@ -1253,8 +1343,8 @@ impl qobject::ClipModel {
         }
     }
 
-    fn paste(&self, id: i64) -> QString {
-        let why = match self.call::<PasteResult>(method::PASTE, IdParams { id }) {
+    fn paste(&self, id: i64, plain: bool) -> QString {
+        let why = match self.call::<PasteResult>(method::PASTE, PasteParams { id, plain }) {
             Ok(r) => r.reason.unwrap_or_default(),
             Err(e) => e.to_string(),
         };

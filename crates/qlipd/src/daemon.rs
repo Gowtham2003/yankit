@@ -1,6 +1,7 @@
 //! Daemon core: ingest captures into the store, answer RPC methods, and
 //! broadcast changes to subscribers.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use qlip_proto::{
     AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus,
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
     ImportParams, ImportResult, Kind, ListParams, PauseParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
-    RunActionResult, ScriptsResult, Stats, Target, UiResult, method, RecoveryKey, TagParams, TagsResult, UnlockParams,
+    RunActionResult, ScriptsResult, Stats, Target, UiResult, method, JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, RecoveryKey, SequenceParams, SequenceStatus, TagParams, TagsResult, UnlockParams,
 };
 use qlip_store::{InsertOutcome, RepData, Store};
 use qlip_wayland::{Capture, Event, IgnoreReason, Representation, Selection};
@@ -50,7 +51,29 @@ struct Runtime {
     /// What sync last copied, and when: the same content coming back soon
     /// after is another tool echoing it, not a new copy (loop guard).
     last_synced: Option<([u8; 32], std::time::Instant)>,
+    /// Entries being pasted one after another.
+    sequence: Option<Sequence>,
 }
+
+struct Sequence {
+    /// After the one on the clipboard.
+    rest: VecDeque<i64>,
+    total: usize,
+    /// Last read by a tool that looks at every copy.
+    watched: Option<Instant>,
+    /// The clipboard was pasted: when to go on.
+    next_at: Option<Instant>,
+}
+
+/// Klipper and other tools read every new clipboard at once. Reads this soon
+/// after an entry was set are not taken for a paste. Not longer than needed:
+/// Qt programs keep what they read, so a paste missed here is not seen again
+/// when it is repeated.
+const SEQUENCE_GRACE: Duration = Duration::from_millis(200);
+/// Reads that follow such a read this closely belong to it.
+const SEQUENCE_BURST: Duration = Duration::from_millis(80);
+/// Programs may read several formats for one paste: wait until they are done.
+const SEQUENCE_QUIET: Duration = Duration::from_millis(150);
 
 /// How long synced content is remembered by the loop guard.
 const SYNC_ECHO_WINDOW: Duration = Duration::from_secs(2);
@@ -409,11 +432,22 @@ impl Daemon {
         let mut pending_primary: Option<(Capture, Instant, bool)> = None;
         loop {
             let deadline = pending_primary.as_ref().map(|(_, d, _)| *d);
+            let next_at = self.rt.lock().unwrap().sequence.as_ref().and_then(|s| s.next_at);
             tokio::select! {
                 msg = rx.recv() => match msg {
                     Some(WlMessage::Event(Event::Captured(c))) if c.selection == Selection::Primary => {
                         let settle = Duration::from_millis(self.settings().cfg.history.primary_settle_ms);
                         pending_primary = Some((c, Instant::now() + settle, true));
+                    }
+                    Some(WlMessage::Event(Event::Read { after })) => {
+                        if let Some(s) = self.rt.lock().unwrap().sequence.as_mut() {
+                            let now = Instant::now();
+                            if after < SEQUENCE_GRACE || s.watched.is_some_and(|w| now - w < SEQUENCE_BURST) {
+                                s.watched = Some(now);
+                            } else {
+                                s.next_at = Some(now + SEQUENCE_QUIET);
+                            }
+                        }
                     }
                     Some(WlMessage::Event(e)) => {
                         if let Some(p) = pending_primary.as_mut() {
@@ -435,12 +469,24 @@ impl Daemon {
                         self.ingest(c, sync).await;
                     }
                 }
+                _ = tokio::time::sleep_until(next_at.unwrap_or_else(Instant::now)), if next_at.is_some() => {
+                    if let Err(e) = self.sequence_next().await {
+                        tracing::warn!("paste in sequence stopped: {}", e.message);
+                    }
+                }
             }
         }
     }
 
     async fn handle_event(&self, e: Event) {
+        // Something else was copied: a sequence must not overwrite it.
+        if let Event::Captured(Capture { selection: Selection::Clipboard, .. })
+        | Event::Ignored { selection: Selection::Clipboard, reason: IgnoreReason::Secret, .. } = &e
+        {
+            self.rt.lock().unwrap().sequence = None;
+        }
         match e {
+            Event::Read { .. } => {} // see `run_ingest`
             Event::Captured(c) => self.ingest_capture(c).await,
             Event::Cleared(Selection::Clipboard) if self.settings().cfg.history.prevent_empty => self.refill_clipboard().await,
             Event::Cleared(sel) => tracing::debug!(?sel, "selection cleared"),
@@ -600,6 +646,9 @@ impl Daemon {
             }
             rt.last_synced = Some((hash, std::time::Instant::now()));
         }
+        if target == Selection::Clipboard {
+            self.rt.lock().unwrap().sequence = None;
+        }
         wl.send(Command::Set(target, c.reps.clone()));
     }
 
@@ -658,8 +707,8 @@ impl Daemon {
                 json(result)
             }
             method::ACTIVATE => {
-                let ActivateParams { id, target } = params(p)?;
-                self.activate(id, target).await
+                let ActivateParams { id, target, plain } = params(p)?;
+                self.activate(id, target, plain).await
             }
             method::PIN | method::UNPIN if p.get("ids").is_some() => {
                 // Bulk form: {ids} → {count} of entries that exist.
@@ -688,6 +737,24 @@ impl Daemon {
                 let s = self.db(move |s| s.set_pinned(id, pinned)).await?.ok_or_else(|| not_found(id))?;
                 self.emit(DaemonEvent::EntryUpdated { entry: s.clone() });
                 json(s)
+            }
+            method::PIN_MOVE => {
+                let MovePinParams { id, to } = params(p)?;
+                let ids = self.db(move |s| s.place_pin(id, to)).await?;
+                let ids = ids.ok_or_else(|| RpcError::new(RpcError::INVALID_PARAMS, "only pinned entries can be moved"))?;
+                self.emit(DaemonEvent::PinsReordered { ids: ids.clone() });
+                json(PinOrder { ids })
+            }
+            method::JOIN => json(self.join(params(p)?).await?),
+            method::SEQUENCE_START => json(self.sequence_start(params(p)?).await?),
+            method::SEQUENCE_STATUS => json(self.sequence_status()),
+            method::SEQUENCE_NEXT => {
+                self.sequence_next().await?;
+                json(self.sequence_status())
+            }
+            method::SEQUENCE_STOP => {
+                self.rt.lock().unwrap().sequence = None;
+                json(self.sequence_status())
             }
             method::TAG | method::UNTAG => {
                 let TagParams { ids, tag } = params(p)?;
@@ -782,8 +849,8 @@ impl Daemon {
                 self.config_result()
             }
             method::PASTE => {
-                let IdParams { id } = params(p)?;
-                json(self.paste(id).await?)
+                let PasteParams { id, plain } = params(p)?;
+                json(self.paste(id, plain).await?)
             }
             method::PASTE_STATUS => json(PasteStatus {
                 enabled: self.settings().cfg.paste.enabled,
@@ -1072,7 +1139,9 @@ impl Daemon {
             wl.send(Command::Set(Selection::Primary, reps.clone()));
         }
         wl.send(Command::Set(Selection::Clipboard, reps));
-        self.rt.lock().unwrap().clipboard_entry = Some(id);
+        let mut rt = self.rt.lock().unwrap();
+        rt.clipboard_entry = Some(id);
+        rt.sequence = None;
     }
 
     fn removed(&self, ids: Vec<i64>) -> RpcResult {
@@ -1089,11 +1158,85 @@ impl Daemon {
         json(CountResult { count })
     }
 
-    async fn activate(&self, id: i64, target: Target) -> RpcResult {
-        let wl = self
-            .wl
-            .as_ref()
-            .ok_or_else(|| RpcError::new(RpcError::NO_CLIPBOARD, "qlipd is running without Wayland"))?;
+    /// `join`: the result is a normal new entry; the others stay as they are.
+    async fn join(&self, p: JoinParams) -> Result<JoinResult, RpcError> {
+        if p.copy {
+            self.wayland()?; // before anything is stored
+        }
+        let ids = unique(p.ids);
+        let asked = ids.len() as u64;
+        let mut entries = self
+            .db(move |s| ids.into_iter().filter_map(|id| text_of(s, id).transpose()).collect::<Result<Vec<_>, _>>())
+            .await?;
+        if p.oldest_first {
+            entries.sort_by_key(|(e, _)| (e.last_used_at, e.id));
+        }
+        let texts: Vec<String> = entries.into_iter().filter_map(|(_, text)| text).collect();
+        if texts.is_empty() {
+            return Err(RpcError::new(RpcError::INVALID_PARAMS, "none of these entries has text"));
+        }
+        let joined = texts.len() as u64;
+        // A line copied with its line break must not leave an empty line.
+        let lines: Vec<&str> = texts.iter().map(|t| t.strip_suffix('\n').unwrap_or(t)).collect();
+        let text = lines.join(p.separator.as_deref().unwrap_or("\n"));
+        let entry = self.add_reps(vec![("text/plain;charset=utf-8".into(), text.into_bytes())], false).await?;
+        if p.copy {
+            self.activate(entry.id, Target::Clipboard, false).await?;
+        }
+        Ok(JoinResult { entry, joined, skipped: asked - joined })
+    }
+
+    /// Put the first entry on the clipboard. Each time it is pasted, the next
+    /// one follows, until something else is copied.
+    async fn sequence_start(&self, p: SequenceParams) -> Result<SequenceStatus, RpcError> {
+        self.wayland()?;
+        let ids = unique(p.ids);
+        let mut found = self.db(move |s| ids.into_iter().filter_map(|id| s.summary(id).transpose()).collect::<Result<Vec<_>, _>>()).await?;
+        if p.oldest_first {
+            found.sort_by_key(|e| (e.last_used_at, e.id));
+        }
+        if found.is_empty() {
+            return Err(RpcError::new(RpcError::INVALID_PARAMS, "none of these entries exist"));
+        }
+        let total = found.len();
+        self.sequence_set(found.into_iter().map(|e| e.id).collect(), total).await?;
+        Ok(self.sequence_status())
+    }
+
+    async fn sequence_next(&self) -> Result<(), RpcError> {
+        let Some(s) = self.rt.lock().unwrap().sequence.take() else { return Ok(()) };
+        self.sequence_set(s.rest, s.total).await
+    }
+
+    /// Go on with the first of `rest` that still exists. After the last one
+    /// the sequence is over, and that entry stays on the clipboard.
+    async fn sequence_set(&self, mut rest: VecDeque<i64>, total: usize) -> Result<(), RpcError> {
+        while let Some(id) = rest.pop_front() {
+            match self.activate(id, Target::Clipboard, false).await {
+                Ok(_) => {
+                    self.rt.lock().unwrap().sequence = Some(Sequence { rest, total, watched: None, next_at: None });
+                    return Ok(());
+                }
+                Err(e) if e.code == RpcError::NOT_FOUND => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn sequence_status(&self) -> SequenceStatus {
+        match &self.rt.lock().unwrap().sequence {
+            Some(s) => SequenceStatus { left: s.rest.len() as u64 + 1, total: s.total as u64 },
+            None => SequenceStatus::default(),
+        }
+    }
+
+    fn wayland(&self) -> Result<&WaylandHandle, RpcError> {
+        self.wl.as_ref().ok_or_else(|| RpcError::new(RpcError::NO_CLIPBOARD, "qlipd is running without Wayland"))
+    }
+
+    async fn activate(&self, id: i64, target: Target, plain: bool) -> RpcResult {
+        let wl = self.wayland()?;
         if target != Target::Clipboard && !wl.supports_primary {
             return Err(RpcError::new(
                 RpcError::NO_CLIPBOARD,
@@ -1103,11 +1246,22 @@ impl Daemon {
         let now = self.tick();
         let (summary, reps) = self
             .db(move |s| {
-                let reps = s.load_all(id)?;
+                let reps = if plain {
+                    let text = text_of(s, id)?.and_then(|(_, text)| text);
+                    text.map(|t| ("text/plain;charset=utf-8".to_owned(), t.into_bytes())).into_iter().collect()
+                } else {
+                    s.load_all(id)?
+                };
+                if plain && reps.is_empty() {
+                    return Ok((s.summary(id)?, reps));
+                }
                 Ok((s.touch(id, now)?, reps))
             })
             .await?;
         let summary = summary.ok_or_else(|| not_found(id))?;
+        if plain && reps.is_empty() {
+            return Err(RpcError::new(RpcError::INVALID_PARAMS, "this entry has no text"));
+        }
         let reps = to_reps(reps);
         match target {
             Target::Clipboard => self.set_clipboard(wl, id, reps),
@@ -1117,7 +1271,9 @@ impl Daemon {
             Target::Both => {
                 wl.send(Command::Set(Selection::Primary, reps.clone()));
                 wl.send(Command::Set(Selection::Clipboard, reps));
-                self.rt.lock().unwrap().clipboard_entry = Some(id);
+                let mut rt = self.rt.lock().unwrap();
+                rt.clipboard_entry = Some(id);
+                rt.sequence = None;
             }
         }
         self.emit(DaemonEvent::EntryUpdated { entry: summary.clone() });
@@ -1131,7 +1287,7 @@ impl Daemon {
 
     /// Copy an entry and send the paste keys to the focused window. The
     /// caller has closed its own window by now.
-    async fn paste(&self, id: i64) -> Result<PasteResult, RpcError> {
+    async fn paste(&self, id: i64, plain: bool) -> Result<PasteResult, RpcError> {
         let cfg = self.settings().cfg.paste.clone();
         // Only when the user turned it on: any program can ask.
         if !cfg.enabled {
@@ -1140,7 +1296,7 @@ impl Daemon {
         }
         // GNOME-style terminals paste the mouse selection with Shift+Insert.
         let primary = cfg.keys == crate::config::PasteKeys::ShiftInsert && self.wl.as_ref().is_some_and(|w| w.supports_primary);
-        self.activate(id, if primary { Target::Both } else { Target::Clipboard }).await?;
+        self.activate(id, if primary { Target::Both } else { Target::Clipboard }, plain).await?;
         let only_copied = |reason: String| Ok(PasteResult { pasted: false, reason: Some(reason) });
         if !cfg.multiline && self.entry(id).await?.text.is_some_and(|t| t.trim_end().contains('\n')) {
             return only_copied("it has several lines".into());
@@ -1227,6 +1383,30 @@ fn synthetic_capture(reps: Vec<(String, Vec<u8>)>) -> Capture {
         skipped: Vec::new(),
         read_time: Duration::ZERO,
     }
+}
+
+fn unique(ids: Vec<i64>) -> Vec<i64> {
+    let mut seen = std::collections::HashSet::new();
+    ids.into_iter().filter(|id| seen.insert(*id)).collect()
+}
+
+/// An entry and its text without formatting: `None` for images.
+fn text_of(s: &Store, id: i64) -> qlip_store::Result<Option<(EntrySummary, Option<String>)>> {
+    let Some(e) = s.get(id)? else { return Ok(None) };
+    let load = |mime| Ok::<_, qlip_store::Error>(s.load(id, mime)?.map(|d| String::from_utf8_lossy(&d).into_owned()));
+    let text = if e.summary.kind == Kind::Image {
+        None
+    } else if e.text.is_some() {
+        e.text
+    } else if let Some(uris) = load("text/uri-list")? {
+        let lines = uris.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+        let paths: Vec<String> =
+            lines.map(|l| l.strip_prefix("file://").map_or_else(|| l.to_owned(), ingest::percent_decode)).collect();
+        Some(paths.join("\n"))
+    } else {
+        load("text/html")?.map(|h| crate::html::to_text(&h))
+    };
+    Ok(Some((e.summary, text.filter(|t| !t.is_empty()))))
 }
 
 fn to_reps(reps: Vec<(String, Vec<u8>)>) -> Vec<Representation> {

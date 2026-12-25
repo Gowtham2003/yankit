@@ -89,6 +89,7 @@ fn main() {
                             }
                         }
                 }
+                Event::Read { after } => println!("[{t:8.2}] read after {after:?}"),
                 Event::Ignored { selection, reason, offered } => {
                     println!("[{t:8.2}] {selection:?}: ignored ({reason:?}); offered {offered:?}");
                 }

@@ -35,8 +35,12 @@ qlip list --pins-first   # in the order the popup shows them
 qlip list -s         # only mouse selections, if you enabled them (-c: only copies)
 qlip pick            # choose with fzf (or $QLIP_PICKER; it can call "$QLIP_BIN" get ID) and copy
 qlip copy 42         # put entry 42 back on the clipboard
+qlip copy 42 --plain   # only the text, without formatting
+qlip copy 42 43 44   # join them in this order into a new entry (--separator ', ')
+qlip sequence --last 3 # paste the last 3 copies one after another (or give ids)
 qlip get 42          # print it
 qlip pin 42 43 / qlip unpin 42   # pinned entries survive `clear` and history limits
+qlip move-pin 42 up    # or down, top, bottom
 qlip tag work 42 43 / qlip untag work 42   # tagged entries are kept too
 qlip tags / qlip list --tag work
 qlip delete 42 / qlip clear   # clear keeps entries you pinned, tagged or noted (--all removes them too)
@@ -87,9 +91,12 @@ which some terminals would run. While pasting is on, any program running as you 
 | Enter / click | copy and close; with pasting on, paste |
 | Ctrl+Enter | copy and close, never paste |
 | Shift+Enter | copy to the primary selection |
+| Alt+Enter | like Enter, but only the text, without its formatting |
+| Ctrl+Shift+Enter | paste in order: this entry and all newer ones, oldest first (see below) |
 | Ctrl+1…9 | copy item 1…9 |
 | Tab / Shift+Tab, Alt+1…8 | switch filter (All, Text, Links, Code, Images, Files, Colors, Pinned) |
 | Ctrl+P | pin / unpin |
+| Alt+↑ / Alt+↓ | move a pinned entry (not while searching) |
 | Ctrl+T | add or remove tags; type `#work` in the search to find them |
 | Del (at the end of the search text) | delete entry |
 | Ctrl+N | write a new entry (Ctrl+S saves, Ctrl+Enter saves and copies) |
@@ -97,6 +104,16 @@ which some terminals would run. While pasting is on, any program running as you 
 | Ctrl+R | search with a regular expression ([Rust syntax](https://docs.rs/regex/latest/regex/#syntax)); case is ignored unless it starts with `(?-i)` |
 | Ctrl+, | open the settings |
 | Esc | clear the search, then close |
+
+The manager has the same keys for pins and plain text (also Ctrl+Shift+C). With several entries
+selected, *Copy as one* or Ctrl+C joins their texts, one per line and oldest first, into a new entry.
+
+**Pasting in order** fills forms: copy the values one after another, open the popup, go to the first
+one you copied and press Ctrl+Shift+Enter. Each Ctrl+V then pastes the next value. Copying anything
+else ends it. In the manager, select entries and use *Paste in order*. qlip goes on when a program reads
+the clipboard, so leave about half a second between pastes; a program that reads the clipboard without
+pasting skips an entry. `qlip sequence` tells how many are left, `qlip sequence --next` goes on by hand.
+The manager has the same key when several entries are selected.
 
 ### Look
 

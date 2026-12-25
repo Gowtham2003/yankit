@@ -355,6 +355,18 @@ fn pins_keep_their_order() {
     s.set_pinned(ids[3], true).unwrap();
     assert_eq!(first(&s, None), ["a", "d", "b"]);
 
+    // Moved by hand, over several places and back.
+    s.set_pinned(ids[1], true).unwrap();
+    assert_eq!(first(&s, Some(true)), ["a", "d", "b"]);
+    assert_eq!(s.place_pin(ids[1], ids[0]).unwrap().unwrap(), [ids[1], ids[0], ids[3]]);
+    assert_eq!(first(&s, Some(true)), ["b", "a", "d"]);
+    s.place_pin(ids[1], ids[3]).unwrap();
+    assert_eq!(first(&s, Some(true)), ["a", "d", "b"]);
+    s.place_pin(ids[1], ids[1]).unwrap();
+    s.set_pinned(ids[1], false).unwrap();
+    assert_eq!(s.place_pin(ids[1], ids[0]).unwrap(), None, "not pinned");
+    assert_eq!(first(&s, None), ["a", "d", "b"]);
+
     // Upgraded from version 2: the last used pin comes first.
     s.touch(ids[3], 20).unwrap();
     s.conn.execute_batch("DROP TABLE entry_notes; DROP INDEX entries_pinned; ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 2;").unwrap();

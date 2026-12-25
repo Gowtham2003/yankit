@@ -417,6 +417,22 @@ impl Store {
         self.summary(to)
     }
 
+    /// Move the pin `id` to the place of the pin `to`, shifting those between.
+    /// Returns all pins in their new order; `None` if one of the two is not pinned.
+    pub fn place_pin(&mut self, id: i64, to: i64) -> Result<Option<Vec<i64>>> {
+        let mut order = self.ids("SELECT id FROM entries WHERE pinned = 1 ORDER BY pin_pos, last_used_at DESC, id DESC", [])?;
+        let place = |x| order.iter().position(|i| *i == x);
+        let (Some(from), Some(at)) = (place(id), place(to)) else { return Ok(None) };
+        order.remove(from);
+        order.insert(at, id);
+        let tx = self.conn.transaction()?;
+        for (id, pos) in order.iter().zip(1i64..) {
+            tx.execute("UPDATE entries SET pin_pos = ?2 WHERE id = ?1 AND pin_pos IS NOT ?2", params![id, pos])?;
+        }
+        tx.commit()?;
+        Ok(Some(order))
+    }
+
     /// Add or remove a (normalized) tag; returns the entries that exist.
     pub fn set_tag(&mut self, ids: &[i64], tag: &str, on: bool) -> Result<Vec<EntrySummary>> {
         let tx = self.conn.transaction()?;

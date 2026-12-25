@@ -296,6 +296,34 @@ Window {
         report(clips.activate(row, false), "Copied to the clipboard");
     }
 
+    function copyPlain() {
+        const id = selectedCount === 1 ? selectedIds()[0] : currentId;
+        const row = id !== null ? clips.rowOfId(id) : -1;
+        if (row >= 0)
+            report(clips.activatePlain(row), "Copied as plain text");
+    }
+
+    // Copy (Ctrl+C, Enter, the button): several entries become one.
+    function copySelection() {
+        if (selectedCount < 2) {
+            copyCurrent();
+            return;
+        }
+        const done = clips.join(JSON.stringify(selectedIds()));
+        report(done !== "", done);
+    }
+
+    function pasteInOrder() {
+        const ids = selectedIds();
+        report(clips.startSequence(JSON.stringify(ids)), "Paste " + ids.length + " times: the entries come one after another, oldest first");
+    }
+
+    function movePin(step) {
+        const row = clips.movePin(list.currentIndex, step);
+        if (row >= 0)
+            setCurrent(row);
+    }
+
     function togglePinCurrent() {
         if (list.currentIndex >= 0)
             clips.togglePin(list.currentIndex);
@@ -466,7 +494,17 @@ Window {
     Shortcut {
         sequences: [StandardKey.Copy]
         enabled: win.listKeys
-        onActivated: win.copyCurrent()
+        onActivated: win.copySelection()
+    }
+    Shortcut {
+        sequences: ["Ctrl+Shift+Return", "Ctrl+Shift+Enter"]
+        enabled: win.listKeys && win.selectedCount > 1
+        onActivated: win.pasteInOrder()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+C"
+        enabled: win.listKeys && win.selectedCount < 2
+        onActivated: win.copyPlain()
     }
     Shortcut {
         sequence: "Ctrl+P"
@@ -934,10 +972,15 @@ Window {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 6
                         TonalButton {
-                            text: "Copy"
-                            enabled: win.selectedCount === 1
+                            text: win.selectedCount > 1 ? "Copy as one" : "Copy"
                             color: Theme.surfaceContainerHighest
-                            onClicked: win.copyCurrent()
+                            onClicked: win.copySelection()
+                        }
+                        TonalButton {
+                            text: "Paste in order"
+                            visible: win.selectedCount > 1 && listCard.width > 640
+                            color: Theme.surfaceContainerHighest
+                            onClicked: win.pasteInOrder()
                         }
                         TonalButton {
                             text: "Pin"
@@ -1016,6 +1059,16 @@ Window {
                     const page = Math.max(1, Math.floor(list.height / 48) - 1);
                     let target = -1;
                     const cur = list.currentIndex;
+                    if (event.modifiers & Qt.AltModifier) {
+                        if (event.key === Qt.Key_Up || event.key === Qt.Key_Down)
+                            win.movePin(event.key === Qt.Key_Up ? -1 : 1);
+                        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                            win.copyPlain();
+                        else
+                            return;
+                        event.accepted = true;
+                        return;
+                    }
                     if (event.key === Qt.Key_Down)
                         target = cur < 0 ? 0 : Math.min(list.count - 1, cur + 1);
                     else if (event.key === Qt.Key_Up)
@@ -1033,7 +1086,7 @@ Window {
                         event.accepted = true;
                         return;
                     } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && cur >= 0) {
-                        win.copyCurrent();
+                        win.copySelection();
                         event.accepted = true;
                         return;
                     } else

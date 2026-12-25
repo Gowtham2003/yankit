@@ -115,12 +115,16 @@ impl Source {
 }
 
 /// Write one representation to a requesting client without blocking the event loop.
-fn serve(state: &State, source_id: &wayland_client::backend::ObjectId, mime: String, fd: OwnedFd) {
+fn serve(state: &mut State, source_id: &wayland_client::backend::ObjectId, mime: String, fd: OwnedFd) {
     let data: Option<Arc<Vec<Representation>>> =
         state.sources.get(source_id).map(|(_, reps)| Arc::clone(reps));
     let Some(reps) = data else {
         return; // unknown source: dropping fd closes the pipe
     };
+    if let Some((id, set_at)) = &state.clipboard_source
+        && id == source_id && reps.iter().any(|r| r.mime == mime) {
+            state.reads.push(crate::Event::Read { after: set_at.elapsed() });
+        }
     std::thread::spawn(move || {
         let mut file = std::fs::File::from(fd);
         if let Some(rep) = reps.iter().find(|r| r.mime == mime)

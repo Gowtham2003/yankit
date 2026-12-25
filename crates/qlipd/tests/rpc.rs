@@ -764,3 +764,68 @@ fn bulk_pin_and_unpin() {
     let e: EntrySummary = c.call(method::PIN, IdParams { id: ids[1] }).unwrap();
     assert!(e.pinned);
 }
+
+#[test]
+fn join_makes_a_new_entry() {
+    let h = Harness::new(Config::default());
+    let mut c = h.client();
+    h.text("one\n");
+    h.capture(Selection::Clipboard, &[("text/plain;charset=utf-8", b"two"), ("text/html", b"<b>two</b>")]);
+    h.capture(Selection::Clipboard, &[("image/png", b"\x89PNG not really")]);
+    h.text("three");
+    let mut join = |p: serde_json::Value| c.call::<qlip_proto::JoinResult>(method::JOIN, p);
+    let ids: Vec<i64> = {
+        let all: ListResult = h.client().call(method::LIST, ListParams { limit: 10, ..Default::default() }).unwrap();
+        all.items.iter().map(|e| e.id).collect()
+    };
+    assert_eq!(ids.len(), 4);
+    let text = |id| h.client().call::<Entry>(method::GET, IdParams { id }).unwrap();
+
+    let r = join(json!({"ids": ids, "oldest_first": true})).unwrap();
+    assert_eq!((r.joined, r.skipped), (3, 1));
+    let e = text(r.entry.id);
+    assert_eq!(e.text.as_deref(), Some("one\ntwo\nthree"));
+    assert_eq!(e.mimes, ["text/plain;charset=utf-8"]);
+    // In the given order, each once, and unknown entries left out.
+    let r = join(json!({"ids": [ids[0], ids[3], ids[0], 999], "separator": ", "})).unwrap();
+    assert_eq!((text(r.entry.id).text.as_deref(), r.joined, r.skipped), (Some("three, one"), 2, 1));
+    let image = ids.iter().copied().find(|id| text(*id).summary.kind == Kind::Image).unwrap();
+    assert!(join(json!({"ids": [image]})).is_err());
+    // Without a clipboard nothing is stored.
+    let before: Stats = h.client().call(method::STATS, json!({})).unwrap();
+    assert!(join(json!({"ids": ids, "separator": "-", "copy": true})).is_err());
+    let after: Stats = h.client().call(method::STATS, json!({})).unwrap();
+    assert_eq!((before.entries, after.entries), (6, 6));
+}
+
+#[test]
+fn moving_a_pin_tells_everyone_the_order() {
+    let h = Harness::new(Config::default());
+    let (mut c, mut watcher) = (h.client(), h.client());
+    for t in ["a", "b", "c"] {
+        h.text(t);
+    }
+    let all: ListResult = c.call(method::LIST, ListParams { limit: 10, ..Default::default() }).unwrap();
+    let ids: Vec<i64> = all.items.iter().rev().map(|e| e.id).collect();
+    let _: CountResult = c.call(method::PIN, IdsParams { ids: ids[..2].to_vec() }).unwrap();
+    let _: serde_json::Value = watcher.call(method::SUBSCRIBE, json!({})).unwrap();
+    let r: qlip_proto::PinOrder = c.call(method::PIN_MOVE, json!({"id": ids[1], "to": ids[0]})).unwrap();
+    assert_eq!(r.ids, [ids[1], ids[0]]);
+    let n = watcher.next_notification().unwrap();
+    assert_eq!((n.method.as_str(), &n.params["ids"]), ("pins_reordered", &json!([ids[1], ids[0]])));
+    assert!(c.call::<serde_json::Value>(method::PIN_MOVE, json!({"id": ids[2], "to": ids[0]})).is_err());
+}
+
+#[test]
+fn join_takes_text_from_html_and_file_lists() {
+    let h = Harness::new(Config::default());
+    h.capture(Selection::Clipboard, &[("text/html", b"<p>a &amp; <b>b</b></p><p>c</p>")]);
+    h.capture(Selection::Clipboard, &[("text/uri-list", b"file:///tmp/my%20file\r\n")]);
+    let r: qlip_proto::JoinResult = h.client().call(method::JOIN, json!({"ids": [1, 2]})).unwrap();
+    let e: Entry = h.client().call(method::GET, IdParams { id: r.entry.id }).unwrap();
+    assert_eq!(e.text.as_deref(), Some("a & b\nc\n/tmp/my file"));
+    // Pasting in sequence needs a clipboard.
+    assert!(h.client().call::<serde_json::Value>(method::SEQUENCE_START, json!({"ids": [1]})).is_err());
+    let s: qlip_proto::SequenceStatus = h.client().call(method::SEQUENCE_STATUS, json!({})).unwrap();
+    assert_eq!((s.left, s.total), (0, 0));
+}

@@ -345,6 +345,70 @@ pub struct ActivateParams {
     pub id: i64,
     #[serde(default)]
     pub target: Target,
+    /// Only the text, without formatting.
+    #[serde(default)]
+    pub plain: bool,
+}
+
+/// `paste`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasteParams {
+    pub id: i64,
+    #[serde(default)]
+    pub plain: bool,
+}
+
+/// `pin.move`: put the pin `id` in the place of the pin `to`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MovePinParams {
+    pub id: i64,
+    pub to: i64,
+}
+
+/// All pins, in their order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PinOrder {
+    pub ids: Vec<i64>,
+}
+
+/// `join`: make one new entry of the texts of several.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoinParams {
+    pub ids: Vec<i64>,
+    /// Between the texts; a line break if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separator: Option<String>,
+    /// Sort by last use instead of keeping the given order.
+    #[serde(default)]
+    pub oldest_first: bool,
+    /// Also put it on the clipboard.
+    #[serde(default)]
+    pub copy: bool,
+}
+
+/// `sequence.start`: paste entries one after another.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SequenceParams {
+    pub ids: Vec<i64>,
+    /// Sort by last use instead of keeping the given order.
+    #[serde(default)]
+    pub oldest_first: bool,
+}
+
+/// Result of the `sequence.*` methods. Both are 0 if none is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SequenceStatus {
+    /// Not pasted yet, with the one on the clipboard.
+    pub left: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoinResult {
+    pub entry: EntrySummary,
+    pub joined: u64,
+    /// Entries without text, such as images.
+    pub skipped: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -570,6 +634,8 @@ pub enum DaemonEvent {
     EntryAdded { entry: EntrySummary },
     EntryUpdated { entry: EntrySummary },
     EntriesRemoved { ids: Vec<i64> },
+    /// A pin was moved: all pins, in their new order.
+    PinsReordered { ids: Vec<i64> },
     PausedChanged {
         paused: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -694,6 +760,13 @@ pub mod method {
     pub const ACTIVATE: &str = "activate";
     pub const PIN: &str = "pin";
     pub const UNPIN: &str = "unpin";
+    pub const PIN_MOVE: &str = "pin.move";
+    pub const JOIN: &str = "join";
+    pub const SEQUENCE_START: &str = "sequence.start";
+    pub const SEQUENCE_STATUS: &str = "sequence.status";
+    /// Skip to the next entry.
+    pub const SEQUENCE_NEXT: &str = "sequence.next";
+    pub const SEQUENCE_STOP: &str = "sequence.stop";
     pub const TAG: &str = "tag";
     pub const UNTAG: &str = "untag";
     pub const TAGS: &str = "tags";

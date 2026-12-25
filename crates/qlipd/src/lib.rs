@@ -5,6 +5,7 @@ pub mod config;
 pub mod daemon;
 mod encryption;
 pub mod host;
+mod html;
 pub mod import;
 pub mod ingest;
 mod keyring;

@@ -283,9 +283,51 @@ Item {
     property var pasteId: null
     readonly property var copyHints: pastes ? [["enter", "paste"], ["Ctrl enter", "copy"]] : [["enter", "copy"]]
 
+    // Alt+Enter: like Enter, but only the text, without its formatting.
+    function choosePlain() {
+        if (pasteId !== null || list.currentIndex < 0)
+            return;
+        if (list.currentItem.kind === "image") {
+            errorText = "An image has no text to copy";
+        } else if (pastes) {
+            choose();
+            pastePlain = true;
+        } else if (clips.activatePlain(list.currentIndex)) {
+            closeRequested();
+        } else {
+            errorText = clips.opError;
+        }
+    }
+
+    // Ctrl+Shift+Enter: paste everything copied from this entry on, in order.
+    function startSequence() {
+        const first = clips.firstRow();
+        if (pasteId !== null || list.currentIndex < 0)
+            return;
+        if (list.currentItem.pinned && list.currentIndex < first)
+            errorText = "Choose a recent entry: it and all newer ones are pasted in order";
+        else if (clips.startSequence(clips.idsBetween(first, list.currentIndex)))
+            closeRequested();
+        else
+            errorText = clips.opError;
+    }
+
+    // Alt+Up, Alt+Down
+    function movePin(step) {
+        const row = clips.movePin(list.currentIndex, step);
+        if (row >= 0)
+            list.currentIndex = row;
+        else if (list.currentItem && !list.currentItem.pinned)
+            errorText = "Only pinned entries can be moved";
+        else if (search.text !== "")
+            errorText = "Clear the search to move pins";
+    }
+
+    property bool pastePlain
     function choose() { // Enter, click, Ctrl+1–9
         if (pasteId !== null || list.currentIndex < 0)
             return;
+        pastePlain = false;
         if (!pastes) {
             copyCurrent(false);
             return;
@@ -303,7 +345,7 @@ Item {
         id: pasteTimer // lets the window disappear first
         interval: 10
         onTriggered: {
-            const why = panel.clips.paste(panel.pasteId);
+            const why = panel.clips.paste(panel.pasteId, panel.pastePlain);
             panel.pasteId = null;
             if (why !== "")
                 console.warn("qlip: not pasted:", why);
@@ -442,7 +484,7 @@ Item {
                     const ctrl = event.modifiers & Qt.ControlModifier;
                     const alt = event.modifiers & Qt.AltModifier;
                     const shift = event.modifiers & Qt.ShiftModifier;
-                    if (event.key !== Qt.Key_Shift && event.key !== Qt.Key_Control)
+                    if (event.key !== Qt.Key_Shift && event.key !== Qt.Key_Control && event.key !== Qt.Key_Alt)
                         panel.errorText = "";
                     if (event.key === Qt.Key_Escape) {
                         if (preview.editing) {
@@ -456,6 +498,8 @@ Item {
                         } else {
                             panel.closeRequested();
                         }
+                    } else if (alt && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+                        panel.movePin(event.key === Qt.Key_Up ? -1 : 1);
                     } else if (event.key === Qt.Key_Down || (ctrl && event.key === Qt.Key_J)) {
                         list.incrementCurrentIndex();
                     } else if (event.key === Qt.Key_Up || (ctrl && event.key === Qt.Key_K)) {
@@ -469,7 +513,11 @@ Item {
                             searchTimer.stop();
                             searchTimer.triggered();
                         }
-                        if (shift || ctrl)
+                        if (alt)
+                            panel.choosePlain();
+                        else if (shift && ctrl)
+                            panel.startSequence();
+                        else if (shift || ctrl)
                             panel.copyCurrent(shift);
                         else
                             panel.choose();
@@ -788,8 +836,8 @@ Item {
                 : preview.editing ? [["Ctrl+S", "save"], ["Esc", "cancel"]]
                 : panel.menuOpen ? [["updown", "choose"], ["enter", "run"], ["Esc", "back"]]
                 : panel.tagsOpen ? [["enter", "add"], ["Esc", "done"]]
-                : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["Ctrl+R", "regex"], ["shift enter", "to selection"], ["Esc", "close"]]
-                : [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Ctrl+1–9", panel.pastes ? "quick paste" : "quick copy"], ["shift enter", "to selection"]]
+                : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["Alt enter", "as plain text"], ["Alt updown", "move pin"], ["Ctrl shift enter", "paste in order from here"], ["Ctrl+R", "regex"], ["shift enter", "to selection"], ["Esc", "close"]]
+                : [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Alt enter", "as plain text"], ["Ctrl+1–9", panel.pastes ? "quick paste" : "quick copy"], ["shift enter", "to selection"]]
         }
     }
 }

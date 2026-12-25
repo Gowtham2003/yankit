@@ -6,7 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
-    EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
+    JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, SequenceParams, SequenceStatus, EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
     AddParams, AddRep, AddResult, NoteParams, PasteResult, RpcError, ShortcutResult, ShortcutSetParams,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
@@ -61,14 +61,27 @@ enum Cmd {
         #[arg(long, conflicts_with = "mime")]
         json: bool,
     },
-    /// Put an entry back on the clipboard.
+    /// Put an entry back on the clipboard; several are joined into a new one.
     Copy {
-        id: i64,
+        /// Joined in this order.
+        #[arg(required = true)]
+        ids: Vec<i64>,
+        /// Only the text, without formatting.
+        #[arg(long)]
+        plain: bool,
+        /// Put this between joined entries instead of a line break.
+        #[arg(long)]
+        separator: Option<String>,
         #[command(flatten)]
         target: TargetArgs,
     },
     /// Copy an entry and paste it into the focused window (`paste.enabled` must be on).
-    Paste { id: i64 },
+    Paste {
+        id: i64,
+        /// Only the text, without formatting.
+        #[arg(long)]
+        plain: bool,
+    },
     /// Choose an entry interactively and copy it ($QLIP_PICKER, default fzf).
     Pick {
         #[arg(short, long)]
@@ -85,6 +98,27 @@ enum Cmd {
     Pin {
         #[arg(required = true)]
         ids: Vec<i64>,
+    },
+    /// Paste entries one after another: each paste puts the next one on the clipboard.
+    ///
+    /// Without arguments, tells how many are left. Copying anything else ends it.
+    Sequence {
+        /// In the order to paste them.
+        ids: Vec<i64>,
+        /// The last N entries, in the order they were copied.
+        #[arg(long, value_name = "N", conflicts_with = "ids", value_parser = clap::value_parser!(u32).range(1..=1000))]
+        last: Option<u32>,
+        /// Skip to the next entry.
+        #[arg(long, conflicts_with_all = ["ids", "last"])]
+        next: bool,
+        #[arg(long, conflicts_with_all = ["ids", "last", "next"])]
+        stop: bool,
+    },
+    /// Move a pinned entry among the pins.
+    MovePin {
+        id: i64,
+        #[arg(value_enum)]
+        to: PinPlace,
     },
     /// Unpin entries.
     Unpin {
@@ -274,6 +308,14 @@ fn main() -> ExitCode {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum PinPlace {
+    Up,
+    Down,
+    Top,
+    Bottom,
+}
+
 #[derive(Subcommand)]
 enum EncryptionCmd {
     /// Show whether the history is encrypted (default).
@@ -460,17 +502,57 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 }
             }
         }
-        Cmd::Copy { id, target } => {
-            let _: EntrySummary = c.call(method::ACTIVATE, ActivateParams { id, target: target.target() })?;
+        Cmd::Copy { ids, plain, separator, target } => {
+            let id = if let [id] = ids[..] {
+                id
+            } else {
+                let r: JoinResult = c.call(method::JOIN, JoinParams { ids, separator, oldest_first: false, copy: false })?;
+                if r.skipped > 0 {
+                    eprintln!("skipped {} without text", r.skipped);
+                }
+                r.entry.id
+            };
+            let _: EntrySummary = c.call(method::ACTIVATE, ActivateParams { id, target: target.target(), plain })?;
         }
-        Cmd::Paste { id } => {
-            let r: PasteResult = c.call(method::PASTE, IdParams { id })?;
+        Cmd::Paste { id, plain } => {
+            let r: PasteResult = c.call(method::PASTE, PasteParams { id, plain })?;
             if let Some(why) = r.reason {
                 return Err(format!("copied, but not pasted: {why}").into());
             }
         }
         Cmd::Pick { query, limit, origin, target } => {
             return pick(&mut c, query, limit, origin.origin(), target.target());
+        }
+        Cmd::Sequence { mut ids, last, next, stop } => {
+            if let Some(limit) = last {
+                let r: ListResult = c.call(method::LIST, ListParams { limit, ..Default::default() })?;
+                ids = r.items.iter().rev().map(|e| e.id).collect();
+                if ids.is_empty() {
+                    return Err("the history is empty".into());
+                }
+            }
+            let s: SequenceStatus = if !ids.is_empty() {
+                c.call(method::SEQUENCE_START, SequenceParams { ids, oldest_first: false })?
+            } else {
+                let m = if next { method::SEQUENCE_NEXT } else if stop { method::SEQUENCE_STOP } else { method::SEQUENCE_STATUS };
+                c.call(m, serde_json::json!({}))?
+            };
+            match s.left {
+                0 => println!("no sequence"),
+                n => println!("{n} of {} left to paste", s.total),
+            }
+        }
+        Cmd::MovePin { id, to } => {
+            // The daemon answers with the order; the pin's own place changes nothing.
+            let PinOrder { ids } = c.call(method::PIN_MOVE, MovePinParams { id, to: id })?;
+            let at = ids.iter().position(|i| *i == id).ok_or("the entry is not pinned")?;
+            let place = match to {
+                PinPlace::Up => at.saturating_sub(1),
+                PinPlace::Down => (at + 1).min(ids.len() - 1),
+                PinPlace::Top => 0,
+                PinPlace::Bottom => ids.len() - 1,
+            };
+            let _: PinOrder = c.call(method::PIN_MOVE, MovePinParams { id, to: ids[place] })?;
         }
         Cmd::Pin { ref ids } | Cmd::Unpin { ref ids } => {
             let m = if matches!(cmd, Cmd::Pin { .. }) { method::PIN } else { method::UNPIN };
@@ -750,7 +832,7 @@ fn pick(c: &mut Client, query: Option<String>, limit: u32, origin: Option<Origin
     let Some(id) = chosen.split('\t').next().and_then(|s| s.trim().parse::<i64>().ok()) else {
         return Ok(ExitCode::from(130)); // cancelled
     };
-    match c.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target }) {
+    match c.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target, plain: false }) {
         Ok(_) => Ok(ExitCode::SUCCESS),
         Err(ClientError::Rpc(e)) => Err(e.message.into()),
         Err(e) => Err(e.into()),

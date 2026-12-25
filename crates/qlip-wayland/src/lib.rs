@@ -82,6 +82,9 @@ pub enum Event {
     Captured(Capture),
     /// The selection became empty (typically the owning app exited).
     Cleared(Selection),
+    /// Another program asked for the content qlip put on the clipboard, `after`
+    /// this long. It can be a paste, or a tool that looks at every copy.
+    Read { after: Duration },
     Ignored {
         selection: Selection,
         reason: IgnoreReason,
@@ -152,6 +155,10 @@ pub(crate) struct State {
     pending: Vec<(Selection, Option<ObjectId>)>,
     /// Data served by our live sources.
     sources: HashMap<ObjectId, (Source, Arc<Vec<Representation>>)>,
+    /// Our latest clipboard source, and when it was set.
+    clipboard_source: Option<(ObjectId, Instant)>,
+    /// `Event::Read`s not yet reported.
+    reads: Vec<Event>,
     own_mime: String,
     finished: bool,
     /// Whether each selection had content after the last processed change.
@@ -206,6 +213,8 @@ impl Clipboard {
             offers: HashMap::new(),
             pending: Vec::new(),
             sources: HashMap::new(),
+            clipboard_source: None,
+            reads: Vec::new(),
             own_mime: format!("{OWN_MIME_PREFIX};pid={}", std::process::id()),
             finished: false,
             occupied: HashMap::new(),
@@ -267,7 +276,7 @@ impl Clipboard {
             if self.state.finished {
                 return Err(Error::DeviceFinished);
             }
-            if !self.state.pending.is_empty() {
+            if !self.state.pending.is_empty() || !self.state.reads.is_empty() {
                 return self.process_pending(opts);
             }
             match self.conn.flush() {
@@ -341,7 +350,10 @@ impl Clipboard {
         }
         source.offer(self.state.own_mime.clone());
         match selection {
-            Selection::Clipboard => self.device.set_selection(Some(&source)),
+            Selection::Clipboard => {
+                self.device.set_selection(Some(&source));
+                self.state.clipboard_source = Some((source.id(), Instant::now()));
+            }
             Selection::Primary => self.device.set_primary_selection(Some(&source)),
         }
         self.state.sources.insert(source.id(), (source, Arc::new(reps)));
@@ -390,7 +402,7 @@ impl Clipboard {
             }
         }
 
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.state.reads);
         for (selection, offer_id) in latest {
             self.state.occupied.insert(selection, offer_id.is_some());
             if selection == Selection::Primary && !opts.primary {
