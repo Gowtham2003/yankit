@@ -714,10 +714,10 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                     return Ok(ExitCode::SUCCESS);
                 }
                 ConfigCmd::Set { key, value } => {
-                    // Numbers and booleans as such; anything else ("30d", "both") as a string.
+                    // Numbers, booleans and lists as such; anything else ("30d", "both") as a string.
                     let v = serde_json::from_str::<serde_json::Value>(&value)
                         .ok()
-                        .filter(|v| v.is_number() || v.is_boolean())
+                        .filter(|v| v.is_number() || v.is_boolean() || v.is_array())
                         .unwrap_or(serde_json::Value::String(value));
                     c.call(method::CONFIG_SET, config_patch(&key, v)?)?
                 }

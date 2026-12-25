@@ -297,6 +297,25 @@ Data lives in `~/.local/share/qlip/` (`qlip.db`, plus `blobs/` for large items).
 Clipboard content that a password manager marks as secret (`x-kde-passwordManagerHint`)
 is never stored.
 
+### Text that is never saved
+
+Copies whose text matches one of your rules are not saved, not shown to scripts and not synced to the
+mouse selection. They stay on the clipboard, so you can paste them as usual. Add rules under
+*Settings → Privacy* or in `config.toml`:
+
+```toml
+[privacy]
+ignore_text = [
+  '^gh[pousr]_\w+$',                       # GitHub tokens
+  '^-----BEGIN [A-Z ]*PRIVATE KEY-----',
+  '(?i)confidential',                      # anywhere, in upper or lower case
+]
+```
+
+Rules are regular expressions (Rust syntax). `^` and `$` stand for the start and end of the text,
+without the spaces and line breaks around it. Entries you saved earlier are kept, and `qlip add` and
+editing save text even if it matches.
+
 ### Lua scripts
 
 Scripts are `*.lua` files in `~/.config/qlip/scripts/`, loaded again whenever they change. They can look at every new copy

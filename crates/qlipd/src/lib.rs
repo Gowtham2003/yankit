@@ -10,6 +10,7 @@ pub mod import;
 pub mod ingest;
 mod keyring;
 pub mod pause;
+pub mod rules;
 pub mod server;
 pub mod settings;
 pub mod shortcut;

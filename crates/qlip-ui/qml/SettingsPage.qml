@@ -189,6 +189,14 @@ Item {
         draft = d;
         statusText = "";
     }
+    function addRule(field) {
+        const rules = priv.ignore_text ?? [];
+        if (field.text === "")
+            return;
+        if (rules.indexOf(field.text) < 0)
+            set("privacy", "ignore_text", rules.concat([field.text]));
+        field.text = "";
+    }
     function setInvalid(key, bad) {
         const m = Object.assign({}, invalid);
         if (bad)
@@ -867,6 +875,57 @@ Item {
                     ToggleSwitch {
                         checked: page.priv.respect_secret_hint !== false
                         onToggled: on => page.set("privacy", "respect_secret_hint", on)
+                    }
+                }
+                SettingRow {
+                    label: "Never save text that matches"
+                    description: "Regular expressions, such as ^gh[pousr]_\\w+$ for GitHub tokens. Matching copies stay on the clipboard but are not saved. Entries saved earlier are kept."
+                    Row {
+                        spacing: 8
+                        InputField {
+                            id: newRule
+                            width: 220
+                            mono: true
+                            placeholder: "regular expression"
+                            onAccepted: page.addRule(newRule)
+                        }
+                        TonalButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Add"
+                            enabled: newRule.text !== ""
+                            onClicked: page.addRule(newRule)
+                        }
+                    }
+                }
+                Repeater {
+                    model: page.priv.ignore_text ?? []
+                    Item {
+                        id: ruleRow
+                        required property string modelData
+                        required property int index
+                        width: parent ? parent.width : 0
+                        height: 40
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 36
+                            anchors.right: removeRule.left
+                            anchors.rightMargin: 16
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: ruleRow.modelData
+                            textFormat: Text.PlainText
+                            color: Theme.fgSurface
+                            font.pixelSize: 13
+                            font.family: Theme.monoFamily
+                            elide: Text.ElideRight
+                        }
+                        TonalButton {
+                            id: removeRule
+                            anchors.right: parent.right
+                            anchors.rightMargin: 20
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Remove"
+                            onClicked: page.set("privacy", "ignore_text", page.priv.ignore_text.filter((r, i) => i !== ruleRow.index))
+                        }
                     }
                 }
                 SettingRow {

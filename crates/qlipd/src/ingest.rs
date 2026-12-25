@@ -111,6 +111,15 @@ pub fn prepare(c: &Capture, cfg: &History) -> Result<NewEntry, Skip> {
     Ok(entry(kind, preview(&text), text.clone(), text.as_bytes()))
 }
 
+/// The text of a capture whatever else it offers, for `Rules`.
+pub fn plain_text(c: &Capture) -> Option<String> {
+    let find = |m: &str| c.reps.iter().find(|r| r.mime == m).map(|r| String::from_utf8_lossy(&r.data));
+    let text = TEXT_MIMES.iter().find_map(|m| find(m)).filter(|t| !t.trim().is_empty());
+    text.or_else(|| find("text/uri-list"))
+        .map(|t| t.into_owned())
+        .or_else(|| find("text/html").map(|h| strip_tags(&h)))
+}
+
 fn hash(kind: Kind, key: &[u8]) -> [u8; 32] {
     // Images and text with the same bytes are different entries.
     let family: &[u8] = match kind {

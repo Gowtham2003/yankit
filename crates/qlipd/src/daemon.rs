@@ -21,6 +21,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
+use crate::rules::Rules;
 use crate::actions::{self, Action, Outcome};
 use crate::config::{Config, Sync};
 use crate::encryption::{Encryption, Held, Slot, locked};
@@ -93,6 +94,7 @@ fn same_selection(old: &str, new: &str) -> bool {
 pub struct Settings {
     pub cfg: Config,
     pub actions: Vec<Action>,
+    pub ignore: Rules,
 }
 
 pub struct Daemon {
@@ -188,7 +190,11 @@ impl Daemon {
             tracing::error!("{e}; using only the built-in actions");
             actions::build(&[]).expect("built-ins are valid")
         });
-        let settings = std::sync::RwLock::new(Arc::new(Settings { cfg, actions }));
+        let ignore = Rules::new(&cfg.privacy.ignore_text).unwrap_or_else(|e| {
+            tracing::error!("{e}; no text is ignored");
+            Rules::default()
+        });
+        let settings = std::sync::RwLock::new(Arc::new(Settings { cfg, actions, ignore }));
         Arc::new(Self {
             clock: std::sync::atomic::AtomicI64::new(0),
             ui_clients: std::sync::atomic::AtomicUsize::new(0),
@@ -340,11 +346,12 @@ impl Daemon {
     /// Scripts are loaded again if their settings changed, or if `reload_scripts`.
     fn apply_config(&self, cfg: Config, reload_scripts: bool) -> Result<(), String> {
         let actions = actions::build(&cfg.actions)?;
+        let ignore = Rules::new(&cfg.privacy.ignore_text)?;
         if let Some(wl) = &self.wl {
             wl.send(Command::Options(cfg.read_options()));
         }
         let scripts_changed = cfg.scripts != self.settings().cfg.scripts;
-        *self.settings.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(Settings { cfg, actions });
+        *self.settings.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(Settings { cfg, actions, ignore });
         if scripts_changed || reload_scripts {
             self.load_scripts();
         }
@@ -509,6 +516,10 @@ impl Daemon {
             return;
         }
         let st = self.settings();
+        if st.ignore.match_capture(&c) {
+            tracing::debug!(selection = ?c.selection, "capture matches privacy.ignore_text; not stored");
+            return;
+        }
         if may_sync {
             self.sync_selections(&c, &st.cfg);
         }
@@ -537,6 +548,10 @@ impl Daemon {
                 // The other formats (HTML…) still hold the old text: drop them.
                 Verdict::Replace(text) => {
                     let new = synthetic_capture(vec![("text/plain;charset=utf-8".to_owned(), text.into_bytes())]);
+                    if st.ignore.match_capture(&new) {
+                        tracing::debug!("text changed by a script matches privacy.ignore_text; not stored");
+                        return;
+                    }
                     entry = match ingest::prepare(&new, &st.cfg.history) {
                         Ok(e) => qlip_store::NewEntry { source_url: entry.source_url, origin: entry.origin, tags: entry.tags, ..e },
                         Err(skip) => {
@@ -1109,7 +1124,12 @@ impl Daemon {
                 let mut inserted = std::collections::HashSet::new();
                 // Oldest first, so equal timestamps keep Klipper's order.
                 for item in items.into_iter().rev() {
-                    match ingest::prepare(&synthetic_capture(item.reps), &hist) {
+                    let capture = synthetic_capture(item.reps);
+                    if st.ignore.match_capture(&capture) {
+                        r.skipped += 1;
+                        continue;
+                    }
+                    match ingest::prepare(&capture, &hist) {
                         Err(_) => r.skipped += 1,
                         Ok(entry) => match s.import(entry, item.created_ms, item.last_used_ms, item.pinned)? {
                             InsertOutcome::Inserted(e) => {

@@ -44,6 +44,7 @@ fn run(args: Args) -> Result<(), String> {
         None => Config::default(),
     };
     qlipd::actions::build(&cfg.actions)?; // reject a bad regex at startup
+    qlipd::rules::Rules::new(&cfg.privacy.ignore_text)?;
     let data_dir = args
         .data_dir
         .or_else(|| dirs::data_dir().map(|d| d.join("qlip")))

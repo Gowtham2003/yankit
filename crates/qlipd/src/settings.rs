@@ -88,6 +88,7 @@ pub fn apply(file: &str, patch: &Value, actions: Option<&[Value]>) -> Result<(St
     let text = doc.to_string();
     let cfg = Config::parse(&text).map_err(|e| e.message().to_owned())?;
     crate::actions::build(&cfg.actions)?;
+    crate::rules::Rules::new(&cfg.privacy.ignore_text)?;
     Ok((text, cfg))
 }
 
@@ -228,6 +229,9 @@ command = "true"
         assert!(text.contains("[ui]\nstyle = \"plasma\""), "{text}");
         assert!(apply(FILE, &json!({ "history": { "max_total_size": "lots" } }), None).is_err());
         assert!(apply(FILE, &json!({ "history": { "sync": "sideways" } }), None).is_err());
+        assert!(apply(FILE, &json!({ "privacy": { "ignore_text": ["("] } }), None).is_err());
+        let (text, cfg) = apply(FILE, &json!({ "privacy": { "ignore_text": ["^a\\w\"'$"] } }), None).unwrap();
+        assert_eq!(cfg.privacy.ignore_text, ["^a\\w\"'$"], "{text}");
         let bad = [json!({ "name": "x", "command": "true", "regex": "(" })];
         assert!(apply(FILE, &json!({}), Some(&bad)).is_err());
     }

@@ -268,11 +268,14 @@ impl Default for History {
 #[serde(default)]
 pub struct Privacy {
     pub respect_secret_hint: bool,
+    /// Copies whose text matches one of these are not saved (Rust regex
+    /// syntax; see `rules::Rules`).
+    pub ignore_text: Vec<String>,
 }
 
 impl Default for Privacy {
     fn default() -> Self {
-        Self { respect_secret_hint: true }
+        Self { respect_secret_hint: true, ignore_text: Vec::new() }
     }
 }
 

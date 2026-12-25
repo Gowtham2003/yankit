@@ -650,6 +650,10 @@ fn import_klipper_history3() {
     let r: qlip_proto::ImportResult =
         c.call(method::IMPORT_KLIPPER, json!({ "path": k.path().to_str().unwrap() })).unwrap();
     assert_eq!(r, qlip_proto::ImportResult { imported: 2, merged: 1, skipped: 1, expired: 0 });
+    let strict = Harness::new(Config::parse("[privacy]\nignore_text = ['kde']").unwrap());
+    let r: qlip_proto::ImportResult =
+        strict.client().call(method::IMPORT_KLIPPER, json!({ "path": k.path().to_str().unwrap() })).unwrap();
+    assert_eq!((r.imported, r.skipped), (2, 2), "rules apply to imports");
 
     let all: ListResult = c.call(method::LIST, json!({})).unwrap();
     assert_eq!(previews(&all), ["already here", "https://kde.org", "old note"]);
@@ -658,6 +662,40 @@ fn import_klipper_history3() {
 
     let err = c.call::<qlip_proto::ImportResult>(method::IMPORT_KLIPPER, json!({ "path": "/nonexistent" })).unwrap_err();
     assert!(matches!(err, ClientError::Rpc(RpcError { code: RpcError::IMPORT_FAILED, .. })));
+}
+
+#[test]
+fn ignored_text_is_not_stored() {
+    let h = Harness::new(Config::parse(r"[privacy]
+ignore_text = ['^tok_\w+$', 'BEGIN KEY']").unwrap());
+    let conf = tempfile::tempdir().unwrap();
+    std::fs::create_dir(conf.path().join("scripts")).unwrap();
+    let code = r#"qlip.on("capture", function(e) if e.text == "swap" then e.text = "tok_new" end end)"#;
+    std::fs::write(conf.path().join("scripts/a.lua"), code).unwrap();
+    h.daemon.set_config_path(Some(conf.path().join("config.toml")));
+
+    h.text("tok_abc");
+    h.text("  tok_abc\n"); // as copied from a terminal
+    h.text("one\nBEGIN KEY\ntwo");
+    h.capture(Selection::Clipboard, &[("text/html", b"<b>tok_</b>abc")]);
+    h.capture(Selection::Clipboard, &[("image/png", b"x"), ("text/plain", b"tok_abc")]);
+    h.text("swap"); // a script turns it into a match
+    h.text("about tok_abc");
+    let mut c = h.client();
+    let all: ListResult = c.call(method::LIST, json!({})).unwrap();
+    assert_eq!(previews(&all), ["about tok_abc"]);
+
+    // Asked for: saved.
+    let r: qlip_proto::AddResult = c.call(method::ADD, json!({ "reps": [{ "mime": "text/plain", "text": "tok_mine" }] })).unwrap();
+    assert!(r.created);
+
+    // New rules apply at once and remove nothing.
+    let r = c.call::<serde_json::Value>(method::CONFIG_SET, json!({ "values": { "privacy": { "ignore_text": ["^hush$"] } } }));
+    r.unwrap();
+    h.text("hush");
+    h.text("tok_abc");
+    let all: ListResult = c.call(method::LIST, json!({})).unwrap();
+    assert_eq!(previews(&all), ["tok_abc", "tok_mine", "about tok_abc"]);
 }
 
 #[test]
