@@ -313,7 +313,9 @@ fn upgrades_version_1_without_changing_entries() {
     let id = s.insert(text_entry("old pinned"), 2).unwrap().summary().id;
     s.set_pinned(id, true).unwrap();
     // What version 1 looked like: the same without the tags table.
-    s.conn.execute_batch("DROP TABLE entry_tags; PRAGMA user_version = 1;").unwrap();
+    s.conn.execute_batch("DROP TABLE entry_tags; DROP TABLE entry_notes; DROP INDEX entries_pinned;
+         ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 1;",
+    ).unwrap();
     drop(s);
     let mut s = Store::open(d.path()).unwrap();
     assert_eq!(list(&s, None), ["old pinned", "old"]);
@@ -321,4 +323,43 @@ fn upgrades_version_1_without_changing_entries() {
     assert_eq!(s.set_tag(&[id], "x", true).unwrap()[0].tags, ["x"]);
     drop(s);
     assert_eq!(Store::open(d.path()).unwrap().tags().unwrap().len(), 1);
+    // The old database was kept, and still opens as version 1.
+    let old = Connection::open(d.path().join("qlip.db.v1-backup")).unwrap();
+    let n: i64 = old.query_row("SELECT count(*) FROM entries", [], |r| r.get(0)).unwrap();
+    assert_eq!((n, old.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap()), (2, 1));
+    assert!(!d.path().join("qlip.db.v3-backup").exists());
+}
+
+#[test]
+fn pins_keep_their_order() {
+    let (d, mut s) = store();
+    let ids: Vec<i64> = ["a", "b", "c", "d"].iter().zip(1..).map(|(t, now)| s.insert(text_entry(t), now).unwrap().summary().id).collect();
+    let first = |s: &Store, pinned| -> Vec<String> {
+        let p = ListParams { pins_first: true, limit: 10, pinned, ..Default::default() };
+        s.list(&p).unwrap().items.into_iter().map(|e| e.preview).collect()
+    };
+    s.set_pinned(ids[2], true).unwrap();
+    s.set_pinned(ids[0], true).unwrap();
+    s.set_pinned(ids[2], true).unwrap(); // again: stays
+    s.touch(ids[0], 9).unwrap(); // using a pin does not move it
+    assert_eq!(first(&s, None), ["c", "a", "d", "b"]);
+    assert_eq!(first(&s, Some(true)), ["c", "a"]);
+    assert_eq!(first(&s, Some(false)), ["d", "b"]);
+    assert_eq!(list(&s, None), ["a", "d", "c", "b"], "newest first unless asked otherwise");
+    // An edited entry takes the place of the old one.
+    s.move_pin(ids[2], ids[3]).unwrap();
+    s.delete(&[ids[2]]).unwrap();
+    assert_eq!(first(&s, None), ["d", "a", "b"]);
+    // Unpinned and pinned again: last.
+    s.set_pinned(ids[3], false).unwrap();
+    s.set_pinned(ids[3], true).unwrap();
+    assert_eq!(first(&s, None), ["a", "d", "b"]);
+
+    // Upgraded from version 2: the last used pin comes first.
+    s.conn.execute_batch("DROP TABLE entry_notes; DROP INDEX entries_pinned; ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 2;").unwrap();
+    s.touch(ids[3], 20).unwrap();
+    drop(s);
+    let s = Store::open(d.path()).unwrap();
+    assert_eq!(first(&s, None), ["d", "a", "b"]);
+    assert!(d.path().join("qlip.db.v2-backup").exists());
 }

@@ -791,7 +791,7 @@ impl Daemon {
                 .db(move |s| {
                     s.copy_tags(id, new_id)?;
                     let kept = match (old.pinned, old.tags.is_empty()) {
-                        (true, _) => s.set_pinned(new_id, true)?,
+                        (true, _) => s.move_pin(id, new_id)?,
                         (false, false) => s.summary(new_id)?,
                         (false, true) => None,
                     };

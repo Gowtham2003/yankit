@@ -45,6 +45,12 @@ pub mod qobject {
         #[qproperty(bool, paused)]
         /// Started with `--settings`: the manager opens on its Settings page.
         #[qproperty(bool, start_settings)]
+        /// Rows at the top that are pins shown above the recent entries.
+        #[qproperty(i32, pin_rows)]
+        /// How many pins the current view has, shown or not.
+        #[qproperty(i32, pins_total)]
+        /// Show all pins instead of the first few (call `reload` after a change).
+        #[qproperty(bool, pins_expanded)]
         type ClipModel = super::ClipModelRust;
     }
 
@@ -58,6 +64,17 @@ pub mod qobject {
         unsafe fn begin_remove_rows(self: Pin<&mut ClipModel>, parent: &QModelIndex, first: i32, last: i32);
         #[inherit]
         unsafe fn end_remove_rows(self: Pin<&mut ClipModel>);
+        #[inherit]
+        unsafe fn begin_move_rows(
+            self: Pin<&mut ClipModel>,
+            source_parent: &QModelIndex,
+            source_first: i32,
+            source_last: i32,
+            destination_parent: &QModelIndex,
+            destination_child: i32,
+        ) -> bool;
+        #[inherit]
+        unsafe fn end_move_rows(self: Pin<&mut ClipModel>);
         #[inherit]
         unsafe fn begin_reset_model(self: Pin<&mut ClipModel>);
         #[inherit]
@@ -180,7 +197,10 @@ pub mod qobject {
         /// is unreachable): `{style, palette, icons, colors}` as JSON. `dark` is
         /// the desktop's current preference.
         #[qinvokable]
-        fn load_theme(self: &ClipModel, dark: bool) -> QString;
+        fn load_theme(self: Pin<&mut ClipModel>, dark: bool) -> QString;
+        /// The row to select in a fresh list: the most recent entry, not a pin.
+        #[qinvokable]
+        fn first_row(self: &ClipModel) -> i32;
         /// Blur behind a rounded rectangle of the window (an empty one means
         /// the whole window). Returns whether the compositor does it.
         #[qinvokable]
@@ -253,6 +273,7 @@ mod role {
     pub const CREATED: i32 = 0x10a;
     pub const LAST_USED: i32 = 0x10b;
     pub const TAGS: i32 = 0x10c;
+    pub const SECTION: i32 = 0x10d;
 }
 
 pub struct ClipModelRust {
@@ -268,7 +289,15 @@ pub struct ClipModelRust {
     manager: bool,
     paused: bool,
     start_settings: bool,
+    pin_rows: i32,
+    pins_total: i32,
+    pins_expanded: bool,
 
+    /// `[ui] pins_on_top` and `pins_shown`.
+    pins_on_top: bool,
+    pins_shown: u32,
+    /// Entries in the current view besides the pins on top.
+    recent_total: i32,
     items: Vec<EntrySummary>,
     /// Request connection used from the Qt thread (reconnected on demand).
     client: RefCell<Option<Client>>,
@@ -295,6 +324,12 @@ impl Default for ClipModelRust {
             manager: std::env::args().any(|a| a == "--manager" || a == "--settings"),
             paused: false,
             start_settings: std::env::args().any(|a| a == "--settings"),
+            pin_rows: 0,
+            pins_total: 0,
+            pins_expanded: std::env::args().any(|a| a == "--manager" || a == "--settings"),
+            pins_on_top: true,
+            pins_shown: 5,
+            recent_total: 0,
             items: Vec::new(),
             client: RefCell::new(None),
             images: RefCell::new(HashMap::new()),
@@ -335,7 +370,33 @@ impl ClipModelRust {
             pinned: (filter == "pinned").then_some(true),
             origin: self.origin(),
             tag: self.tag(),
+            pins_first: self.pins_in_order(),
         }
+    }
+
+    /// Whether pins are listed in their own order, not by last use.
+    fn pins_in_order(&self) -> bool {
+        self.pins_on_top && self.query.to_string().trim().is_empty()
+    }
+
+    /// Whether the view has pins on top and the recent entries below them.
+    /// Search results are one list, most recent first.
+    fn grouped(&self) -> bool {
+        self.pins_in_order() && self.kind_filter.to_string() != "pinned"
+    }
+
+    /// Entries below the pins (all entries if the view is not grouped).
+    fn recent_params(&self, offset: u32) -> ListParams {
+        let mut p = self.list_params(offset);
+        if self.grouped() {
+            p.pinned = Some(false);
+        }
+        p
+    }
+
+    fn pin_params(&self) -> ListParams {
+        let limit = if self.pins_expanded { 1000 } else { self.pins_shown };
+        ListParams { limit, pinned: Some(true), ..self.list_params(0) }
     }
 
     fn tag(&self) -> Option<String> {
@@ -444,6 +505,8 @@ impl qobject::ClipModel {
             }),
             role::CREATED => QVariant::from(&(e.created_at as f64)),
             role::TAGS => qs(&e.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ")),
+            // The unnamed group only gets a heading if it follows the pins.
+            role::SECTION => qs(if self.grouped() && e.pinned { "pinned" } else { "" }),
             role::LAST_USED => QVariant::from(&(e.last_used_at as f64)),
             _ => QVariant::default(),
         }
@@ -465,6 +528,7 @@ impl qobject::ClipModel {
             (role::CREATED, "createdMs"),
             (role::LAST_USED, "lastUsedMs"),
             (role::TAGS, "tagText"),
+            (role::SECTION, "section"),
         ] {
             roles.insert(id, QByteArray::from(name));
         }
@@ -476,11 +540,11 @@ impl qobject::ClipModel {
     }
 
     fn can_fetch_more(&self, parent: &QModelIndex) -> bool {
-        !parent.is_valid() && !self.removing && (self.items.len() as i32) < self.total
+        !parent.is_valid() && !self.removing && (self.items.len() as i32 - self.pin_rows) < self.recent_total
     }
 
     fn fetch_more(mut self: Pin<&mut Self>, _parent: &QModelIndex) {
-        let params = self.list_params(self.items.len() as u32);
+        let params = self.recent_params((self.items.len() as i32 - self.pin_rows) as u32);
         match self.call::<ListResult>(method::LIST, params) {
             Ok(page) if !page.items.is_empty() => {
                 let first = self.items.len() as i32;
@@ -488,9 +552,13 @@ impl qobject::ClipModel {
                 unsafe { self.as_mut().begin_insert_rows(&QModelIndex::default(), first, last) };
                 self.as_mut().rust_mut().get_mut().items.extend(page.items);
                 unsafe { self.as_mut().end_insert_rows() };
-                self.as_mut().set_total(page.total as i32);
+                let (rows, pins) = (self.pin_rows, self.pins_total);
+                self.set_counts(rows, pins, page.total as i32);
             }
-            Ok(page) => self.as_mut().set_total(page.total as i32),
+            Ok(page) => {
+                let (rows, pins) = (self.pin_rows, self.pins_total);
+                self.set_counts(rows, pins, page.total as i32);
+            }
             Err(e) => self.set_failure(&e),
         }
     }
@@ -505,24 +573,59 @@ impl qobject::ClipModel {
     }
 
     fn reload(mut self: Pin<&mut Self>) {
-        let params = self.list_params(0);
-        let result = self.call::<ListResult>(method::LIST, params);
+        let mut result = self.call::<ListResult>(method::LIST, self.recent_params(0));
+        let mut pins = ListResult { total: 0, items: Vec::new() };
+        if self.grouped() && result.is_ok() {
+            match self.call::<ListResult>(method::LIST, self.pin_params()) {
+                Ok(p) => pins = p,
+                Err(e) => result = Err(e),
+            }
+            // Pinned between the two calls.
+            if let Ok(recent) = &mut result {
+                recent.items.retain(|e| pins.items.iter().all(|p| p.id != e.id));
+            }
+        }
         unsafe { self.as_mut().begin_reset_model() };
         match result {
             Ok(page) => {
-                let total = page.total as i32;
-                self.as_mut().rust_mut().get_mut().items = page.items;
+                let (pin_rows, recent_total) = (pins.items.len() as i32, page.total as i32);
+                let mut items = pins.items;
+                items.extend(page.items);
+                {
+                    // Before the views ask whether there is more to fetch.
+                    let mut this = self.as_mut().rust_mut();
+                    let this = this.as_mut().get_mut();
+                    this.items = items;
+                    this.recent_total = recent_total;
+                }
+                self.as_mut().set_pin_rows(pin_rows);
                 unsafe { self.as_mut().end_reset_model() };
-                self.as_mut().set_total(total);
+                self.as_mut().set_counts(pin_rows, pins.total as i32, recent_total);
                 self.as_mut().set_connected(true);
                 self.as_mut().set_error_text(QString::default());
             }
             Err(e) => {
                 self.as_mut().rust_mut().get_mut().items.clear();
                 unsafe { self.as_mut().end_reset_model() };
-                self.as_mut().set_total(0);
+                self.as_mut().set_counts(0, 0, 0);
                 self.set_failure(&e);
             }
+        }
+    }
+
+    fn set_counts(mut self: Pin<&mut Self>, pin_rows: i32, pins_total: i32, recent_total: i32) {
+        self.as_mut().rust_mut().get_mut().recent_total = recent_total;
+        self.as_mut().set_pin_rows(pin_rows);
+        self.as_mut().set_pins_total(pins_total);
+        self.set_total(pins_total + recent_total);
+    }
+
+    /// The row to select in a fresh list: the most recent entry, not a pin.
+    fn first_row(&self) -> i32 {
+        match self.items.len() as i32 {
+            0 => -1,
+            n if self.pin_rows < n => self.pin_rows,
+            _ => 0,
         }
     }
 
@@ -716,43 +819,92 @@ impl qobject::ClipModel {
         }
     }
 
-    /// Apply a new or changed entry: rows that became most recent move to the top.
+    /// Apply a new or changed entry: rows that became most recent move to the
+    /// top (below the pins), pins keep their place.
     fn upsert(mut self: Pin<&mut Self>, entry: EntrySummary, is_new: bool) {
         let belongs = self.matches_view(&entry);
+        let grouped = self.grouped();
+        let top = if grouped { self.pin_rows as usize } else { 0 };
+        let fixed = entry.pinned && self.pins_in_order();
         match self.row_of(entry.id) {
             Some(row) => {
-                let moved_up = entry.last_used_at > self.items[row].last_used_at;
-                if moved_up && belongs && row > 0 {
-                    self.as_mut().remove_row(row);
-                    self.as_mut().insert_top(entry);
-                } else if !belongs && self.left_view(&entry) {
+                let old = &self.items[row];
+                let moved_up = entry.last_used_at > old.last_used_at;
+                if !belongs && self.left_view(&entry) {
                     self.as_mut().remove_ids(&HashSet::from([entry.id]));
+                } else if grouped && entry.pinned != old.pinned {
+                    self.as_mut().change_group(row, entry);
+                } else if moved_up && belongs && !fixed && row > top {
+                    self.as_mut().remove_row(row);
+                    self.as_mut().insert_row(top, entry);
                 } else {
                     self.as_mut().rust_mut().get_mut().items[row] = entry;
-                    let idx = self.index(row as i32, 0, &QModelIndex::default());
-                    self.as_mut().data_changed(&idx, &idx, &QVector::<i32>::default());
+                    self.row_changed(row);
                 }
             }
-            // Pinned or tagged just now: only a reload knows its place.
-            None if belongs && !is_new && self.items.first().is_some_and(|top| entry.last_used_at < top.last_used_at) => {
+            None if !belongs => {}
+            // Pinned, unpinned or tagged just now: only a reload knows its place.
+            None if fixed || (!is_new && self.items.get(top).is_none_or(|t| entry.last_used_at < t.last_used_at)) => {
                 self.as_mut().reload();
             }
-            None if belongs => {
+            None => {
                 // An updated entry that was not loaded yet also moved to the top
                 // in the store, so page offsets stay consistent either way.
-                self.as_mut().insert_top(entry);
+                self.as_mut().insert_row(top, entry);
                 if is_new {
-                    let total = self.total + 1;
-                    self.as_mut().set_total(total);
+                    let (rows, pins, recent) = (self.pin_rows, self.pins_total, self.recent_total);
+                    self.as_mut().set_counts(rows, pins, recent + 1);
                 }
             }
-            None => {}
         }
     }
 
-    fn insert_top(mut self: Pin<&mut Self>, entry: EntrySummary) {
-        unsafe { self.as_mut().begin_insert_rows(&QModelIndex::default(), 0, 0) };
-        self.as_mut().rust_mut().get_mut().items.insert(0, entry);
+    /// Move `row`, just pinned or unpinned, between the pins and the rest.
+    fn change_group(mut self: Pin<&mut Self>, row: usize, entry: EntrySummary) {
+        let (pins, len) = (self.pin_rows as usize, self.items.len());
+        let step = if entry.pinned { 1 } else { -1 };
+        // Where it goes, counted before the move; `None` = not loaded yet.
+        let dest = if entry.pinned {
+            Some(pins) // visible even if there are more pins than are shown
+        } else {
+            let older = self.items[pins..].iter().position(|e| e.last_used_at < entry.last_used_at);
+            let all_loaded = (len - pins) as i32 >= self.recent_total;
+            older.map(|i| pins + i).or(all_loaded.then_some(len))
+        };
+        self.as_mut().rust_mut().get_mut().removing = true; // counts are off until the end
+        match dest {
+            Some(dest) => {
+                // Qt refuses a move to the same place.
+                let root = QModelIndex::default();
+                let (r, d) = (row as i32, dest as i32);
+                let moves = d != r && d != r + 1 && unsafe { self.as_mut().begin_move_rows(&root, r, r, &root, d) };
+                let at = if dest > row { dest - 1 } else { dest };
+                {
+                    let mut this = self.as_mut().rust_mut();
+                    let items = &mut this.as_mut().get_mut().items;
+                    items.remove(row);
+                    items.insert(at, entry);
+                }
+                if moves {
+                    unsafe { self.as_mut().end_move_rows() };
+                }
+                self.as_mut().row_changed(at);
+            }
+            None => self.as_mut().remove_row(row),
+        }
+        self.as_mut().rust_mut().get_mut().removing = false;
+        let (rows, total, recent) = (self.pin_rows + step, self.pins_total + step, self.recent_total - step);
+        self.set_counts(rows, total, recent);
+    }
+
+    fn row_changed(self: Pin<&mut Self>, row: usize) {
+        let idx = self.index(row as i32, 0, &QModelIndex::default());
+        self.data_changed(&idx, &idx, &QVector::<i32>::default());
+    }
+
+    fn insert_row(mut self: Pin<&mut Self>, row: usize, entry: EntrySummary) {
+        unsafe { self.as_mut().begin_insert_rows(&QModelIndex::default(), row as i32, row as i32) };
+        self.as_mut().rust_mut().get_mut().items.insert(row, entry);
         unsafe { self.as_mut().end_insert_rows() };
     }
 
@@ -768,6 +920,7 @@ impl qobject::ClipModel {
             return;
         }
         let mut removed = 0;
+        let pins = self.items.iter().take(self.pin_rows as usize).filter(|e| ids.contains(&e.id)).count() as i32;
         self.as_mut().rust_mut().get_mut().removing = true;
         let mut row = self.items.len();
         while row > 0 {
@@ -786,8 +939,9 @@ impl qobject::ClipModel {
         }
         self.as_mut().rust_mut().get_mut().removing = false;
         if removed > 0 {
-            let total = (self.total - removed as i32).max(0);
-            self.as_mut().set_total(total);
+            let (rows, total) = (self.pin_rows - pins, self.pins_total - pins);
+            let recent = (self.recent_total - (removed as i32 - pins)).max(0);
+            self.as_mut().set_counts(rows, total, recent);
             // Views fetch more when scrolled to the end; refill a short list here.
             if self.items.len() < PAGE as usize && self.can_fetch_more(&QModelIndex::default()) {
                 self.fetch_more(&QModelIndex::default());
@@ -936,11 +1090,22 @@ impl qobject::ClipModel {
         qlip_set_blur(on, x, y, w, h, radius)
     }
 
-    fn load_theme(&self, dark: bool) -> QString {
+    fn load_theme(mut self: Pin<&mut Self>, dark: bool) -> QString {
         let ui = self
             .call::<ConfigResult>(method::CONFIG_GET, serde_json::json!({}))
             .map(|r| r.config["ui"].clone())
             .unwrap_or_default();
+        if let (Some(on_top), Some(shown)) = (ui["pins_on_top"].as_bool(), ui["pins_shown"].as_u64()) {
+            let shown = shown.min(1000) as u32;
+            if (on_top, shown) != (self.pins_on_top, self.pins_shown) {
+                let mut this = self.as_mut().rust_mut();
+                let this = this.as_mut().get_mut();
+                (this.pins_on_top, this.pins_shown) = (on_top, shown);
+                if this.started {
+                    self.as_mut().reload();
+                }
+            }
+        }
         let get = |k: &str| ui[k].as_str().unwrap_or("auto").to_owned();
         json_qs(&crate::theme::resolve(&get("style"), &get("palette"), &get("icons"), dark))
     }

@@ -256,6 +256,9 @@ pub struct ListParams {
     /// Only entries with this tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    /// Pinned entries first, in the order of the pins; then most recent first.
+    #[serde(default)]
+    pub pins_first: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

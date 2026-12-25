@@ -52,12 +52,22 @@ impl Default for Scripts {
 }
 
 /// How qlip-ui looks. The daemon only stores and validates these.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Ui {
     pub style: Style,
     pub palette: Palette,
     pub icons: Icons,
+    /// Show pinned entries above the others.
+    pub pins_on_top: bool,
+    /// How many pins the popup shows before "Show all".
+    pub pins_shown: u32,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self { style: Style::default(), palette: Palette::default(), icons: Icons::default(), pins_on_top: true, pins_shown: 5 }
+    }
 }
 
 /// Shapes and density.

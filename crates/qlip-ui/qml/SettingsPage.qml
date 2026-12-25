@@ -548,6 +548,14 @@ Item {
                         onPicked: v => page.set("ui", "icons", v)
                     }
                 }
+                SettingRow {
+                    label: "Pinned entries on top"
+                    description: "The latest copy is still what the popup selects when it opens."
+                    ToggleSwitch {
+                        checked: page.draft?.ui.pins_on_top ?? true
+                        onToggled: v => page.set("ui", "pins_on_top", v)
+                    }
+                }
             }
 
             // ------------------------------------------------ history

@@ -204,6 +204,9 @@ Window {
         function onRowsRemoved() {
             Qt.callLater(win.syncAfterChange);
         }
+        function onRowsMoved() {
+            Qt.callLater(win.syncAfterChange);
+        }
         function onModelReset() {
             Qt.callLater(win.syncAfterChange);
         }
@@ -901,6 +904,13 @@ Window {
                     target: list.contentItem
                     property: "visible"
                     value: win.clips.connected
+                }
+
+                section.property: "section"
+                section.delegate: SectionHeader {
+                    width: ListView.view.width
+                    shown: win.clips.pinRows
+                    total: shown
                 }
 
                 delegate: ManagerRow {

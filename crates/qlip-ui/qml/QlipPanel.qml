@@ -81,7 +81,7 @@ Item {
             return;
         clips.tagFilter = tag;
         clips.reload();
-        list.currentIndex = clips.total > 0 ? 0 : -1;
+        list.currentIndex = clips.firstRow();
     }
 
     function closeMenu() {
@@ -151,10 +151,12 @@ Item {
         search.text = "";
         clips.query = "";
         clips.tagFilter = "";
+        clips.pinsExpanded = false;
         tagBar.refresh();
         clips.reload();
-        list.currentIndex = clips.total > 0 ? 0 : -1;
+        list.currentIndex = clips.firstRow();
         list.positionViewAtBeginning();
+        list.positionViewAtIndex(Math.max(list.currentIndex, 0), ListView.Contain);
         appear.restart();
         Qt.callLater(updateBlur);
     }
@@ -239,7 +241,7 @@ Item {
             return;
         clips.kindFilter = value;
         clips.reload();
-        list.currentIndex = clips.total > 0 ? 0 : -1;
+        list.currentIndex = clips.firstRow();
     }
 
     function cycleFilter(step) {
@@ -254,7 +256,7 @@ Item {
         onTriggered: {
             panel.clips.query = search.text;
             panel.clips.reload();
-            list.currentIndex = panel.clips.total > 0 ? 0 : -1;
+            list.currentIndex = panel.clips.firstRow();
         }
     }
 
@@ -377,8 +379,12 @@ Item {
                         }
                         panel.copyCurrent(shift);
                     } else if (ctrl && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
-                        list.currentIndex = event.key - Qt.Key_1;
-                        panel.copyCurrent(false);
+                        // Counted from the most recent entry, not from the pins.
+                        const row = panel.clips.firstRow() + event.key - Qt.Key_1;
+                        if (row < list.count) {
+                            list.currentIndex = row;
+                            panel.copyCurrent(false);
+                        }
                     } else if (alt && event.key >= Qt.Key_1 && event.key <= Qt.Key_8) {
                         panel.setFilter(panel.filters[event.key - Qt.Key_1].value);
                     } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
@@ -495,6 +501,23 @@ Item {
             cacheBuffer: 600
             reuseItems: true
             keyNavigationEnabled: false
+            onCurrentIndexChanged: {
+                if (currentIndex === 0)
+                    positionViewAtBeginning(); // with the heading
+            }
+
+            section.property: "section"
+            section.delegate: SectionHeader {
+                width: ListView.view.width
+                shown: panel.clips.pinRows
+                total: panel.clips.pinsTotal
+                onShowAll: {
+                    panel.clips.pinsExpanded = true;
+                    panel.clips.reload();
+                    list.currentIndex = 0;
+                    panel.focusSearch();
+                }
+            }
 
             delegate: EntryRow {
                 width: ListView.view.width
@@ -571,7 +594,7 @@ Item {
             onActionsRequested: panel.openActions()
             onFocusRequested: panel.focusSearch()
             onEdited: newRow => {
-                list.currentIndex = newRow >= 0 ? newRow : (list.count > 0 ? 0 : -1);
+                list.currentIndex = newRow >= 0 ? newRow : panel.clips.firstRow();
                 list.positionViewAtIndex(Math.max(list.currentIndex, 0), ListView.Contain);
             }
         }

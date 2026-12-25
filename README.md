@@ -33,6 +33,7 @@ qlip manager         # history manager window: multi-select, bulk pin/delete, st
 qlip settings        # settings window
 qlip list            # recent history: ID, kind, age, preview
 qlip list -q ssh     # substring search
+qlip list --pins-first   # in the order the popup shows them
 qlip list -s         # only mouse selections, if you enabled them (-c: only copies)
 qlip pick            # choose with fzf (or $QLIP_PICKER; it can call "$QLIP_BIN" get ID) and copy
 qlip copy 42         # put entry 42 back on the clipboard
@@ -83,6 +84,11 @@ for example on Meta+V.
 | Esc | clear the search, then close |
 
 ### Look
+
+Pinned entries are shown above the others, in the order you pinned them; the popup shows the
+first five (`ui.pins_shown`) and still opens with your latest copy selected. Search results are
+one list, newest first. Turn it off with *Pinned entries on top* in the settings, or
+`qlip config set ui.pins_on_top false`.
 
 Style, colors and icons are separate settings, and any combination works. Pick them on the
 settings page (Appearance), with `qlip config set ui.style plasma`, or in `config.toml`;

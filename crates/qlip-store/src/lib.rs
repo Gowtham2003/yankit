@@ -16,7 +16,7 @@ pub const INLINE_LIMIT: usize = 64 * 1024;
 /// At most this much text is indexed for search per entry.
 pub const SEARCH_TEXT_LIMIT: usize = 64 * 1024;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Entries that limits and `clear` may delete: not pinned, and without tags
 /// from the user. Tags from capture hooks (`auto`) do not protect an entry, or
@@ -164,7 +164,11 @@ impl Store {
         if version > SCHEMA_VERSION {
             return Err(Error::FutureSchema(version));
         }
-        if version < 1 {
+        if version > 0 {
+            if version < SCHEMA_VERSION {
+                self.backup(version)?; // older versions of qlip cannot open the new one
+            }
+        } else {
             self.conn.execute_batch(
                 "BEGIN;
                 CREATE TABLE entries (
@@ -209,6 +213,42 @@ impl Store {
                 COMMIT;",
             )?;
         }
+        if version < 3 {
+            // `pin_pos` orders the pinned entries (NULL if not pinned).
+            self.conn.execute_batch(
+                "BEGIN;
+                ALTER TABLE entries ADD COLUMN pin_pos INTEGER;
+                UPDATE entries SET pin_pos = (
+                  SELECT count(*) FROM entries o
+                  WHERE o.pinned = 1 AND (o.last_used_at, o.id) >= (entries.last_used_at, entries.id)
+                ) WHERE pinned = 1;
+                CREATE INDEX entries_pinned ON entries(pinned, last_used_at DESC, id DESC);
+                CREATE TABLE entry_notes (
+                  entry_id    INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+                  note        TEXT    NOT NULL,
+                  updated_at  INTEGER NOT NULL
+                );
+                PRAGMA user_version = 3;
+                COMMIT;",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Copy the database to `qlip.db.v<version>-backup` next to it, once.
+    fn backup(&self, version: i64) -> Result<()> {
+        let Some(db) = self.conn.path().filter(|p| !p.is_empty()) else { return Ok(()) };
+        let target = PathBuf::from(format!("{db}.v{version}-backup"));
+        if target.exists() {
+            return Ok(());
+        }
+        let tmp = PathBuf::from(format!("{db}.v{version}-backup.tmp"));
+        match std::fs::remove_file(&tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        self.conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
+        std::fs::rename(&tmp, &target)?;
         Ok(())
     }
 
@@ -277,20 +317,23 @@ impl Store {
     pub fn import(&mut self, entry: NewEntry, created: i64, last_used: i64, pinned: bool) -> Result<InsertOutcome> {
         if let Some(id) = self.find_by_hash(&entry.hash)? {
             self.conn.execute(
-                "UPDATE entries SET created_at = min(created_at, ?2), last_used_at = max(last_used_at, ?3),
-                 pinned = max(pinned, ?4) WHERE id = ?1",
-                params![id, created, last_used, pinned],
+                "UPDATE entries SET created_at = min(created_at, ?2), last_used_at = max(last_used_at, ?3)
+                 WHERE id = ?1",
+                params![id, created, last_used],
             )?;
+            if pinned {
+                self.set_pinned(id, true)?;
+            }
             return Ok(InsertOutcome::Bumped(self.summary(id)?.expect("row exists")));
         }
         let id = match self.insert(entry, last_used)? {
             InsertOutcome::Inserted(s) => s.id,
             InsertOutcome::Bumped(s) => s.id,
         };
-        self.conn.execute(
-            "UPDATE entries SET created_at = ?2, pinned = ?3 WHERE id = ?1",
-            params![id, created, pinned],
-        )?;
+        self.conn.execute("UPDATE entries SET created_at = ?2 WHERE id = ?1", params![id, created])?;
+        if pinned {
+            self.set_pinned(id, true)?;
+        }
         Ok(InsertOutcome::Inserted(self.summary(id)?.expect("row exists")))
     }
 
@@ -303,10 +346,24 @@ impl Store {
         self.summary(id)
     }
 
+    /// A newly pinned entry goes after the other pins.
     pub fn set_pinned(&mut self, id: i64, pinned: bool) -> Result<Option<EntrySummary>> {
-        self.conn
-            .execute("UPDATE entries SET pinned = ?2 WHERE id = ?1", params![id, pinned])?;
+        self.conn.execute(
+            "UPDATE entries SET pinned = ?2, pin_pos = CASE WHEN ?2 THEN
+               coalesce(pin_pos, (SELECT coalesce(max(pin_pos), 0) + 1 FROM entries WHERE pinned = 1)) END
+             WHERE id = ?1",
+            params![id, pinned],
+        )?;
         self.summary(id)
+    }
+
+    /// Pin `to` in the place of the pinned entry `from`, which it replaces.
+    pub fn move_pin(&mut self, from: i64, to: i64) -> Result<Option<EntrySummary>> {
+        self.conn.execute(
+            "UPDATE entries SET pinned = 1, pin_pos = (SELECT pin_pos FROM entries WHERE id = ?1) WHERE id = ?2",
+            params![from, to],
+        )?;
+        self.summary(to)
     }
 
     /// Add or remove a (normalized) tag; returns the entries that exist.
@@ -595,9 +652,10 @@ impl Store {
         let mut page_args = args;
         page_args.push(Value::Integer(p.limit.min(1000) as i64));
         page_args.push(Value::Integer(p.offset as i64));
+        let pins = if p.pins_first { "e.pinned DESC, e.pin_pos, " } else { "" };
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {SUMMARY_COLUMNS} FROM entries e {where_sql}
-             ORDER BY e.last_used_at DESC, e.id DESC LIMIT ? OFFSET ?"
+             ORDER BY {pins}e.last_used_at DESC, e.id DESC LIMIT ? OFFSET ?"
         ))?;
         let items = stmt
             .query_map(params_from_iter(page_args.iter()), summary_from_row)?

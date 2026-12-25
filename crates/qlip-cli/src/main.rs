@@ -36,6 +36,9 @@ enum Cmd {
         /// Only pinned entries.
         #[arg(short, long)]
         pinned: bool,
+        /// Pinned entries first, in the order the popup shows them.
+        #[arg(long)]
+        pins_first: bool,
         /// Only entries with this tag.
         #[arg(short, long)]
         tag: Option<String>,
@@ -264,13 +267,14 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
     }
     let mut c = Client::connect()?;
     match cmd {
-        Cmd::List { query, limit, offset, kind, pinned, tag, origin, json } => {
+        Cmd::List { query, limit, offset, kind, pinned, pins_first, tag, origin, json } => {
             let params = ListParams {
                 offset,
                 limit,
                 query,
                 kinds: kind,
                 pinned: pinned.then_some(true),
+                pins_first,
                 origin: origin.origin(),
                 tag: tag.map(|t| qlip_proto::normalize_tag(&t).ok_or("not a valid tag")).transpose()?,
             };
