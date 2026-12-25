@@ -616,6 +616,18 @@ Item {
                     }
                 }
                 SettingRow {
+                    label: "Preview of formatted text"
+                    description: "For text copied from web pages and documents. Pictures are never loaded."
+                    SegmentedControl {
+                        options: [
+                            { label: "Formatted", value: "formatted" },
+                            { label: "Plain", value: "plain" }
+                        ]
+                        value: page.draft?.ui.preview_format ?? "formatted"
+                        onPicked: v => page.set("ui", "preview_format", v)
+                    }
+                }
+                SettingRow {
                     label: "Tray icon"
                     description: "Click it to open the history; middle-click pauses or resumes recording."
                     SegmentedControl {

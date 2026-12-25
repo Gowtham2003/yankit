@@ -123,6 +123,10 @@ pub mod qobject {
         /// Full text of the entry at `row` (empty if it has none).
         #[qinvokable]
         fn full_text(self: &ClipModel, row: i32) -> QString;
+        /// The entry's HTML, cleaned for Qt's rich text on a card of the color
+        /// `card` ("#rrggbb"); empty if it has none, or none worth showing.
+        #[qinvokable]
+        fn rich_text(self: &ClipModel, row: i32, card: &QString) -> QString;
         /// Image URL (file:// or data:) for image entries, else empty.
         #[qinvokable]
         fn image_source(self: &ClipModel, row: i32) -> QString;
@@ -271,6 +275,7 @@ pub mod qobject {
     impl cxx_qt::Threading for ClipModel {}
 }
 
+use base64::Engine;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
@@ -729,6 +734,23 @@ impl qobject::ClipModel {
         }
     }
 
+    fn rich_text(&self, row: i32, card: &QString) -> QString {
+        let html = (|| {
+            let id = self.id_at(row)?;
+            let r: ReadResult = self.call(method::READ, ReadParams { id, mime: "text/html".into() }).ok()?;
+            let data = match (r.path, r.base64) {
+                (Some(path), _) if std::fs::metadata(&path).ok()?.len() > crate::rich::MAX_HTML as u64 => return None,
+                (Some(path), _) => std::fs::read(path).ok()?,
+                (None, b64) => base64::engine::general_purpose::STANDARD.decode(b64?).ok()?,
+            };
+            if data.len() > crate::rich::MAX_HTML {
+                return None;
+            }
+            crate::rich::clean(&crate::rich::decode(&data), &card.to_string())
+        })();
+        QString::from(html.unwrap_or_default().as_str())
+    }
+
     fn image_source(&self, row: i32) -> QString {
         match usize::try_from(row).ok().and_then(|r| self.items.get(r)) {
             Some(e) if e.kind == Kind::Image => QString::from(self.image_for(e.id).as_str()),
@@ -1181,7 +1203,9 @@ impl qobject::ClipModel {
             }
         }
         let get = |k: &str| ui[k].as_str().unwrap_or("auto").to_owned();
-        json_qs(&crate::theme::resolve(&get("style"), &get("palette"), &get("icons"), dark))
+        let mut look = crate::theme::resolve(&get("style"), &get("palette"), &get("icons"), dark);
+        look["plainPreview"] = (ui["preview_format"] == "plain").into();
+        json_qs(&look)
     }
 
     fn config_get(self: Pin<&mut Self>) -> QString {

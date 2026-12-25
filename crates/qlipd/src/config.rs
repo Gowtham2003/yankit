@@ -106,11 +106,13 @@ pub struct Ui {
     /// How many pins the popup shows before "Show all".
     pub pins_shown: u32,
     pub tray: Tray,
+    /// How the preview shows entries that have HTML, until switched there.
+    pub preview_format: PreviewFormat,
 }
 
 impl Default for Ui {
     fn default() -> Self {
-        Self { style: Style::default(), palette: Palette::default(), icons: Icons::default(), pins_on_top: true, pins_shown: 5, tray: Tray::default() }
+        Self { style: Style::default(), palette: Palette::default(), icons: Icons::default(), pins_on_top: true, pins_shown: 5, tray: Tray::default(), preview_format: PreviewFormat::default() }
     }
 }
 
@@ -125,6 +127,14 @@ pub enum Style {
     Plasma,
     /// Translucent, with the background blurred where the compositor can.
     Glass,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewFormat {
+    #[default]
+    Formatted,
+    Plain,
 }
 
 /// When the tray icon is there.

@@ -41,6 +41,8 @@ fn main() {
     .qrc_resources(icons)
     .qt_module("Quick")
     .files(["src/model.rs"])
+    .qt_module("Network")
     .cpp_file("src/blur.cpp")
+    .cpp_file("src/offline.cpp")
     .build();
 }

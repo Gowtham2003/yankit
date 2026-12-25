@@ -139,6 +139,10 @@ Theme files hold Material 3 color roles: flat maps
 (`{"primary": "#aac7ff", "onSurface": "#e2e2e9", …}`) and matugen JSON output both work.
 An edited theme file is picked up the next time the popup opens.
 
+The preview (Ctrl+Space) shows text copied from web pages and documents with its headings, lists,
+tables and colors; switch to *Plain* there, or for good with `ui.preview_format`. Pictures, styles
+and addresses are removed first, so looking at an entry never contacts a website.
+
 ### Coming from Klipper
 
 `qlip import-klipper` reads Klipper's history from `~/.local/share/klipper` (or a

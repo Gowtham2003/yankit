@@ -138,6 +138,8 @@ QtObject {
     }
 
     // `text`: {style, palette, icons, colors} from ClipModel.loadTheme().
+    property bool plainPreview // show entries with HTML as plain text at first
+
     function apply(text) {
         if (!text || text === applied)
             return;
@@ -151,6 +153,7 @@ QtObject {
         applied = text;
         style = doc.style;
         systemIcons = doc.icons === "system";
+        plainPreview = doc.plainPreview === true;
         applyColors(doc.colors || {}, doc.palette === "builtin");
     }
 

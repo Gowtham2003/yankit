@@ -30,6 +30,13 @@ Rectangle {
         return t.length > 20000 ? t.slice(0, 20000) + "\n…" : t;
     }
 
+    // The entry's HTML, cleaned; only looked for while the pane is open.
+    readonly property string richText: hasText && visible ? clips.richText(row, String(Qt.rgba(richCard.r, richCard.g, richCard.b, 1))) : ""
+    readonly property color richCard: Theme.glass ? Theme.surface : Theme.cardColor
+    property bool plain: Theme.plainPreview
+    readonly property bool hasPlain: fullText !== "" // a few programs copy only HTML
+    readonly property bool showRich: richText !== "" && (!plain || !hasPlain) && !editing
+
     property bool editing: false
     property bool creating: false // editing a new entry, not the selected one
     property bool noting: false // editing the entry's note, not its text
@@ -58,8 +65,10 @@ Rectangle {
         if (editing)
             stopEdit();
         errorText = "";
-        if (all)
+        if (all) {
             qrVisible = false;
+            plain = Qt.binding(() => Theme.plainPreview);
+        }
     }
 
     function startEdit() {
@@ -219,6 +228,21 @@ Rectangle {
         }
     }
 
+    SegmentedControl {
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: 12
+        compact: true
+        visible: pane.richText !== "" && pane.hasPlain && !pane.editing && !pane.showQr
+        options: [{ label: "Formatted", value: false }, { label: "Plain", value: true }]
+        value: pane.plain
+        onPicked: v => {
+            pane.plain = v;
+            flick.contentY = 0;
+            pane.focusRequested();
+        }
+    }
+
     Rectangle {
         id: body
         anchors.top: header.bottom
@@ -273,7 +297,7 @@ Rectangle {
             anchors.margins: 12
             visible: pane.composing || pane.hasText && (!pane.isColor || pane.editing) && !pane.showQr
             contentWidth: width
-            contentHeight: textView.implicitHeight
+            contentHeight: pane.showRich ? richView.implicitHeight : textView.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
             clip: true
 
@@ -286,7 +310,23 @@ Rectangle {
             }
 
             TextEdit {
+                id: richView
+                width: flick.width
+                visible: pane.showRich
+                text: pane.showRich ? pane.richText : ""
+                textFormat: TextEdit.RichText
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.Wrap
+                color: Theme.fgSurface
+                selectionColor: Theme.primaryContainer
+                selectedTextColor: Theme.fgPrimaryContainer
+                font.pixelSize: 13
+            }
+
+            TextEdit {
                 id: textView
+                visible: !pane.showRich
                 width: flick.width
                 text: pane.fullText
                 textFormat: TextEdit.PlainText
@@ -318,6 +358,7 @@ Rectangle {
                 }
             }
             onVisibleChanged: contentY = 0
+            onContentHeightChanged: if (!pane.editing) returnToBounds()
         }
 
         // QR code on a white card: the SVG carries its own quiet zone.
