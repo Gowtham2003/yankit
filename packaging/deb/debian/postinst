@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+    if [ -z "$2" ]; then
+        echo "qlip: start recording your clipboard, now and at every login (as your user, not root):"
+        echo "  systemctl --user enable --now qlipd"
+        echo "Then set a key that opens it: qlip settings"
+    else
+        echo "qlip: to use the new version now: systemctl --user restart qlipd"
+    fi
+fi
+
+#DEBHELPER#

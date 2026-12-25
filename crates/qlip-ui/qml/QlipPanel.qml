@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Effects
 import dev.qlip
 
 // The popup content: search, filter chips, history list and (toggled with
@@ -400,13 +399,9 @@ Item {
         border.width: 1
         border.color: Theme.glass ? Theme.veil(0.2) : Qt.alpha(Theme.outlineVariant, 0.6)
 
-        layer.enabled: panel.overlay && Theme.shadow
-        layer.effect: MultiEffect {
-            shadowEnabled: true
-            shadowColor: "#99000000"
-            shadowBlur: Theme.shadowBlur
-            shadowVerticalOffset: Theme.shadowOffset
-        }
+        readonly property Component shadow: panel.overlay ? Qt.createComponent(Qt.resolvedUrl("CardShadow.qml")) : null
+        layer.enabled: shadow !== null && shadow.status === Component.Ready && Theme.shadow
+        layer.effect: shadow
 
         ParallelAnimation {
             id: appear

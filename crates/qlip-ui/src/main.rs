@@ -15,7 +15,8 @@ unsafe extern "C" {
     /// In blur.cpp.
     safe fn qlip_allow_translucent_windows();
     /// In offline.cpp. The engine must be valid.
-    fn qlip_stay_offline(engine: *mut QQmlApplicationEngine);
+    fn qlip_prepare_engine(engine: *mut QQmlApplicationEngine);
+    fn qlip_is_loaded(engine: *const QQmlApplicationEngine) -> bool;
 }
 
 fn main() {
@@ -33,8 +34,13 @@ fn main() {
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
         // Before anything is loaded.
-        unsafe { qlip_stay_offline(std::pin::Pin::get_unchecked_mut(engine.as_mut())) };
-        engine.load(&QUrl::from("qrc:/qt/qml/dev/qlip/qml/Main.qml"));
+        unsafe { qlip_prepare_engine(std::pin::Pin::get_unchecked_mut(engine.as_mut())) };
+        engine.as_mut().load(&QUrl::from("qrc:/qt/qml/dev/qlip/qml/Main.qml"));
+        // For example, a Qt module is missing. Do not stay around unseen.
+        if !unsafe { qlip_is_loaded(&*engine) } {
+            eprintln!("qlip-ui: the user interface cannot be loaded (see above)");
+            std::process::exit(1);
+        }
     }
     if let Some(app) = app.as_mut() {
         std::process::exit(app.exec());

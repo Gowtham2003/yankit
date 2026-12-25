@@ -25,6 +25,20 @@ To build and install the three binaries in `~/.local/bin` (or another folder on 
 Run it again to update: it also restarts the `qlipd` service, if it runs from that folder, and
 closes the hidden popup, so that the new version opens next time.
 
+### Debian and Ubuntu packages
+
+`packaging/deb/build.sh` builds a `.deb` for Debian 13, Ubuntu 24.04 and Ubuntu 26.04 with Docker,
+and writes them to `target/deb`. Name a release to build only that one:
+
+```sh
+packaging/deb/build.sh ubuntu:26.04
+sudo apt install ./target/deb/qlip-clipboard_*ubuntu26.04_amd64.deb
+systemctl --user enable --now qlipd   # start recording, now and at every login
+```
+
+Use the package made for your release: they are built against different versions of Qt. On Ubuntu
+24.04 (Plasma 5.27) the popup is a normal window, since LayerShellQt for Qt 6 is not available there.
+
 ## Run
 
 ```sh

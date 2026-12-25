@@ -111,7 +111,8 @@ async fn on_locked_unlocked_and_off() {
     }
     add(&mut c, &format!("{SECRET} large {}", "x".repeat(100_000)));
     assert_eq!(code(c.call(method::ENCRYPTION_ENABLE, json!({"recovery_key": "A".repeat(56)}))), RpcError::ENCRYPTION_FAILED);
-    assert!(enable(&mut c).unwrap_err().to_string().contains("no password store"));
+    let e = enable(&mut c).unwrap_err().to_string();
+    assert!(e.contains("no password store"), "{e}");
     assert_eq!(status(&mut c).state, EncryptionState::Off);
     assert!(!data.join("active.json").exists());
 

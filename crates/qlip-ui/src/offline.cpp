@@ -32,8 +32,16 @@ public:
 };
 }
 
-extern "C" void qlip_stay_offline(QQmlApplicationEngine *engine)
+extern "C" void qlip_prepare_engine(QQmlApplicationEngine *engine)
 {
     static Factory factory; // outlives the engine
     engine->setNetworkAccessManagerFactory(&factory);
+    // Where dev.qlip is. Qt looks there by itself since 6.5.
+    engine->addImportPath(QStringLiteral("qrc:/qt/qml"));
+}
+
+// Whether loading worked; errors were already printed.
+extern "C" bool qlip_is_loaded(const QQmlApplicationEngine *engine)
+{
+    return !engine->rootObjects().isEmpty();
 }

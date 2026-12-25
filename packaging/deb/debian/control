@@ -1,0 +1,46 @@
+Source: qlip-clipboard
+Section: utils
+Priority: optional
+Maintainer: Gowtham2003 <me@gowthamg.com>
+Homepage: https://github.com/Gowtham2003/qlip
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+# Also needs Rust 1.89 or newer, from the distribution or from rustup.
+Build-Depends:
+ debhelper-compat (= 13),
+ dbus-daemon <!nocheck>,
+ libssl-dev,
+ pkgconf,
+ qt6-base-dev,
+ qt6-declarative-dev,
+
+Package: qlip-clipboard
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+ qml6-module-qtqml-workerscript,
+ qml6-module-qtquick,
+ qml6-module-qtquick-controls,
+ qml6-module-qtquick-window,
+ qt6-svg-plugins | libqt6svg6 (<< 6.7),
+ qt6-wayland,
+Recommends:
+ libkf6windowsystem6,
+ libnotify-bin,
+ qml6-module-org-kde-layershell,
+ qml6-module-qtquick-effects,
+ xdg-utils,
+Suggests:
+ fzf,
+ gnome-keyring | libkf6wallet-bin,
+Description: clipboard history for Wayland, made for KDE Plasma
+ qlip remembers what you copy: text, images, files and formatted text. A
+ popup searches the history and copies or pastes an entry; a manager window
+ edits, pins, tags and cleans up many at once.
+ .
+ It can be extended with Lua scripts and used from the command line, skips
+ what password managers mark as secret, and can encrypt the history.
+ .
+ Recording starts only after you turn it on for your user:
+ systemctl --user enable --now qlipd

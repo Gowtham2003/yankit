@@ -1,0 +1,32 @@
+#!/usr/bin/make -f
+# The C and C++ parts do not link with Ubuntu's LTO flags.
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all optimize=-lto
+export CARGO_TARGET_DIR ?= $(CURDIR)/target
+export QMAKE ?= /usr/bin/qmake6
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+
+override_dh_auto_build:
+	cargo build --locked --release --workspace
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	cargo test --locked --release --workspace
+endif
+
+override_dh_auto_clean:
+
+override_dh_auto_install:
+	install -Dm755 -t debian/qlip-clipboard/usr/bin $(addprefix $(CARGO_TARGET_DIR)/release/,qlip qlipd qlip-ui)
+	install -Dm644 -t debian/qlip-clipboard/usr/lib/systemd/user data/qlipd.service
+	install -Dm644 -t debian/qlip-clipboard/usr/share/applications data/io.github.gowtham2003.qlip.desktop
+
+# Every user decides whether their clipboard is recorded.
+override_dh_installsystemduser:
+	dh_installsystemduser --no-enable
+
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym

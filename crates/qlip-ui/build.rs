@@ -15,6 +15,7 @@ fn main() {
         QmlFile::from("qml/EntryRow.qml"),
         QmlFile::from("qml/NoteLabel.qml"),
         QmlFile::from("qml/PreviewPane.qml"),
+        QmlFile::from("qml/CardShadow.qml"),
         QmlFile::from("qml/Chip.qml"),
         QmlFile::from("qml/TonalButton.qml"),
         QmlFile::from("qml/KindIcon.qml"),
