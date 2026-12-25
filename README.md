@@ -4,9 +4,7 @@ A clipboard history manager for Wayland, inspired by KDE's Klipper and designed 
 tens of thousands of entries. It targets KDE Plasma 6 and 5.27. See [DESIGN.md](DESIGN.md)
 for the full design and roadmap.
 
-**Status:** milestone M3 in progress. The daemon, command-line client and QML popup work.
-Editing, actions, clipboard/selection sync and Klipper import work from the CLI; the
-popup does not offer them yet. Lua scripting (M4) is not built yet.
+**Status:** everything planned for the first release works; it has not been used by many people yet.
 
 ## Build
 
