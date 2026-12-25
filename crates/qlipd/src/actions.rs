@@ -176,12 +176,12 @@ impl Action {
                             .stdout(std::process::Stdio::null())
                             .spawn()
                             .map_err(|e| ActionError::Spawn(format!("sh: {e}")))?;
-                        feed_stdin(&mut child, text.to_owned());
+                        feed_stdin(&mut child, text.into());
                         tokio::spawn(async move { child.wait().await });
                         Ok(Outcome::Nothing)
                     }
                     ActionOutput::Copy => {
-                        let (status, stdout, stderr) = run_captured(cmd, text.to_owned(), max_output).await?;
+                        let (status, stdout, stderr) = run_captured(cmd, text.into(), max_output).await?;
                         if !status.success() {
                             let err = String::from_utf8_lossy(&stderr);
                             let err = err.trim();
@@ -208,7 +208,7 @@ impl Action {
 /// [`COMMAND_TIMEOUT`].
 pub async fn run_captured(
     mut cmd: tokio::process::Command,
-    input: String,
+    input: Vec<u8>,
     max_output: usize,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), ActionError> {
     // Its own process group, so a timeout kills pipelines too.
@@ -279,12 +279,12 @@ async fn collect(
     Ok((status, out, err))
 }
 
-pub fn feed_stdin(child: &mut tokio::process::Child, text: String) {
+pub fn feed_stdin(child: &mut tokio::process::Child, input: Vec<u8>) {
     if let Some(mut stdin) = child.stdin.take() {
         // A command that ignores stdin closes it early; that is not an error.
         // A grandchild that keeps stdin open must not pin this task forever.
         tokio::spawn(async move {
-            let _ = tokio::time::timeout(COMMAND_TIMEOUT, stdin.write_all(text.as_bytes())).await;
+            let _ = tokio::time::timeout(COMMAND_TIMEOUT, stdin.write_all(&input)).await;
         });
     }
 }

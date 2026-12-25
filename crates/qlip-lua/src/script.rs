@@ -13,7 +13,8 @@ use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmStat
 use qlip_proto::{ActionInfo, Kind, ScriptInfo};
 use regex::Regex;
 
-use crate::host::{Host, Reply, Request, Response};
+use crate::files::Files;
+use crate::host::{Clip, Host, Reply, Request, Response};
 use crate::kv::Kv;
 use crate::{
     CAPTURE_BUDGET, Capability, Entry, Job, MATCH_BUDGET, MAX_STRIKES, MEMORY_LIMIT, Options, RUN_BUDGET, Running,
@@ -51,6 +52,7 @@ pub(crate) struct Registry {
     pub activate: RefCell<Vec<Function>>,
     pub timers: RefCell<Vec<Timer>>,
     pub store: RefCell<Kv>,
+    pub files: Files,
     /// Callbacks waiting for an answer.
     pending: RefCell<HashMap<u64, Function>>,
     next_id: Cell<u64>,
@@ -59,7 +61,7 @@ pub(crate) struct Registry {
     pub capture: RefCell<Vec<Function>>,
     pub actions: RefCell<Vec<Action>>,
     /// What the running action copied.
-    pub clipboard: RefCell<Option<String>>,
+    pub clipboard: RefCell<Option<Clip>>,
 }
 
 impl Registry {
@@ -144,6 +146,7 @@ impl Script {
             activate: RefCell::default(),
             timers: RefCell::default(),
             store: RefCell::new(Kv::new(options.data_dir.as_deref(), &name)),
+            files: Files::new(options.data_dir.as_deref(), &name),
             pending: RefCell::default(),
             next_id: Cell::new(0),
             notified: Cell::new(None),
@@ -386,7 +389,7 @@ impl Script {
     }
 
     /// Run action `id`, if it is this script's.
-    pub fn run(&self, id: &str, e: &Entry) -> Option<Result<Option<String>, String>> {
+    pub fn run(&self, id: &str, e: &Entry) -> Option<Result<Option<Clip>, String>> {
         let lua = self.lua.as_ref()?;
         let actions = self.registry.actions.borrow();
         let a = actions.iter().find(|a| self.action_id(a) == id)?;

@@ -353,6 +353,49 @@ fn tag_entries() {
 }
 
 #[test]
+fn scripts_read_and_copy_formats() {
+    let cfg = Config::parse("[scripts.\"a.lua\"]\ncapabilities = [\"exec\"]").unwrap();
+    let h = Harness::new(cfg);
+    let conf = tempfile::tempdir().unwrap();
+    std::fs::create_dir(conf.path().join("scripts")).unwrap();
+    let code = r#"
+        qlip.on("capture", function(e) if e:get("image/png") then e:tag(tostring(#e:get("image/*"))) end end)
+        qlip.action { name = "rich", run = function(e)
+          qlip.set_clipboard { ["text/plain"] = "new", ["text/html"] = e:get("text/html") .. "!" }
+        end }
+        qlip.action { name = "size", kinds = {"image"}, run = function(e)
+          qlip.spawn({"cat", input = e:get("image/png")}, function(r)
+            qlip.set_clipboard(tostring(r.stdout == e:get("image/png")) .. " " .. #r.stdout)
+          end)
+        end }
+    "#;
+    std::fs::write(conf.path().join("scripts/a.lua"), code).unwrap();
+    h.daemon.set_config_path(Some(conf.path().join("config.toml")));
+    h.rt.spawn(Arc::clone(&h.daemon).run_script_requests());
+    let mut c = h.client();
+    let run = |c: &mut Client, id: i64, name: &str| -> qlip_proto::RunActionResult {
+        c.call(method::RUN_ACTION, json!({ "id": id, "action": format!("lua:a.lua:{name}") })).unwrap()
+    };
+
+    h.capture(Selection::Clipboard, &[("text/plain;charset=utf-8", b"old"), ("text/html", b"<b>old</b>")]);
+    let id = c.call::<ListResult>(method::LIST, json!({})).unwrap().items[0].id;
+    let new = run(&mut c, id, "rich").entry.unwrap();
+    assert_eq!(new.preview, "new");
+    let r: ReadResult = c.call(method::READ, ReadParams { id: new.id, mime: "text/html".into() }).unwrap();
+    assert_eq!(r.base64.as_deref(), Some("PGI+b2xkPC9iPiE="));
+
+    // Larger than what is stored in the database itself, and not text.
+    let png: Vec<u8> = b"\x89PNG\r\n\x1a\n".iter().copied().chain((0..200_000u32).map(|i| (i % 251) as u8)).collect();
+    h.capture(Selection::Clipboard, &[("image/png", &png)]);
+    let image = c.call::<ListResult>(method::LIST, json!({})).unwrap().items[0].clone();
+    assert_eq!((image.kind, image.tags), (Kind::Image, vec!["200008".to_owned()]));
+    let e: Entry = c.call(method::GET, IdParams { id: image.id }).unwrap();
+    assert_eq!(e.summary.size_bytes, 200_008, "stored whole after the hook");
+    run(&mut c, image.id, "size");
+    wait_for(&mut c, "true 200008");
+}
+
+#[test]
 fn reload_starts_scripts_once() {
     let h = Harness::new(Config::default());
     let conf = tempfile::tempdir().unwrap();

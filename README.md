@@ -247,10 +247,12 @@ qlip.action {
 | | |
 |---|---|
 | Entry fields | `id` (nil in capture hooks), `kind`, `text`, `mimes`, `source_url`, `created_at` (ms), `pinned`, `tags` |
+| `e:get(mime)` | another version of the entry, such as `"text/html"` or `"image/*"`; nil if there is none |
 | `e:tag(name)` | tag the entry. Tags added in capture hooks do not protect it from history limits and `clear`; other tags do |
 | `e:looks_like(what)` | `"json"`, `"url"`, `"email"`, `"path"` or `"color"` |
 | `qlip.action` fields | `name`, `run`, and optionally `match` and `kinds` (such as `{"image"}`) |
-| `qlip.set_clipboard(text)` | save `text` as a new entry and copy it (not in capture hooks) |
+| `qlip.set_clipboard(text)` | save `text` as a new entry and copy it (not in capture hooks). Also takes several versions: `{["text/plain"] = ..., ["text/html"] = ...}` |
+| `qlip.fs` | `read`, `write`, `append`, `remove`, `list`, `path`: files in the script's own folder, up to 64 MiB. Needs `fs` |
 | `qlip.on(event, fn)` | `"capture"`, `"activate"` (an entry was copied from the history) or `"startup"` |
 | `qlip.every(seconds, fn)` | run `fn` again and again |
 | `qlip.notify(title, body)` | desktop notification, at most 10 a minute |
@@ -264,12 +266,12 @@ qlip.action {
 A capture hook changes what qlip saves, not the clipboard itself: pasting right away still
 gives the original. Changed text is saved as plain text only.
 
-Scripts cannot open files, and can only run programs or use the network if you allow it in
+Scripts can only run programs, use the network or keep files if you allow it in
 `config.toml`. A script with `exec` can do anything you can, so read it first:
 
 ```toml
 [scripts."open-in-mpv.lua"]
-capabilities = ["exec"]        # "exec": qlip.spawn, "net": qlip.http
+capabilities = ["exec"]        # "exec": qlip.spawn, "net": qlip.http, "fs": qlip.fs
 ```
 
 The manager's Settings page (`qlip-ui --settings`) shows all scripts with their errors, and has

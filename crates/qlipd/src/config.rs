@@ -41,6 +41,8 @@ pub enum Capability {
     Exec,
     /// Use the network.
     Net,
+    /// Keep files in a folder of its own.
+    Fs,
 }
 
 impl Default for Scripts {

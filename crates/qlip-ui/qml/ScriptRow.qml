@@ -8,7 +8,7 @@ Item {
     property string name
     property string summary
     property string error
-    property var allowed: [] // "exec", "net"
+    property var allowed: [] // "exec", "net", "fs"
     signal allow(string capability, bool on)
 
     width: parent ? parent.width : 0
@@ -81,7 +81,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         spacing: 6
         Repeater {
-            model: [{ label: "Run programs", value: "exec" }, { label: "Network", value: "net" }]
+            model: [{ label: "Run programs", value: "exec" }, { label: "Network", value: "net" }, { label: "Files", value: "fs" }]
             Chip {
                 required property var modelData
                 toggle: true

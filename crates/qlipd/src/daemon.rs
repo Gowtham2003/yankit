@@ -171,6 +171,7 @@ impl Daemon {
                 let list = s.capabilities.into_iter().map(|c| match c {
                     crate::config::Capability::Exec => qlip_lua::Capability::Exec,
                     crate::config::Capability::Net => qlip_lua::Capability::Net,
+                    crate::config::Capability::Fs => qlip_lua::Capability::Fs,
                 });
                 (name, list.collect())
             });
@@ -189,9 +190,9 @@ impl Daemon {
         let Some(mut rx) = self.script_requests_rx.lock().unwrap().take() else { return };
         while let Some(r) = rx.recv().await {
             match r {
-                Request::Copy(text) => {
-                    if let Err(e) = self.add_text(text, true).await {
-                        tracing::warn!("cannot copy a script's text: {}", e.message);
+                Request::Copy(clip) => {
+                    if let Err(e) = self.add_reps(clip.0, true).await {
+                        tracing::warn!("cannot copy what a script made: {}", e.message);
                     }
                 }
                 Request::Tag { id, tag } => {
@@ -366,7 +367,10 @@ impl Daemon {
             }
         };
         if let Some(scripts) = self.scripts() {
-            let (verdict, tags) = scripts.capture(script_entry(&entry)).await;
+            // Lent to `e:get` while the hooks run, without copying large images.
+            let reps = Arc::new(std::mem::take(&mut entry.reps));
+            let (verdict, tags) = scripts.capture(script_entry(&entry, &reps)).await;
+            entry.reps = Arc::try_unwrap(reps).unwrap_or_else(|r| (*r).clone());
             entry.tags = tags;
             match verdict {
                 Verdict::Keep => {}
@@ -626,7 +630,7 @@ impl Daemon {
                     .map(Action::info)
                     .collect();
                 if let Some(scripts) = self.scripts() {
-                    actions.extend(scripts.actions(stored_entry(e)).await);
+                    actions.extend(scripts.actions(self.stored_entry(e)).await);
                 }
                 json(ActionsResult { actions })
             }
@@ -679,7 +683,10 @@ impl Daemon {
 
     /// Store `text` as an entry (or bump the identical one), and copy it if `copy`.
     async fn add_text(&self, text: String, copy: bool) -> Result<EntrySummary, RpcError> {
-        let reps = vec![("text/plain;charset=utf-8".to_owned(), text.into_bytes())];
+        self.add_reps(vec![("text/plain;charset=utf-8".to_owned(), text.into_bytes())], copy).await
+    }
+
+    async fn add_reps(&self, reps: Vec<(String, Vec<u8>)>, copy: bool) -> Result<EntrySummary, RpcError> {
         let now = self.tick();
         let st = self.settings();
         let retention = st.cfg.retention();
@@ -696,7 +703,7 @@ impl Daemon {
                 Ok(Ok((outcome, s.enforce_retention(&retention, now)?, capture.reps)))
             })
             .await?
-            .map_err(|skip| RpcError::new(RpcError::INVALID_PARAMS, format!("the text cannot be stored ({skip:?})")))?;
+            .map_err(|skip| RpcError::new(RpcError::INVALID_PARAMS, format!("this cannot be stored ({skip:?})")))?;
         let summary = outcome.summary().clone();
         match outcome {
             InsertOutcome::Inserted(s) => self.emit(DaemonEvent::EntryAdded { entry: s }),
@@ -752,11 +759,11 @@ impl Daemon {
             let scripts = self.scripts().ok_or_else(|| RpcError::new(RpcError::NOT_FOUND, "scripts are off"))?;
             tracing::info!(id, action = %action_id, "running action");
             let copied = scripts
-                .run(action_id, stored_entry(e))
+                .run(action_id, self.stored_entry(e))
                 .await
                 .map_err(|e| RpcError::new(RpcError::ACTION_FAILED, e))?;
             let entry = match copied {
-                Some(text) => Some(self.add_text(text, true).await?),
+                Some(clip) => Some(self.add_reps(clip.0, true).await?),
                 None => None,
             };
             return json(RunActionResult { entry });
@@ -888,13 +895,32 @@ impl Daemon {
         if let Some(scripts) = self.scripts()
             && let Ok(e) = self.entry(id).await
         {
-            scripts.activated(stored_entry(e));
+            scripts.activated(self.stored_entry(e));
         }
         json(summary)
     }
+
+    /// A stored entry as scripts see it.
+    fn stored_entry(&self, e: Entry) -> qlip_lua::Entry {
+        let (id, mimes, store) = (e.summary.id, e.mimes.clone(), Arc::clone(&self.store));
+        let data = qlip_lua::Data::new(move |want| {
+            let Some(mime) = qlip_lua::find_mime(&mimes, want) else { return Ok(None) };
+            // The script's clock is running: do not wait out a long import.
+            let started = std::time::Instant::now();
+            let store = loop {
+                match store.try_lock() {
+                    Ok(s) => break s,
+                    Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+                    Err(_) if started.elapsed() > Duration::from_millis(300) => return Err("the history is busy".into()),
+                    Err(_) => std::thread::sleep(Duration::from_millis(1)),
+                }
+            };
+            store.load(id, mime).map_err(|e| e.to_string())
+        });
+        qlip_lua::Entry { data, ..stored_entry(e) }
+    }
 }
 
-/// A stored entry as scripts see it.
 fn stored_entry(e: Entry) -> qlip_lua::Entry {
     qlip_lua::Entry {
         id: Some(e.summary.id),
@@ -905,20 +931,29 @@ fn stored_entry(e: Entry) -> qlip_lua::Entry {
         created_at: e.summary.created_at,
         pinned: e.summary.pinned,
         tags: e.summary.tags,
+        data: Default::default(),
     }
 }
 
 /// A capture about to be stored, as scripts see it.
-fn script_entry(e: &qlip_store::NewEntry) -> qlip_lua::Entry {
+fn script_entry(e: &qlip_store::NewEntry, reps: &Arc<Vec<(String, Vec<u8>)>>) -> qlip_lua::Entry {
+    let mimes: Vec<String> = reps.iter().map(|(m, _)| m.clone()).collect();
+    let (known, reps) = (mimes.clone(), Arc::downgrade(reps));
+    let data = qlip_lua::Data::new(move |want| {
+        let reps = reps.upgrade().ok_or("in capture hooks, e:get only works until the hook returns")?;
+        let mime = qlip_lua::find_mime(&known, want);
+        Ok(mime.and_then(|m| reps.iter().find(|(r, _)| r == m)).map(|(_, d)| d.clone()))
+    });
     qlip_lua::Entry {
         id: None,
         kind: e.kind,
         text: (e.kind != Kind::Image).then(|| e.search_text.clone()),
-        mimes: e.reps.iter().map(|(m, _)| m.clone()).collect(),
+        mimes,
         source_url: e.source_url.clone(),
         created_at: now_ms(),
         pinned: false,
         tags: Vec::new(),
+        data,
     }
 }
 

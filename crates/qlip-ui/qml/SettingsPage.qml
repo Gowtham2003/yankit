@@ -235,7 +235,7 @@ Item {
     }
     function setAllowed(name, capability, on) {
         const now = allowed(draft, name);
-        const list = ["exec", "net"].filter(c => c === capability ? on : now.indexOf(c) >= 0);
+        const list = ["exec", "net", "fs"].filter(c => c === capability ? on : now.indexOf(c) >= 0);
         const before = allowed(original, name);
         const d = clone(draft);
         if (list.length !== before.length || list.some(c => before.indexOf(c) < 0))
@@ -910,7 +910,7 @@ Item {
             // ------------------------------------------------ scripts
             SettingsCard {
                 title: "Scripts"
-                subtitle: "Lua scripts that change new copies or add actions. They can only run programs or use the network if you allow it here. A script that may run programs can do anything you can, so read it first."
+                subtitle: "Lua scripts that change new copies or add actions. They can only run programs, use the network or keep files (in a folder of their own) if you allow it here. A script that may run programs can do anything you can, so read it first."
 
                 SettingRow {
                     divider: false

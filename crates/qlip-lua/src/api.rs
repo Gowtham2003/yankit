@@ -3,10 +3,10 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use mlua::{Function, LightUserData, Lua, LuaSerdeExt, Table, Value};
+use mlua::{BString, Function, LightUserData, Lua, LuaSerdeExt, Table, Value};
 use qlip_proto::Kind;
 
-use crate::host::{Request, Response};
+use crate::host::{Clip, Request, Response, TEXT};
 use crate::script::{Action, Matcher, Mode, Registry, Timer};
 use crate::{Capability, Entry};
 use crate::util;
@@ -82,6 +82,7 @@ pub(crate) fn install(lua: &Lua, registry: &Rc<Registry>) -> mlua::Result<()> {
     http.set("post", http_request(lua, registry, true)?)?;
     qlip.set("http", http)?;
     qlip.set("store", store(lua, registry)?)?;
+    qlip.set("fs", fs(lua, registry)?)?;
 
     let reg = Rc::clone(registry);
     qlip.set(
@@ -100,10 +101,11 @@ pub(crate) fn install(lua: &Lua, registry: &Rc<Registry>) -> mlua::Result<()> {
     let reg = Rc::clone(registry);
     qlip.set(
         "set_clipboard",
-        lua.create_function(move |_, text: String| {
+        lua.create_function(move |_, content: Value| {
+            let clip = clip(content)?;
             match reg.mode.get() {
-                Mode::Action => *reg.clipboard.borrow_mut() = Some(text),
-                Mode::Background => (reg.host)(Request::Copy(text)),
+                Mode::Action => *reg.clipboard.borrow_mut() = Some(clip),
+                Mode::Background => (reg.host)(Request::Copy(clip)),
                 _ => return err("qlip.set_clipboard does not work in capture hooks, match functions or while loading"),
             }
             Ok(())
@@ -155,6 +157,7 @@ pub(crate) fn install(lua: &Lua, registry: &Rc<Registry>) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // Each entry has its own `get` in front of these (see `entry`).
     let meta = lua.create_table()?;
     meta.set("__index", methods)?;
     lua.set_named_registry_value("qlip.entry", meta)
@@ -179,7 +182,18 @@ pub(crate) fn entry(lua: &Lua, e: &Entry) -> mlua::Result<Table> {
     t.raw_set("created_at", e.created_at)?;
     t.raw_set("pinned", e.pinned)?;
     t.raw_set("tags", e.tags.clone())?;
-    let meta: Table = lua.named_registry_value("qlip.entry")?;
+    // e:get("text/html")
+    let own = lua.create_table()?;
+    let data = e.data.clone();
+    own.raw_set(
+        "get",
+        lua.create_function(move |_, (_, mime): (Table, String)| {
+            data.load(&mime).map(|d| d.map(BString::from)).map_err(mlua::Error::runtime)
+        })?,
+    )?;
+    own.set_metatable(Some(lua.named_registry_value("qlip.entry")?))?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__index", own)?;
     t.set_metatable(Some(meta))?;
     Ok(t)
 }
@@ -190,6 +204,62 @@ fn need(reg: &Registry, c: Capability, what: &str) -> mlua::Result<()> {
     }
     let (script, c) = (&reg.script, c.as_str());
     err(format!("{what} is not allowed. To allow it, add this to config.toml: [scripts.{script:?}] capabilities = [{c:?}]"))
+}
+
+/// What `qlip.set_clipboard` takes: text, or a table of MIME type -> data.
+fn clip(content: Value) -> mlua::Result<Clip> {
+    let t = match content {
+        Value::Table(t) => t,
+        Value::String(s) => return Ok(Clip::from(&*s.to_str()?)),
+        Value::Integer(_) | Value::Number(_) => return Ok(Clip::from(content.to_string()?.as_str())),
+        _ => return err("qlip.set_clipboard: expected text, or a table such as {[\"text/plain\"] = ..., [\"text/html\"] = ...}"),
+    };
+    let mut reps = Vec::new();
+    for pair in t.pairs::<Value, BString>() {
+        let (mime, data) = pair?;
+        let mime = match &mime {
+            Value::String(m) => m.to_str()?.to_owned(),
+            _ => String::new(),
+        };
+        if !mime.contains('/') || mime.len() > 200 || mime.contains(char::is_control) {
+            return err(format!("qlip.set_clipboard: {mime:?} is not a MIME type"));
+        }
+        let mime = if mime == "text/plain" { TEXT.to_owned() } else { mime };
+        if mime == TEXT && std::str::from_utf8(&data).is_err() {
+            return err("qlip.set_clipboard: the text is not UTF-8");
+        }
+        reps.push((mime, Vec::from(data)));
+    }
+    if reps.is_empty() {
+        return err("qlip.set_clipboard: the table is empty");
+    }
+    reps.sort_by(|a, b| (a.0 != TEXT, &a.0).cmp(&(b.0 != TEXT, &b.0)));
+    Ok(Clip(reps))
+}
+
+fn fs(lua: &Lua, registry: &Rc<Registry>) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    // One Lua function per method: check the capability, then call it.
+    macro_rules! method {
+        ($name:literal, |$files:ident, $args:ident: $ty:ty| $body:expr) => {
+            let reg = Rc::clone(registry);
+            t.set(
+                $name,
+                lua.create_function(move |_, $args: $ty| {
+                    need(&reg, Capability::Fs, "qlip.fs")?;
+                    let $files = &reg.files;
+                    $body.map_err(mlua::Error::runtime)
+                })?,
+            )?;
+        };
+    }
+    method!("read", |f, name: String| f.read(&name).map(|d| d.map(BString::from)));
+    method!("write", |f, a: (String, BString)| f.write(&a.0, &a.1));
+    method!("append", |f, a: (String, BString)| f.append(&a.0, &a.1));
+    method!("remove", |f, name: String| f.remove(&name));
+    method!("list", |f, _a: ()| f.list());
+    method!("path", |f, name: String| f.path(&name).map(|p| p.to_string_lossy().into_owned()));
+    Ok(t)
 }
 
 /// `qlip.spawn({"prog", "arg", input = "stdin"}, function(result, error) end)`.
@@ -204,7 +274,7 @@ fn spawn(lua: &Lua, registry: &Rc<Registry>) -> mlua::Result<Function> {
         if argv.iter().any(|a| a.contains('\0')) {
             return err("qlip.spawn: arguments cannot contain NUL");
         }
-        let input: Option<String> = spec.get("input")?;
+        let input = spec.get::<Option<BString>>("input")?.map(Vec::from);
         let reply = callback.map(|f| reg.expect(f)).transpose().map_err(mlua::Error::runtime)?;
         (reg.host)(Request::Spawn { argv, input, reply });
         Ok(())
@@ -224,12 +294,12 @@ fn http_request(lua: &Lua, registry: &Rc<Registry>, post: bool) -> mlua::Result<
         if !util::is_web_url(&url) {
             return err(format!("qlip.http: not an http(s) URL: {url:?}"));
         }
-        let (mut headers, mut body) = (Vec::new(), String::new());
+        let (mut headers, mut body) = (Vec::new(), Vec::new());
         if let Some(t) = options {
             if let Some(h) = t.get::<Option<Table>>("headers")? {
                 headers = h.pairs::<String, String>().collect::<mlua::Result<_>>()?;
             }
-            body = t.get::<Option<String>>("body")?.unwrap_or_default();
+            body = t.get::<Option<BString>>("body")?.unwrap_or_default().into();
             if !post && !body.is_empty() {
                 return err("qlip.http.get cannot send a body");
             }
@@ -248,13 +318,13 @@ pub(crate) fn response(lua: &Lua, result: Result<Response, String>) -> mlua::Res
         Ok(Response::Exit { code, stdout, stderr }) => {
             t.set("ok", code == Some(0))?;
             t.set("code", code)?;
-            t.set("stdout", stdout)?;
+            t.set("stdout", BString::from(stdout))?;
             t.set("stderr", stderr)?;
         }
         Ok(Response::Http { status, body }) => {
             t.set("ok", (200..300).contains(&status))?;
             t.set("status", status)?;
-            t.set("body", body)?;
+            t.set("body", BString::from(body))?;
         }
     }
     Ok((Some(t), None))

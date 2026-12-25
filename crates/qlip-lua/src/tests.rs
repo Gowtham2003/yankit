@@ -207,7 +207,7 @@ async fn examples_work() {
     assert_eq!(e.capture(text(Kind::Text, "about ghp_ tokens")).await.0, Verdict::Keep);
     assert_eq!(e.capture(Entry { kind: Kind::Image, ..Entry::empty() }).await.0, Verdict::Keep);
     let json = text(Kind::Code, r#"{"b":1,"a":2}"#);
-    assert_eq!(names(e.actions(json.clone()).await), ["Pretty-print JSON"]);
+    assert_eq!(names(e.actions(json.clone()).await), ["Pretty-print JSON", "Add to notes"]);
     assert_eq!(e.run("lua:json.lua:Pretty-print JSON", json).await, Ok(Some("{\n  \"b\": 1,\n  \"a\": 2\n}".into())));
     assert_eq!(e.capture(text(Kind::Url, "https://www.github.com/a/b")).await.1, ["github"]);
     let url = text(Kind::Url, "https://kde.org/x");
@@ -244,7 +244,7 @@ fn script(code: &str) -> tempfile::TempDir {
 
 /// Texts copied so far, taken out of `asked`.
 fn copies(asked: &Asked) -> Vec<String> {
-    let copied = |r| if let Request::Copy(t) = r { Some(t) } else { None };
+    let copied = |r| if let Request::Copy(c) = r { Some(String::from_utf8(c.0[0].1.clone()).unwrap()) } else { None };
     std::mem::take(&mut *asked.lock().unwrap()).into_iter().filter_map(copied).collect()
 }
 
@@ -291,7 +291,7 @@ async fn callbacks_get_answers() {
 
     assert_eq!(go().await, Ok(None));
     let Some(Request::Spawn { argv, input, reply: Some(reply) }) = asked.lock().unwrap().pop() else { panic!() };
-    assert_eq!((argv, input.as_deref()), (vec!["cat".to_owned(), "-n".into()], Some("in")));
+    assert_eq!((argv, input.as_deref()), (vec!["cat".to_owned(), "-n".into()], Some(&b"in"[..])));
     reply.send(Ok(Response::Exit { code: Some(0), stdout: "out".into(), stderr: String::new() }));
     e.status().await; // the callback ran before this answer
     assert_eq!(copies(&asked), ["0 true out"]);
@@ -432,4 +432,137 @@ async fn tags_from_hooks_and_actions() {
         .map(|r| if let Request::Tag { id, tag } = r { (id, tag) } else { panic!() })
         .collect();
     assert_eq!(tagged, [(7, "new".to_owned()), (7, "used".to_owned())]);
+}
+
+/// An entry with this data, by MIME type.
+fn with_data(kind: Kind, t: Option<&str>, reps: &[(&str, &[u8])]) -> Entry {
+    let mimes: Vec<String> = reps.iter().map(|(m, _)| m.to_string()).collect();
+    let data: BTreeMap<String, Vec<u8>> = reps.iter().map(|(m, d)| (m.to_string(), d.to_vec())).collect();
+    let known = mimes.clone();
+    let data = Data::new(move |m| Ok(find_mime(&known, m).map(|m| data[m].clone())));
+    Entry { kind, text: t.map(str::to_owned), mimes, data, ..Entry::empty() }
+}
+
+#[tokio::test]
+async fn formats_are_read_and_written() {
+    let (_d, e) = engine(&[(
+        "a.lua",
+        r#"
+        qlip.on("capture", function(e) if e:get("text/html") then e:tag("html") end end)
+        qlip.action { name = "copy", run = function(e)
+          assert(e:get("text/rtf") == nil and e:get("TEXT/HTML") and e:get("image/*") == "\0\xff" and e:looks_like("json") == false)
+          qlip.set_clipboard { ["text/html"] = "<b>x</b>", ["text/plain"] = "x", ["image/png"] = e:get("image/png") }
+        end }
+        qlip.action { name = "bad", run = function(e) qlip.set_clipboard { html = "x" } end }
+        qlip.action { name = "empty", run = function(e) qlip.set_clipboard {} end }
+        "#,
+    )]);
+    let entry = with_data(Kind::Text, Some("x"), &[("text/html;charset=utf-8", b"<i>x</i>"), ("image/png", b"\0\xff")]);
+    assert_eq!(e.capture(entry.clone()).await.1, ["html"]);
+    let want = Clip(vec![
+        ("text/plain;charset=utf-8".into(), b"x".to_vec()),
+        ("image/png".into(), b"\0\xff".to_vec()),
+        ("text/html".into(), b"<b>x</b>".to_vec()),
+    ]);
+    assert_eq!(e.run("lua:a.lua:copy", entry.clone()).await, Ok(Some(want)));
+    assert!(e.run("lua:a.lua:bad", entry.clone()).await.unwrap_err().contains("not a MIME type"));
+    assert!(e.run("lua:a.lua:empty", entry).await.is_err());
+}
+
+#[tokio::test]
+async fn files_stay_in_their_folder() {
+    let dir = script(
+        r#"
+        qlip.action { name = "go", run = function()
+          assert(qlip.fs.read("a") == nil and #qlip.fs.list() == 1) -- "link"
+          qlip.fs.write("a", "1\0") qlip.fs.append("a", "2") qlip.fs.write("b", "")
+          assert(qlip.fs.read("a") == "1\0002")
+          assert(table.concat(qlip.fs.list(), ",") == "a,b,link" and qlip.fs.remove("b") and not qlip.fs.remove("b"))
+          for _, name in ipairs { "", ".", "..", "../x", "/etc/passwd", "x/y", ".hidden", "nul\0" } do
+            for _, f in pairs(qlip.fs) do
+              if f ~= qlip.fs.list then assert(not pcall(f, name, "x"), name) end
+            end
+          end
+          assert(not pcall(qlip.fs.read, "link") and not pcall(qlip.fs.append, "link", "x") and not pcall(qlip.fs.write, "link", "x"))
+          local big = ("x"):rep(20 << 20)
+          qlip.fs.write("big", big) qlip.fs.write("big", big) qlip.fs.append("big", big) qlip.fs.append("big", big)
+          assert(not pcall(qlip.fs.append, "big", big))
+          qlip.set_clipboard(qlip.fs.path("a"))
+        end }
+        "#,
+    );
+    let data = tempfile::tempdir().unwrap();
+    let folder = data.path().join("a.lua.files");
+    let (_, e) = recording(dir.path(), data.path(), &[Capability::Exec, Capability::Net]);
+    assert!(e.run("lua:a.lua:go", text(Kind::Text, "x")).await.unwrap_err().contains("not allowed"));
+    assert!(!folder.exists());
+
+    let secret = data.path().join("secret");
+    std::fs::write(&secret, "s").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&secret, folder.join("link")).unwrap();
+    let (_, e) = recording(dir.path(), data.path(), &[Capability::Fs]);
+    let want = folder.join("a").to_string_lossy().into_owned();
+    let r = e.run("lua:a.lua:go", text(Kind::Text, "x")).await;
+    assert_eq!(r, Ok(Some(want.as_str().into())));
+    assert_eq!(std::fs::read_to_string(&secret).unwrap(), "s");
+}
+
+#[tokio::test]
+async fn markdown_example() {
+    let dir = script(include_str!("../../../scripts/examples/copy-as-markdown.lua"));
+    let data = tempfile::tempdir().unwrap();
+    let (_, e) = recording(dir.path(), data.path(), &[]);
+    let id = "lua:a.lua:Copy as Markdown";
+    let convert = async |html: &str| {
+        let r = e.run(id, with_data(Kind::Text, Some("x"), &[("text/html", html.as_bytes())])).await;
+        String::from_utf8(r.unwrap().unwrap().0.remove(0).1).unwrap()
+    };
+    assert!(e.actions(text(Kind::Text, "x")).await.is_empty(), "only offered if there is HTML");
+    let html = r##"<html><head><style>p > a { color: red }</style></head><body><!--StartFragment-->
+        <h2>Title</h2><p>Some <b>bold </b>and <em>nice</em>
+        text &amp; a <a href="https://kde.org/?a=1&amp;b=2" title="a > b">link</a>, 2*3 <a href="#x">here</a>&#8230;</p>
+        <ul><li>one</li><li><p>two</p><ol start="3"><li>x</li><li>y <code>a*b</code></li></ol></li><li>three</li></ul>
+        <blockquote><p>q1</p><p>q2</p></blockquote>
+        <pre><code>if a &lt; b:<br>  go()
+</code></pre>
+        <table><tbody><tr><th>A</th><th>B</th></tr><tr><td>1|2</td><td><b>x</b><br>y</td></tr><tr><td>z</td></tr></tbody></table>
+        <p>line<br>break <img src="https://a.b/c.png" alt="pic"></p><!--EndFragment--></body></html>"##;
+    let want = r##"## Title
+
+Some **bold** and *nice* text & a [link](https://kde.org/?a=1&b=2), 2\*3 here…
+
+- one
+- two
+  3. x
+  4. y `a*b`
+- three
+
+> q1
+>
+> q2
+
+```
+if a < b:
+  go()
+```
+
+| A | B |
+| --- | --- |
+| 1\|2 | **x** y |
+| z |  |
+
+line
+break ![pic](https://a.b/c.png)"##;
+    let got = convert(html).await;
+    assert_eq!(got, want, "got:\n{got}");
+    // Google Docs, and text without any structure.
+    assert_eq!(convert("<b style=\"font-weight:normal;\"><p><span>a</span></p><p>b</p></b>").await, "a\n\nb");
+    assert_eq!(convert("just <span>te</span>xt").await, "just text");
+    let nested = "<ol><li>run<pre>a\n\nb</pre>then</li></ol><blockquote><pre>c\nd</pre></blockquote>";
+    assert_eq!(convert(nested).await, "1. run\n\n   ```\n   a\n\n   b\n   ```\n\n   then\n\n> ```\n> c\n> d\n> ```");
+    // Broken HTML ends too.
+    assert_eq!(convert("<b>a <a href='https://x.y'>b</td></ul> <i").await, "a b");
+    let long = convert(&"<p>Some <b>bold</b> text with a <a href=\"https://kde.org\">link</a>.</p>".repeat(1500)).await;
+    assert_eq!(long.lines().count(), 2999);
 }

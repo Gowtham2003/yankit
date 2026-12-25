@@ -10,6 +10,7 @@
 //!   replaced, so scripts can never stall capture for long.
 
 mod api;
+mod files;
 mod host;
 mod kv;
 mod script;
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 use qlip_proto::{ActionInfo, Kind, ScriptInfo};
 use tokio::sync::oneshot;
 
-pub use host::{Host, Reply, Request, Response};
+pub use host::{Clip, Host, Reply, Request, Response};
 use script::Script;
 
 /// Time budget of one capture hook.
@@ -48,6 +49,8 @@ pub enum Capability {
     Exec,
     /// `qlip.http`
     Net,
+    /// `qlip.fs`
+    Fs,
 }
 
 impl Capability {
@@ -55,6 +58,7 @@ impl Capability {
         match self {
             Capability::Exec => "exec",
             Capability::Net => "net",
+            Capability::Fs => "fs",
         }
     }
 }
@@ -83,6 +87,43 @@ pub struct Entry {
     pub created_at: i64,
     pub pinned: bool,
     pub tags: Vec<String>,
+    pub data: Data,
+}
+
+/// Loads an entry's data by MIME type when a script asks for it (`e:get`).
+/// Called on the script thread, so it must answer quickly.
+#[derive(Clone, Default)]
+pub struct Data(Option<Arc<LoadData>>);
+
+type LoadData = dyn Fn(&str) -> Result<Option<Vec<u8>>, String> + Send + Sync;
+
+impl Data {
+    pub fn new(load: impl Fn(&str) -> Result<Option<Vec<u8>>, String> + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(load)))
+    }
+
+    fn load(&self, mime: &str) -> Result<Option<Vec<u8>>, String> {
+        self.0.as_ref().map_or(Ok(None), |f| f(mime))
+    }
+}
+
+impl std::fmt::Debug for Data {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Data")
+    }
+}
+
+/// The one of `mimes` that `e:get(want)` means: the same type, ignoring
+/// parameters such as the charset; `image/*` is any image.
+pub fn find_mime<'a>(mimes: &'a [String], want: &str) -> Option<&'a String> {
+    let base = |m: &str| m.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let wanted = base(want);
+    mimes.iter().find(|m| *m == want).or_else(|| {
+        mimes.iter().find(|m| match wanted.strip_suffix('*') {
+            Some(group) => group.ends_with('/') && base(m).starts_with(group),
+            None => base(m) == wanted,
+        })
+    })
 }
 
 /// What the capture hooks decided.
@@ -97,8 +138,8 @@ pub enum Verdict {
 enum Job {
     Capture(Arc<Entry>, oneshot::Sender<(Verdict, Vec<String>)>),
     Actions(Arc<Entry>, oneshot::Sender<Vec<ActionInfo>>),
-    /// Run an action by ID; the reply is the text it copied, if any.
-    Run(String, Arc<Entry>, oneshot::Sender<Result<Option<String>, String>>),
+    /// Run an action by ID; the reply is what it copied, if any.
+    Run(String, Arc<Entry>, oneshot::Sender<Result<Option<Clip>, String>>),
     /// An entry was copied from the history.
     Activate(Arc<Entry>),
     /// The answer to a script's request `id`.
@@ -164,8 +205,8 @@ impl Engine {
         self.call(|tx| Job::Actions(Arc::clone(&e), tx)).await.unwrap_or_default()
     }
 
-    /// Run action `id` on `e`; returns the text it put on the clipboard.
-    pub async fn run(&self, id: &str, e: Entry) -> Result<Option<String>, String> {
+    /// Run action `id` on `e`; returns what it copied.
+    pub async fn run(&self, id: &str, e: Entry) -> Result<Option<Clip>, String> {
         let e = Arc::new(e);
         self.call(|tx| Job::Run(id.to_owned(), Arc::clone(&e), tx))
             .await
@@ -251,7 +292,7 @@ impl Entry {
             mimes: Vec::new(),
             source_url: None,
             created_at: 0,
-            pinned: false, tags: Vec::new(),
+            pinned: false, tags: Vec::new(), data: Data::default(),
         }
     }
 }

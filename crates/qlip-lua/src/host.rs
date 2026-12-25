@@ -12,22 +12,35 @@ pub type Host = Arc<dyn Fn(Request) + Send + Sync>;
 pub enum Request {
     /// Not from a script: what `Engine::status` returns has changed.
     StatusChanged,
-    /// Save this text as a new entry and copy it.
-    Copy(String),
+    /// Save this as a new entry and copy it.
+    Copy(Clip),
     /// Tag a stored entry.
     Tag { id: i64, tag: String },
     /// Show a desktop notification.
     Notify { title: String, body: String },
     /// Run a program (capability `exec`). Without `reply` nobody reads its output.
-    Spawn { argv: Vec<String>, input: Option<String>, reply: Option<Reply> },
+    Spawn { argv: Vec<String>, input: Option<Vec<u8>>, reply: Option<Reply> },
     /// Send an HTTP request (capability `net`).
-    Http { post: bool, url: String, headers: Vec<(String, String)>, body: String, reply: Reply },
+    Http { post: bool, url: String, headers: Vec<(String, String)>, body: Vec<u8>, reply: Reply },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Response {
-    Exit { code: Option<i32>, stdout: String, stderr: String },
-    Http { status: u16, body: String },
+    Exit { code: Option<i32>, stdout: Vec<u8>, stderr: String },
+    Http { status: u16, body: Vec<u8> },
+}
+
+/// Content to copy: `(MIME type, data)`, text first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clip(pub Vec<(String, Vec<u8>)>);
+
+/// The type qlip stores plain text as.
+pub(crate) const TEXT: &str = "text/plain;charset=utf-8";
+
+impl From<&str> for Clip {
+    fn from(text: &str) -> Self {
+        Self(vec![(TEXT.into(), text.into())])
+    }
 }
 
 /// Where the answer to a request goes. Dropping it unsent answers with an error.
