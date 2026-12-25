@@ -214,7 +214,13 @@ pub struct EntrySummary {
     /// Sorted; see [`normalize_tag`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// The user's own text about the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
+
+/// Longest note, in bytes.
+pub const MAX_NOTE: usize = 4096;
 
 /// A full entry, as returned by `get`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -371,6 +377,13 @@ pub struct PausedResult {
     pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteParams {
+    pub id: i64,
+    /// Empty removes the note.
+    pub text: String,
 }
 
 /// One format of a new entry. Give exactly one of `text`, `base64`, `path`.
@@ -576,6 +589,7 @@ pub mod method {
     pub const SUBSCRIBE: &str = "subscribe";
     pub const EDIT: &str = "edit";
     pub const ADD: &str = "add";
+    pub const NOTE: &str = "note";
     pub const ACTIONS: &str = "actions";
     pub const RUN_ACTION: &str = "run_action";
     pub const IMPORT_KLIPPER: &str = "import.klipper";

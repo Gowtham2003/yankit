@@ -6,7 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
-    AddParams, AddRep, AddResult,
+    AddParams, AddRep, AddResult, NoteParams,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
     RunActionParams, RunActionResult, ScriptsResult, Stats, TagParams, TagsResult, Target, UiResult, method,
@@ -85,6 +85,17 @@ enum Cmd {
         #[arg(required = true)]
         ids: Vec<i64>,
     },
+    /// Write a note about an entry: in $VISUAL/$EDITOR, or give TEXT.
+    ///
+    /// Search finds words in notes, and entries with a note survive `clear` and history limits.
+    Note {
+        id: i64,
+        /// The note; `-` reads it from stdin. An empty note is removed.
+        text: Option<String>,
+        /// Remove the note.
+        #[arg(long, conflicts_with = "text")]
+        clear: bool,
+    },
     /// Tag entries: tagged entries survive `clear` and history limits.
     Tag {
         tag: String,
@@ -104,7 +115,7 @@ enum Cmd {
         #[arg(required = true)]
         ids: Vec<i64>,
     },
-    /// Delete history (pinned entries and ones you tagged are kept unless --all).
+    /// Delete history (entries you pinned, tagged or noted are kept unless --all).
     Clear {
         #[arg(long)]
         all: bool,
@@ -427,6 +438,18 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             if (r.count as usize) < ids.len() {
                 eprintln!("{} of {} entries exist", r.count, ids.len());
             }
+        }
+        Cmd::Note { id, text, clear } => {
+            let text = match text {
+                _ if clear => String::new(),
+                Some(t) if t == "-" => std::io::read_to_string(std::io::stdin())?,
+                Some(t) => t,
+                None => {
+                    let e: Entry = c.call(method::GET, IdParams { id })?;
+                    edit_in_editor(&e.summary.note.unwrap_or_default())?
+                }
+            };
+            let _: EntrySummary = c.call(method::NOTE, NoteParams { id, text })?;
         }
         Cmd::Tags => {
             let r: TagsResult = c.call(method::TAGS, json!({}))?;

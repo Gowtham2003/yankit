@@ -14,6 +14,7 @@ Item {
     required property string sizeText
     required property var uses
     required property string tagText
+    required property string noteText
 
     readonly property bool current: ListView.isCurrentItem
     signal hovered(point globalPos)
@@ -63,6 +64,11 @@ Item {
         anchors.rightMargin: 20
         anchors.verticalCenter: parent.verticalCenter
         spacing: 8
+        NoteLabel {
+            text: row.noteText
+            color: row.current ? Theme.fgSelected : Theme.fgSurfaceVariant
+            anchors.verticalCenter: parent.verticalCenter
+        }
         Text {
             visible: row.tagText !== ""
             width: Math.min(implicitWidth, 150)

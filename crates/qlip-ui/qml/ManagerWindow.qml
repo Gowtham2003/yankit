@@ -477,6 +477,11 @@ Window {
         onActivated: preview.startNew()
     }
     Shortcut {
+        sequence: "Ctrl+Shift+N"
+        enabled: win.onHistory && !win.modal && !preview.editing && list.currentIndex >= 0
+        onActivated: preview.startNote()
+    }
+    Shortcut {
         sequence: "Ctrl+E"
         enabled: win.onHistory && !win.modal && !preview.editing && list.currentIndex >= 0
         onActivated: preview.startEdit()
@@ -1336,7 +1341,7 @@ Window {
                 close();
                 win.clearSelection();
                 win.currentId = null;
-                win.report(ok, keep ? "Cleared the history (pinned and tagged entries kept)" : "Cleared the whole history");
+                win.report(ok, keep ? "Cleared the history (pinned, tagged and noted entries kept)" : "Cleared the whole history");
                 list.forceActiveFocus();
             }
             onRejected: {
@@ -1346,8 +1351,8 @@ Window {
 
             Repeater {
                 model: [
-                    { keep: true, label: "Keep pinned and tagged entries", sub: "Entries that only a script tagged are deleted" },
-                    { keep: false, label: "Delete everything", sub: "Pinned and tagged entries are deleted too" }
+                    { keep: true, label: "Keep pinned, tagged and noted entries", sub: "Entries that only a script tagged are deleted" },
+                    { keep: false, label: "Delete everything", sub: "Entries with a pin, tag or note are deleted too" }
                 ]
                 Rectangle {
                     id: option

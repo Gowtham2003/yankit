@@ -182,6 +182,7 @@ pub(crate) fn entry(lua: &Lua, e: &Entry) -> mlua::Result<Table> {
     t.raw_set("created_at", e.created_at)?;
     t.raw_set("pinned", e.pinned)?;
     t.raw_set("tags", e.tags.clone())?;
+    t.raw_set("note", e.note.as_deref())?;
     // e:get("text/html")
     let own = lua.create_table()?;
     let data = e.data.clone();

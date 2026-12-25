@@ -13,6 +13,7 @@ fn main() {
         QmlFile::from("qml/KeyHints.qml"),
         QmlFile::from("qml/QlipPanel.qml"),
         QmlFile::from("qml/EntryRow.qml"),
+        QmlFile::from("qml/NoteLabel.qml"),
         QmlFile::from("qml/PreviewPane.qml"),
         QmlFile::from("qml/Chip.qml"),
         QmlFile::from("qml/TonalButton.qml"),

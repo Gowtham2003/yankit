@@ -18,6 +18,7 @@ Item {
     required property var createdMs
     required property var lastUsedMs
     required property string tagText
+    required property string noteText
 
     // Column widths: {origin, size, uses, created, lastUsed, pin}.
     required property var cols
@@ -78,7 +79,7 @@ Item {
     Text {
         anchors.left: icon.right
         anchors.leftMargin: 12
-        anchors.right: tags.left
+        anchors.right: note.left
         anchors.rightMargin: 12
         anchors.verticalCenter: parent.verticalCenter
         text: row.preview
@@ -88,6 +89,15 @@ Item {
         font.pixelSize: 13
         font.family: row.kind === "code" ? Theme.monoFamily : Qt.application.font.family
         color: row.fg
+    }
+
+    NoteLabel {
+        id: note
+        anchors.right: tags.left
+        anchors.rightMargin: visible ? 12 : 0
+        anchors.verticalCenter: parent.verticalCenter
+        text: row.noteText
+        color: row.fgDim
     }
 
     Text {

@@ -87,6 +87,7 @@ pub struct Entry {
     pub created_at: i64,
     pub pinned: bool,
     pub tags: Vec<String>,
+    pub note: Option<String>,
     pub data: Data,
 }
 
@@ -292,7 +293,7 @@ impl Entry {
             mimes: Vec::new(),
             source_url: None,
             created_at: 0,
-            pinned: false, tags: Vec::new(), data: Data::default(),
+            pinned: false, tags: Vec::new(), note: None, data: Data::default(),
         }
     }
 }

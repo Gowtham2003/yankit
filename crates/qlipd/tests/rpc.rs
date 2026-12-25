@@ -224,6 +224,29 @@ fn add_entries_by_hand() {
 }
 
 #[test]
+fn notes_survive_edits_and_merges() {
+    let mut cfg = Config::default();
+    cfg.history.ignore_primary = false;
+    let h = Harness::new(cfg);
+    let mut c = h.client();
+    let mut note = |id: i64, text: &str| c.call::<EntrySummary>(method::NOTE, json!({ "id": id, "text": text }));
+    let list = || h.client().call::<ListResult>(method::LIST, json!({})).unwrap().items;
+    h.text("10.0.0.7");
+    let id = list()[0].id;
+    assert_eq!(note(id, "  staging \n").unwrap().note.as_deref(), Some("staging"));
+    assert!(note(id, &"x".repeat(4097)).unwrap_err().to_string().contains("4096"));
+    assert!(matches!(note(999, "x").unwrap_err(), ClientError::Rpc(RpcError { code: RpcError::NOT_FOUND, .. })));
+    let new: EntrySummary = h.client().call(method::EDIT, json!({ "id": id, "text": "10.0.0.8" })).unwrap();
+    assert_eq!((new.note.as_deref(), list().len()), (Some("staging"), 1));
+    // A mouse selection being adjusted replaces the last one, but not one with a note.
+    h.capture(Selection::Primary, &[("text/plain", b"some te")]);
+    note(list()[0].id, "keep").unwrap();
+    h.capture(Selection::Primary, &[("text/plain", b"some text")]);
+    assert_eq!(list().len(), 3);
+    assert!(note(new.id, "").unwrap().note.is_none());
+}
+
+#[test]
 fn pause_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("paused.json");

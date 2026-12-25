@@ -15,6 +15,7 @@ Item {
             "search": ["magnifying-glass", "search"],
             "settings": ["gear-six", "configure"],
             "add": ["plus", "list-add"],
+            "note": ["note", "note"],
             "back": ["arrow-left", "go-previous"],
             "up": ["arrow-up", "go-up"],
             "down": ["arrow-down", "go-down"],

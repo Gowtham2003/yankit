@@ -36,6 +36,13 @@ Item {
         previewShown = true;
         preview.startNew();
     }
+    function editNote() {
+        if (preview.editing || !list.currentItem)
+            return;
+        previewWasHidden = !previewShown;
+        previewShown = true;
+        preview.startNote();
+    }
 
     // ---------------------------------------------------------- actions menu
     property bool menuOpen: false
@@ -403,7 +410,10 @@ Item {
                     } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
                         panel.cycleFilter(event.key === Qt.Key_Backtab ? -1 : 1);
                     } else if (ctrl && event.key === Qt.Key_N) {
-                        panel.newEntry();
+                        if (shift)
+                            panel.editNote();
+                        else
+                            panel.newEntry();
                     } else if (ctrl && event.key === Qt.Key_Comma) {
                         panel.openSettings();
                     } else if (ctrl && event.key === Qt.Key_Space) {
@@ -608,8 +618,8 @@ Item {
             }
             onActionsRequested: panel.openActions()
             onFocusRequested: panel.focusSearch()
-            onCreatingChanged: {
-                if (!creating && panel.previewWasHidden) {
+            onEditingChanged: {
+                if (!editing && panel.previewWasHidden) {
                     panel.previewShown = false;
                     panel.previewWasHidden = false;
                 }

@@ -32,6 +32,8 @@ Rectangle {
 
     property bool editing: false
     property bool creating: false // editing a new entry, not the selected one
+    property bool noting: false // editing the entry's note, not its text
+    readonly property bool composing: creating || noting
     readonly property bool active: item !== null || creating
     property bool qrVisible: false
     property string errorText: ""
@@ -83,6 +85,18 @@ Rectangle {
         textView.forceActiveFocus();
     }
 
+    function startNote() {
+        if (editing || !item)
+            return;
+        errorText = "";
+        noting = true;
+        editing = true;
+        textView.text = item.noteText;
+        textView.cursorPosition = textView.length;
+        flick.contentY = 0;
+        textView.forceActiveFocus();
+    }
+
     function saveNew(copy) {
         if (textView.text.trim() === "") {
             cancelEdit();
@@ -101,6 +115,7 @@ Rectangle {
     function stopEdit() {
         editing = false;
         creating = false;
+        noting = false;
         textView.text = Qt.binding(() => pane.fullText);
     }
 
@@ -115,6 +130,14 @@ Rectangle {
             return;
         if (creating) {
             saveNew(false);
+            return;
+        }
+        if (noting) {
+            if (textView.text !== item.noteText && !clips.setNote(row, textView.text)) {
+                errorText = clips.opError || "Could not save the note";
+                return;
+            }
+            cancelEdit(); // back to the entry
             return;
         }
         const text = textView.text;
@@ -152,7 +175,7 @@ Rectangle {
         visible: pane.active
 
         Text {
-            text: pane.creating ? "New entry" : pane.item ? ({
+            text: pane.creating ? "New entry" : pane.noting ? "Note" : pane.item ? ({
                     "text": "Text",
                     "url": "Link",
                     "code": "Code",
@@ -182,6 +205,18 @@ Rectangle {
             font.pixelSize: 12
             elide: Text.ElideMiddle
         }
+        Text {
+            width: parent.width
+            visible: !pane.composing && pane.item !== null && pane.item.noteText !== ""
+            textFormat: Text.PlainText
+            text: pane.item ? pane.item.noteText : ""
+            color: Theme.fgSurface
+            font.pixelSize: 13
+            font.italic: true
+            wrapMode: Text.Wrap
+            maximumLineCount: 4
+            elide: Text.ElideRight
+        }
     }
 
     Rectangle {
@@ -201,7 +236,7 @@ Rectangle {
         Image {
             anchors.fill: parent
             anchors.margins: 8
-            visible: pane.kind === "image" && !pane.showQr && !pane.creating
+            visible: pane.kind === "image" && !pane.showQr && !pane.composing
             source: pane.kind === "image" ? pane.clips.imageSource(pane.row) : ""
             fillMode: Image.PreserveAspectFit
             asynchronous: true
@@ -236,7 +271,7 @@ Rectangle {
             id: flick
             anchors.fill: parent
             anchors.margins: 12
-            visible: pane.creating || pane.hasText && (!pane.isColor || pane.editing) && !pane.showQr
+            visible: pane.composing || pane.hasText && (!pane.isColor || pane.editing) && !pane.showQr
             contentWidth: width
             contentHeight: textView.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
@@ -264,7 +299,7 @@ Rectangle {
                 selectionColor: Theme.primaryContainer
                 selectedTextColor: Theme.fgPrimaryContainer
                 font.pixelSize: 13
-                font.family: !pane.creating && (pane.kind === "code" || pane.kind === "files") ? Theme.monoFamily : Qt.application.font.family
+                font.family: !pane.composing && (pane.kind === "code" || pane.kind === "files") ? Theme.monoFamily : Qt.application.font.family
 
                 Keys.onPressed: event => {
                     if (!pane.editing)
@@ -360,6 +395,10 @@ Rectangle {
                 text: "Edit"
                 visible: pane.hasText
                 onClicked: pane.startEdit()
+            }
+            TonalButton {
+                text: "Note"
+                onClicked: pane.startNote()
             }
             TonalButton {
                 text: "Actions"

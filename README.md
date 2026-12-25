@@ -41,7 +41,7 @@ qlip get 42          # print it
 qlip pin 42 43 / qlip unpin 42   # pinned entries survive `clear` and history limits
 qlip tag work 42 43 / qlip untag work 42   # tagged entries are kept too
 qlip tags / qlip list --tag work
-qlip delete 42 / qlip clear   # clear keeps pinned entries and ones you tagged (--all removes them too)
+qlip delete 42 / qlip clear   # clear keeps entries you pinned, tagged or noted (--all removes them too)
 qlip edit 42         # change the text in $VISUAL/$EDITOR
 qlip edit 42 --text 'new text'   # or set it directly; `--text -` reads stdin
 qlip actions 42      # actions that apply to entry 42 (ID and name)
@@ -49,6 +49,7 @@ qlip run 42 'Join lines'         # run one, by ID or name
 qlip import-klipper  # import Klipper's history (see below)
 qlip add "some text"   # add an entry yourself; or pipe into it, or no text for $EDITOR
 qlip add --file a.png --pin --tag work   # --copy also puts it on the clipboard
+qlip note 42 "staging database"   # a note about entry 42; it also protects the entry
 qlip pause / qlip resume   # a pause also survives a restart
 qlip pause --for 10m       # resumes by itself
 qlip stats
@@ -83,6 +84,7 @@ for example on Meta+V.
 | Ctrl+T | add or remove tags; type `#work` in the search to find them |
 | Del (at the end of the search text) | delete entry |
 | Ctrl+N | write a new entry (Ctrl+S saves, Ctrl+Enter saves and copies) |
+| Ctrl+Shift+N | write a note about the entry; search finds it too |
 | Ctrl+, | open the settings |
 | Esc | clear the search, then close |
 
@@ -259,6 +261,7 @@ qlip.action {
 | | |
 |---|---|
 | Entry fields | `id` (nil in capture hooks), `kind`, `text`, `mimes`, `source_url`, `created_at` (ms), `pinned`, `tags` |
+| `e.note` | your note about the entry, or nil |
 | `e:get(mime)` | another version of the entry, such as `"text/html"` or `"image/*"`; nil if there is none |
 | `e:tag(name)` | tag the entry. Tags added in capture hooks do not protect it from history limits and `clear`; other tags do |
 | `e:looks_like(what)` | `"json"`, `"url"`, `"email"`, `"path"` or `"color"` |

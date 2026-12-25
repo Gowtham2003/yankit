@@ -129,6 +129,10 @@ pub mod qobject {
         /// the message in `op_error`.
         #[qinvokable]
         fn edit(self: Pin<&mut ClipModel>, row: i32, text: &QString) -> i32;
+        /// Set the note of the entry at `row` (empty: remove it). False on
+        /// failure, with the message in `op_error`.
+        #[qinvokable]
+        fn set_note(self: Pin<&mut ClipModel>, row: i32, text: &QString) -> bool;
         /// Add a text entry, and copy it if `copy`. Returns its row like `edit`.
         #[qinvokable]
         fn add_text(self: Pin<&mut ClipModel>, text: &QString, copy: bool) -> i32;
@@ -251,7 +255,7 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    AddParams, AddRep, AddResult,
+    AddParams, AddRep, AddResult, NoteParams,
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin,
     PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, TagParams, TagsResult, Target,
@@ -278,6 +282,7 @@ mod role {
     pub const LAST_USED: i32 = 0x10b;
     pub const TAGS: i32 = 0x10c;
     pub const SECTION: i32 = 0x10d;
+    pub const NOTE: i32 = 0x10e;
 }
 
 pub struct ClipModelRust {
@@ -511,6 +516,7 @@ impl qobject::ClipModel {
             role::TAGS => qs(&e.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ")),
             // The unnamed group only gets a heading if it follows the pins.
             role::SECTION => qs(if self.grouped() && e.pinned { "pinned" } else { "" }),
+            role::NOTE => qs(e.note.as_deref().unwrap_or("")),
             role::LAST_USED => QVariant::from(&(e.last_used_at as f64)),
             _ => QVariant::default(),
         }
@@ -533,6 +539,7 @@ impl qobject::ClipModel {
             (role::LAST_USED, "lastUsedMs"),
             (role::TAGS, "tagText"),
             (role::SECTION, "section"),
+            (role::NOTE, "noteText"),
         ] {
             roles.insert(id, QByteArray::from(name));
         }
@@ -695,6 +702,13 @@ impl qobject::ClipModel {
             Ok(e) => QString::from(e.mimes.join(", ").as_str()),
             Err(_) => QString::default(),
         }
+    }
+
+    fn set_note(mut self: Pin<&mut Self>, row: i32, text: &QString) -> bool {
+        let Some(id) = self.id_at(row) else { return false };
+        let r = self.call::<EntrySummary>(method::NOTE, NoteParams { id, text: text.to_string() });
+        // The daemon's entry_updated event updates the row.
+        self.as_mut().op_result(r).is_some()
     }
 
     fn add_text(mut self: Pin<&mut Self>, text: &QString, copy: bool) -> i32 {

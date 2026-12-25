@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::Engine;
 use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
 use qlip_proto::{
-    AddParams, AddRep, AddResult,
+    AddParams, AddRep, AddResult, NoteParams,
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
     ImportParams, ImportResult, Kind, ListParams, PauseParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
     RunActionResult, ScriptsResult, Stats, Target, UiResult, method, TagParams, TagsResult,
@@ -518,6 +518,7 @@ impl Daemon {
                     && o.use_count == 0
                     && !o.pinned
                     && o.tags.is_empty()
+                    && o.note.is_none()
                 {
                     removed.extend(s.delete(&[old])?);
                 }
@@ -710,6 +711,17 @@ impl Daemon {
                 json(PausedResult { paused: false, until: None })
             }
             method::ADD => json(self.add(params(p)?).await?),
+            method::NOTE => {
+                let NoteParams { id, text } = params(p)?;
+                let text = text.trim().to_owned();
+                if text.len() > qlip_proto::MAX_NOTE {
+                    let m = format!("a note can have at most {} bytes", qlip_proto::MAX_NOTE);
+                    return Err(RpcError::new(RpcError::INVALID_PARAMS, m));
+                }
+                let s = self.db(move |s| s.set_note(id, &text, now_ms())).await?.ok_or_else(|| not_found(id))?;
+                self.emit(DaemonEvent::EntryUpdated { entry: s.clone() });
+                json(s)
+            }
             method::EDIT => {
                 let EditParams { id, text } = params(p)?;
                 self.edit(id, text).await
@@ -860,7 +872,7 @@ impl Daemon {
             self.emit(DaemonEvent::EntriesRemoved { ids: removed });
             return Err(RpcError::new(
                 RpcError::INVALID_PARAMS,
-                "the history is full of pinned and tagged entries; raise its limits in the settings",
+                "the history is full of pinned, tagged and noted entries; raise its limits in the settings",
             ));
         }
         let entry = result.entry.clone();
@@ -874,7 +886,7 @@ impl Daemon {
         Ok(result)
     }
 
-    /// Replace entry `id` with `text`. The new entry keeps the pin and tags, and is
+    /// Replace entry `id` with `text`. The new entry keeps the pin, tags and note, and is
     /// copied if the old one was the clipboard's content.
     async fn edit(&self, id: i64, text: String) -> RpcResult {
         let entry = self.db(move |s| s.get(id)).await?.ok_or_else(|| not_found(id))?;
@@ -897,10 +909,13 @@ impl Daemon {
             let (kept, removed) = self
                 .db(move |s| {
                     s.copy_tags(id, new_id)?;
-                    let kept = match (old.pinned, old.tags.is_empty()) {
-                        (true, _) => s.move_pin(id, new_id)?,
-                        (false, false) => s.summary(new_id)?,
-                        (false, true) => None,
+                    s.copy_note(id, new_id)?;
+                    let kept = if old.pinned {
+                        s.move_pin(id, new_id)?
+                    } else if !old.tags.is_empty() || old.note.is_some() {
+                        s.summary(new_id)?
+                    } else {
+                        None
                     };
                     Ok((kept, s.delete(&[id])?))
                 })
@@ -1092,6 +1107,7 @@ fn stored_entry(e: Entry) -> qlip_lua::Entry {
         created_at: e.summary.created_at,
         pinned: e.summary.pinned,
         tags: e.summary.tags,
+        note: e.summary.note,
         data: Default::default(),
     }
 }
@@ -1114,6 +1130,7 @@ fn script_entry(e: &qlip_store::NewEntry, reps: &Arc<Vec<(String, Vec<u8>)>>) ->
         created_at: now_ms(),
         pinned: false,
         tags: Vec::new(),
+        note: None,
         data,
     }
 }

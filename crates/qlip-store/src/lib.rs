@@ -18,11 +18,12 @@ pub const SEARCH_TEXT_LIMIT: usize = 64 * 1024;
 
 const SCHEMA_VERSION: i64 = 3;
 
-/// Entries that limits and `clear` may delete: not pinned, and without tags
-/// from the user. Tags from capture hooks (`auto`) do not protect an entry, or
+/// Entries that limits and `clear` may delete: not pinned, and without a note
+/// or tags from the user. Tags from capture hooks (`auto`) do not protect an entry, or
 /// a hook that tags every link would let the history grow without limit.
 const UNPROTECTED: &str =
-    "pinned = 0 AND NOT EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = entries.id AND t.auto = 0)";
+    "pinned = 0 AND NOT EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = entries.id AND t.auto = 0)
+     AND NOT EXISTS (SELECT 1 FROM entry_notes n WHERE n.entry_id = entries.id)";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -98,7 +99,8 @@ pub struct Store {
 
 const SUMMARY_COLUMNS: &str =
     "e.id, e.kind, e.preview, e.source_url, e.created_at, e.last_used_at, e.use_count, e.pinned, e.size_bytes, e.origin,
-     (SELECT group_concat(t.tag, ' ') FROM entry_tags t WHERE t.entry_id = e.id)";
+     (SELECT group_concat(t.tag, ' ') FROM entry_tags t WHERE t.entry_id = e.id),
+     (SELECT note FROM entry_notes n WHERE n.entry_id = e.id)";
 
 fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
     let kind: String = row.get(1)?;
@@ -117,6 +119,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         size_bytes: row.get(8)?,
         origin: origin_from(row.get(9)?),
         tags,
+        note: row.get(11)?,
     })
 }
 
@@ -394,6 +397,37 @@ impl Store {
         Ok(())
     }
 
+    /// Set the note of an entry; empty removes it.
+    pub fn set_note(&mut self, id: i64, note: &str, now: i64) -> Result<Option<EntrySummary>> {
+        if note.is_empty() {
+            self.conn.execute("DELETE FROM entry_notes WHERE entry_id = ?1", [id])?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO entry_notes (entry_id, note, updated_at) SELECT id, ?2, ?3 FROM entries WHERE id = ?1
+                 ON CONFLICT DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at",
+                params![id, note, now],
+            )?;
+        }
+        self.summary(id)
+    }
+
+    /// Give `to` the note of `from`, after its own if it has a different one.
+    pub fn copy_note(&mut self, from: i64, to: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO entry_notes (entry_id, note, updated_at) SELECT ?2, note, updated_at FROM entry_notes WHERE entry_id = ?1
+             ON CONFLICT DO UPDATE SET note = note || char(10) || excluded.note WHERE instr(note, excluded.note) = 0",
+            params![from, to],
+        )?;
+        Ok(())
+    }
+
+    /// Lowercase notes by entry, for searching. Few entries have one.
+    fn notes(&self) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self.conn.prepare_cached("SELECT entry_id, note FROM entry_notes")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?.to_lowercase())))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// All tags in use, most used first.
     pub fn tags(&self) -> Result<Vec<TagInfo>> {
         let mut stmt =
@@ -591,31 +625,44 @@ impl Store {
             let is_tag = |t: &&str| t.len() > 1 && t.starts_with('#');
             let (tags, words): (Vec<&str>, Vec<&str>) = q.split_whitespace().partition(is_tag);
             let (long, short): (Vec<&str>, Vec<&str>) = words.into_iter().partition(|t| t.chars().count() >= 3);
+            // Each word may be in the content or in the note.
+            let notes = self.notes()?;
+            let or_noted = |cond: &str, word: &str| {
+                let word = word.to_lowercase();
+                let ids: Vec<String> = notes.iter().filter(|(_, n)| n.contains(&word)).map(|(id, _)| id.to_string()).collect();
+                if ids.is_empty() { cond.to_owned() } else { format!("({cond} OR e.id IN ({}))", ids.join(",")) }
+            };
             for t in tags {
                 // A tag, or text such as "#include" or a color.
-                conds.push(
+                conds.push(or_noted(
                     "(e.id IN (SELECT entry_id FROM entry_tags WHERE tag LIKE ? ESCAPE '\\')
-                      OR e.id IN (SELECT rowid FROM entries_fts WHERE content LIKE ? ESCAPE '\\'))"
-                        .into(),
-                );
+                      OR e.id IN (SELECT rowid FROM entries_fts WHERE content LIKE ? ESCAPE '\\'))",
+                    t,
+                ));
                 args.push(Value::Text(format!("{}%", like_escape(&t[1..].to_lowercase()))));
                 args.push(Value::Text(format!("%{}%", like_escape(t))));
             }
-            if !long.is_empty() {
-                // Trigram MATCH: each term as a quoted phrase, implicitly ANDed.
-                let expr = long
-                    .iter()
-                    .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                conds.push("e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)".into());
-                args.push(Value::Text(expr));
+            // Trigram MATCH: each term as a quoted phrase, implicitly ANDed.
+            // Terms that are in a note need a condition of their own.
+            const MATCH: &str = "e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)";
+            let phrase = |t: &str| format!("\"{}\"", t.replace('"', "\"\""));
+            let mut unnoted = Vec::new();
+            for t in long {
+                let cond = or_noted(MATCH, t);
+                if cond == MATCH {
+                    unnoted.push(phrase(t));
+                } else {
+                    conds.push(cond);
+                    args.push(Value::Text(phrase(t)));
+                }
+            }
+            if !unnoted.is_empty() {
+                conds.push(MATCH.into());
+                args.push(Value::Text(unnoted.join(" ")));
             }
             for t in short {
                 // Too short for the trigram index: LIKE scan over the FTS content.
-                conds.push(
-                    "e.id IN (SELECT rowid FROM entries_fts WHERE content LIKE ? ESCAPE '\\')".into(),
-                );
+                conds.push(or_noted("e.id IN (SELECT rowid FROM entries_fts WHERE content LIKE ? ESCAPE '\\')", t));
                 args.push(Value::Text(format!("%{}%", like_escape(t))));
             }
         }
