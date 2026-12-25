@@ -268,6 +268,9 @@ Scripts cannot open files, and can only run programs or use the network if you a
 capabilities = ["exec"]        # "exec": qlip.spawn, "net": qlip.http
 ```
 
+The manager's Settings page (`qlip-ui --settings`) shows all scripts with their errors, and has
+buttons for these permissions.
+
 Without `fn`, a program started by `qlip.spawn` keeps running on its own; with it, the
 program has a time limit. A capture hook gets 50 ms, everything else
 500 ms, and each script 64 MiB of memory. A hook or timer that fails three times in a row is

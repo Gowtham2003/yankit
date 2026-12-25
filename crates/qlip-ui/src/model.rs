@@ -176,6 +176,18 @@ pub mod qobject {
         #[qinvokable]
         fn config_reload(self: Pin<&mut ClipModel>) -> QString;
 
+        /// Loaded Lua scripts as a `ScriptsResult` JSON object
+        /// (`{dir?, scripts}`), or `{"error": "..."}`.
+        #[qinvokable]
+        fn scripts(self: &ClipModel) -> QString;
+        /// Create the folder `path` if it does not exist. Returns an error
+        /// message, or empty.
+        #[qinvokable]
+        fn make_folder(self: &ClipModel, path: &QString) -> QString;
+
+        /// Lua scripts were loaded, or one was turned off (`scripts_changed`).
+        #[qsignal]
+        fn scripts_changed(self: Pin<&mut ClipModel>);
         /// qlipd's settings changed (`config_changed`, from any client).
         #[qsignal]
         fn config_changed(self: Pin<&mut ClipModel>);
@@ -201,7 +213,7 @@ use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QStri
 use qlip_proto::{
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin,
-    PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, Stats, SubscribeParams, Target,
+    PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, Target,
     method,
 };
 
@@ -661,6 +673,7 @@ impl qobject::ClipModel {
                 self.history_touched();
             }
             "config_changed" => self.config_changed(),
+            "scripts_changed" => self.scripts_changed(),
             "ui_toggle" => self.toggle_requested(),
             "ui_show" => self.show_requested(),
             _ => {}
@@ -881,6 +894,20 @@ impl qobject::ClipModel {
         };
         let r = self.call::<ConfigResult>(method::CONFIG_SET, params);
         config_reply(r)
+    }
+
+    fn scripts(&self) -> QString {
+        match self.call::<ScriptsResult>(method::SCRIPTS, serde_json::json!({})) {
+            Ok(r) => json_qs(&r),
+            Err(e) => json_qs(&serde_json::json!({ "error": e.to_string() })),
+        }
+    }
+
+    fn make_folder(&self, path: &QString) -> QString {
+        match std::fs::create_dir_all(path.to_string()) {
+            Ok(()) => QString::default(),
+            Err(e) => QString::from(format!("{path}: {e}").as_str()),
+        }
     }
 
     fn config_reload(self: Pin<&mut Self>) -> QString {

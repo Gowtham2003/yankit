@@ -19,7 +19,7 @@ Item {
             "down": ["arrow-down", "go-down"],
             "collapsed": ["caret-right", "arrow-right"],
             "expanded": ["caret-down", "arrow-down"],
-            "check": ["check-bold", "checkmark"],
+            "check": ["check-bold", ""], // the system one tints to a solid square
             "close": ["x-bold", "dialog-close"],
             "warning": ["warning", ""], // system ones are multicolored: tinting makes a blob
             "empty": ["clipboard-text", "edit-paste"],

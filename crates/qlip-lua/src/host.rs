@@ -10,6 +10,8 @@ use crate::Job;
 pub type Host = Arc<dyn Fn(Request) + Send + Sync>;
 
 pub enum Request {
+    /// Not from a script: what `Engine::status` returns has changed.
+    StatusChanged,
     /// Save this text as a new entry and copy it.
     Copy(String),
     /// Show a desktop notification.

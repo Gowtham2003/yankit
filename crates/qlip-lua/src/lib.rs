@@ -295,8 +295,16 @@ fn work(
             scripts.push(Script::load(name, &path, options, tx.clone(), Arc::clone(&running)));
         }
     }
-    let publish = |scripts: &[Script]| *status.write().unwrap() = scripts.iter().map(Script::info).collect();
-    publish(&scripts);
+    let publish = |scripts: &[Script]| {
+        let new: Vec<_> = scripts.iter().map(Script::info).collect();
+        let changed = *status.read().unwrap() != new;
+        if changed {
+            *status.write().unwrap() = new;
+            (options.host)(Request::StatusChanged);
+        }
+    };
+    *status.write().unwrap() = scripts.iter().map(Script::info).collect();
+    (options.host)(Request::StatusChanged); // even if there are none (any more)
     for s in &scripts {
         s.started();
     }

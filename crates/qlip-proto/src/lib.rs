@@ -433,6 +433,8 @@ pub enum DaemonEvent {
     HistoryChanged,
     /// The daemon's settings changed (`config.set`, `config.reload`, SIGHUP).
     ConfigChanged,
+    /// Lua scripts were loaded, or one was turned off: see `scripts`.
+    ScriptsChanged,
     /// Show the popup if hidden, hide it if shown (sent to UI subscribers).
     UiToggle,
     UiShow,

@@ -26,10 +26,16 @@ pub fn apply(file: &str, patch: &Value, actions: Option<&[Value]>) -> Result<(St
         };
         let Value::Object(keys) = keys else { return Err(format!("[{section}] must be an object")) };
         if !doc.contains_key(section) {
-            doc[section] = Item::Table(Table::new());
+            let mut t = Table::new();
+            t.set_implicit(section == "scripts"); // no bare [scripts] above [scripts."a.lua"]
+            doc[section] = Item::Table(t);
         }
         let table = doc[section].as_table_like_mut().ok_or_else(|| format!("[{section}] is not a table in config.toml"))?;
         for (key, value) in keys {
+            if section == "scripts" && !defaults.contains_key(key) {
+                set_script(table, key, value)?;
+                continue;
+            }
             if !defaults.contains_key(key) {
                 return Err(format!("unknown setting {section}.{key}"));
             }
@@ -85,6 +91,33 @@ pub fn apply(file: &str, patch: &Value, actions: Option<&[Value]>) -> Result<(St
     Ok((text, cfg))
 }
 
+/// Apply `value` (`{"capabilities": ["net"]}`) to `[scripts."name"]`.
+fn set_script(scripts: &mut dyn toml_edit::TableLike, name: &str, value: &Value) -> Result<(), String> {
+    let Value::Object(fields) = value else { return Err(format!("scripts.{name:?} must be an object")) };
+    if !name.ends_with(".lua") {
+        return Err(format!("unknown setting scripts.{name}"));
+    }
+    if !scripts.contains_key(name) {
+        scripts.insert(name, Item::Table(Table::new()));
+    }
+    let table = scripts
+        .get_mut(name)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("scripts.{name:?} is not a table in config.toml"))?;
+    for (key, v) in fields {
+        // Unknown keys and values are refused when the result is parsed.
+        let mut v = to_toml(v).ok_or_else(|| format!("scripts.{name:?}.{key}: unsupported value {v}"))?;
+        match table.get_mut(key).and_then(Item::as_value_mut) {
+            Some(old) => {
+                *v.decor_mut() = old.decor().clone();
+                *old = v;
+            }
+            None => drop(table.insert(key, Item::Value(v))),
+        }
+    }
+    Ok(())
+}
+
 fn to_toml(v: &Value) -> Option<toml_edit::Value> {
     Some(match v {
         Value::Bool(b) => (*b).into(),
@@ -130,6 +163,28 @@ ignore_images = true
 name = "old"
 command = "true"
 "#;
+
+    #[test]
+    fn script_permissions() {
+        let allow = |c: &[&str]| json!({ "scripts": { "a.lua": { "capabilities": c } } });
+        let (text, cfg) = apply("# mine\n", &allow(&["exec"]), None).unwrap();
+        assert!(!text.contains("[scripts]\n") && text.contains("[scripts.\"a.lua\"]\ncapabilities = [\"exec\"]"), "{text}");
+        assert_eq!(cfg.scripts.scripts["a.lua"].capabilities, [crate::config::Capability::Exec]);
+        // Changing it keeps comments and other scripts, and works with every way to write it.
+        for file in [
+            "[scripts]\nenabled = true\n[scripts.\"a.lua\"]\ncapabilities = [\"exec\"] # why\n[scripts.\"b.lua\"]\ncapabilities = [\"net\"]\n",
+            "[scripts]\n\"a.lua\".capabilities = [\"exec\"] # why\n\"b.lua\" = { capabilities = [\"net\"] }\n",
+        ] {
+            let (text, cfg) = apply(file, &allow(&[]), None).unwrap();
+            assert!(text.contains("# why"), "{text}");
+            assert!(cfg.scripts.scripts["a.lua"].capabilities.is_empty());
+            assert_eq!(cfg.scripts.scripts["b.lua"].capabilities, [crate::config::Capability::Net]);
+        }
+        assert!(apply("", &allow(&["root"]), None).is_err());
+        assert!(apply("", &json!({ "scripts": { "enabld": true } }), None).is_err());
+        assert!(apply("", &json!({ "scripts": { "enabld": {} } }), None).is_err());
+        assert!(apply("", &json!({ "scripts": { "a.lua": { "caps": [] } } }), None).is_err());
+    }
 
     #[test]
     fn patches_keep_comments() {

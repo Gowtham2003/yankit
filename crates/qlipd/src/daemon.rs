@@ -194,6 +194,7 @@ impl Daemon {
                         tracing::warn!("cannot copy a script's text: {}", e.message);
                     }
                 }
+                Request::StatusChanged => self.emit(DaemonEvent::ScriptsChanged),
                 other => crate::host::perform(other, self.settings().cfg.history.max_text_size as usize),
             }
         }

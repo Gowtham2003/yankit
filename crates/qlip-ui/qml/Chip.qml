@@ -5,13 +5,14 @@ Rectangle {
     id: chip
     property string label
     property bool selected
+    property bool toggle // an on/off setting: always framed, with a check mark when on
     signal clicked
 
     implicitWidth: row.implicitWidth + (Theme.plasma ? 20 : 24)
     implicitHeight: Theme.chipHeight
     radius: Theme.radiusSmall
     color: selected ? Theme.selectedColor : (area.containsMouse ? Theme.surfaceContainerHighest : (Theme.glass ? Theme.veil(0.06) : "transparent"))
-    border.width: Theme.glass || selected === Theme.plasma ? 1 : 0
+    border.width: toggle || Theme.glass || selected === Theme.plasma ? 1 : 0
     border.color: selected ? Theme.primary : Theme.frameColor
     Behavior on color { ColorAnimation { duration: Theme.animFast } }
 
@@ -20,7 +21,7 @@ Rectangle {
         anchors.centerIn: parent
         spacing: 6
         ThemeIcon {
-            visible: chip.selected && Theme.style === "material"
+            visible: chip.selected && (chip.toggle || Theme.style === "material")
             icon: "check"
             size: 14
             color: Theme.fgSelected

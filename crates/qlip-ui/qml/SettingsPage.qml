@@ -66,6 +66,7 @@ Item {
             history: cfg.history || {},
             privacy: cfg.privacy || {},
             ui: cfg.ui || {},
+            scripts: cfg.scripts || {},
             actions: (cfg.actions || []).map(normalizeAction)
         };
     }
@@ -104,6 +105,7 @@ Item {
         applyError = "";
         loadError = "";
         generation++;
+        loadScripts();
     }
 
     function parse(text) {
@@ -145,7 +147,7 @@ Item {
             return false;
         }
         const values = {};
-        for (const section of ["history", "privacy", "ui"]) {
+        for (const section of ["history", "privacy", "ui", "scripts"]) {
             for (const key of Object.keys(draft[section])) {
                 if (JSON.stringify(draft[section][key]) === JSON.stringify(original[section][key]))
                     continue;
@@ -202,12 +204,76 @@ Item {
     }
 
     onActiveChanged: {
-        if (active && !dirty)
+        if (!active)
+            return;
+        if (dirty)
+            loadScripts();
+        else
             load();
+    }
+
+    // ------------------------------------------------------------ Lua scripts
+    // What qlipd loaded: [{name, error?, capture_hooks, actions, timers, missing?}].
+    // Permissions are settings: they come from the draft.
+    property var scripts: []
+    property string scriptsError: ""
+    readonly property string scriptsDir: path.lastIndexOf("/") > 0 ? path.slice(0, path.lastIndexOf("/")) + "/scripts" : ""
+
+    function loadScripts() {
+        const r = parse(clips.scripts());
+        scriptsError = r.error || "";
+        const list = r.scripts || [];
+        // Permissions of files that are gone would apply to a new file of that name.
+        if (r.dir && original)
+            for (const name of Object.keys(original.scripts))
+                if (allowed(original, name).length > 0 && !list.some(s => s.name === name))
+                    list.push({ name: name, missing: true });
+        scripts = list;
+    }
+    function allowed(cfg, name) {
+        return cfg?.scripts[name]?.capabilities ?? [];
+    }
+    function setAllowed(name, capability, on) {
+        const now = allowed(draft, name);
+        const list = ["exec", "net"].filter(c => c === capability ? on : now.indexOf(c) >= 0);
+        const before = allowed(original, name);
+        const d = clone(draft);
+        if (list.length !== before.length || list.some(c => before.indexOf(c) < 0))
+            d.scripts[name] = { capabilities: list };
+        else if (original.scripts[name])
+            d.scripts[name] = clone(original.scripts[name]); // back to how it was: not a change
+        else
+            delete d.scripts[name];
+        draft = d;
+        statusText = "";
+    }
+    function scriptSummary(s) {
+        if (s.missing)
+            return "Not in the scripts folder, but still has permissions";
+        const parts = [];
+        if (s.capture_hooks > 0)
+            parts.push("sees every new copy");
+        if (s.actions.length > 0)
+            parts.push((s.actions.length === 1 ? "action: " : "actions: ") + s.actions.join(", "));
+        if (s.timers > 0)
+            parts.push(s.timers === 1 ? "1 timer" : s.timers + " timers");
+        const t = parts.join("  ·  ");
+        return t.charAt(0).toUpperCase() + t.slice(1);
+    }
+    function openScriptsFolder() {
+        const err = clips.makeFolder(scriptsDir);
+        if (err !== "")
+            scriptsError = err;
+        else
+            Qt.openUrlExternally("file://" + scriptsDir.split("/").map(encodeURIComponent).join("/"));
     }
 
     Connections {
         target: page.clips
+        function onScriptsChanged() {
+            if (page.active)
+                page.loadScripts();
+        }
         function onConfigChanged() {
             if (page.original === null && !page.active)
                 return;
@@ -838,6 +904,50 @@ Item {
                         text: "+  Add action"
                         onClicked: page.editAction(-1)
                     }
+                }
+            }
+
+            // ------------------------------------------------ scripts
+            SettingsCard {
+                title: "Scripts"
+                subtitle: "Lua scripts that change new copies or add actions. They can only run programs or use the network if you allow it here. A script that may run programs can do anything you can, so read it first."
+
+                SettingRow {
+                    divider: false
+                    label: "Run scripts"
+                    description: page.scriptsDir
+                    Row {
+                        spacing: 12
+                        TonalButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: page.scriptsDir !== ""
+                            text: "Open folder"
+                            onClicked: page.openScriptsFolder()
+                        }
+                        ToggleSwitch {
+                            anchors.verticalCenter: parent.verticalCenter
+                            checked: page.draft?.scripts.enabled !== false
+                            onToggled: on => page.set("scripts", "enabled", on)
+                        }
+                    }
+                }
+
+                Repeater {
+                    model: page.scripts
+                    ScriptRow {
+                        required property var modelData
+                        name: modelData.name
+                        summary: page.scriptSummary(modelData)
+                        error: modelData.error ?? ""
+                        allowed: page.allowed(page.draft, modelData.name)
+                        onAllow: (capability, on) => page.setAllowed(modelData.name, capability, on)
+                    }
+                }
+
+                SettingRow {
+                    visible: page.scripts.length === 0 && page.original?.scripts.enabled !== false
+                    label: page.scriptsError !== "" ? "Cannot show the scripts" : "No scripts yet"
+                    description: page.scriptsError !== "" ? page.scriptsError : "Put *.lua files in the folder; they show up here by themselves."
                 }
             }
 

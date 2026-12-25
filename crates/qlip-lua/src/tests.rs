@@ -226,7 +226,11 @@ fn recording(dir: &Path, data: &Path, capabilities: &[Capability]) -> (Asked, En
         dir: dir.to_owned(),
         data_dir: Some(data.to_owned()),
         capabilities: BTreeMap::from([("a.lua".to_owned(), capabilities.to_vec())]),
-        host: Arc::new(move |r| log.lock().unwrap().push(r)),
+        host: Arc::new(move |r| {
+            if !matches!(r, Request::StatusChanged) {
+                log.lock().unwrap().push(r);
+            }
+        }),
     });
     (asked, e)
 }
@@ -328,6 +332,25 @@ async fn events_and_timers() {
     let told = asked.lock().unwrap().iter().filter(|r| matches!(r, Request::Notify { .. })).count();
     assert_eq!(told, 1, "the user is told once");
     assert_eq!(copies(&asked), ["tick"; 3]);
+}
+
+#[tokio::test]
+async fn status_changes_are_announced_once() {
+    let dir = script("qlip.on('capture', function(e) if e.text == 'bad' then error('x') end end)");
+    let changes = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let n = Arc::clone(&changes);
+    let e = Engine::new(Options {
+        host: Arc::new(move |r| {
+            if matches!(r, Request::StatusChanged) {
+                n.fetch_add(1, Ordering::Relaxed);
+            }
+        }),
+        ..quiet(dir.path())
+    });
+    for (t, want) in [("ok", 1), ("bad", 1), ("bad", 1), ("bad", 2), ("bad", 2)] {
+        e.capture(text(Kind::Text, t)).await;
+        assert_eq!(changes.load(Ordering::Relaxed), want);
+    }
 }
 
 #[tokio::test]
