@@ -46,7 +46,8 @@ qlip edit 42 --text 'new text'   # or set it directly; `--text -` reads stdin
 qlip actions 42      # actions that apply to entry 42 (ID and name)
 qlip run 42 'Join lines'         # run one, by ID or name
 qlip import-klipper  # import Klipper's history (see below)
-qlip pause / qlip resume
+qlip pause / qlip resume   # a pause also survives a restart
+qlip pause --for 10m       # resumes by itself
 qlip stats
 qlip watch           # stream history changes as JSON lines
 ```

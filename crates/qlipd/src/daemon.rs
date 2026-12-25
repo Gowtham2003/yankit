@@ -8,7 +8,7 @@ use base64::Engine;
 use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
 use qlip_proto::{
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
-    ImportParams, ImportResult, Kind, ListParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
+    ImportParams, ImportResult, Kind, ListParams, PauseParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
     RunActionResult, ScriptsResult, Stats, Target, UiResult, method, TagParams, TagsResult,
 };
 use qlip_store::{InsertOutcome, RepData, Store};
@@ -22,6 +22,7 @@ use tokio::time::Instant;
 use crate::actions::{self, Action, Outcome};
 use crate::config::{Config, Sync};
 use crate::import;
+use crate::pause::{self, Pause};
 use crate::ingest::{self, KLIPPER_REOFFER_MIME};
 use crate::wayland::{Command, WaylandHandle, WlMessage};
 
@@ -34,7 +35,7 @@ pub fn now_ms() -> i64 {
 
 #[derive(Default)]
 struct Runtime {
-    paused: bool,
+    paused: Option<Pause>,
     /// Entry currently on the clipboard as far as qlip knows (for prevent-empty).
     clipboard_entry: Option<i64>,
     /// The last stored mouse selection, for merging adjusted selections.
@@ -81,6 +82,9 @@ pub struct Daemon {
     wl: Option<WaylandHandle>,
     events: broadcast::Sender<DaemonEvent>,
     rt: Mutex<Runtime>,
+    /// Where the paused state is saved.
+    pause_file: Mutex<Option<std::path::PathBuf>>,
+    pause_changed: tokio::sync::Notify,
 }
 
 type RpcResult = Result<Value, RpcError>;
@@ -126,7 +130,57 @@ impl Daemon {
             wl,
             events,
             rt: Mutex::new(Runtime::default()),
+            pause_file: Mutex::new(None),
+            pause_changed: tokio::sync::Notify::new(),
         })
+    }
+
+    /// Restore the paused state from `path` and keep it there. Call before
+    /// `run_ingest`: the first capture is what is on the clipboard already.
+    pub fn set_pause_file(&self, path: std::path::PathBuf) {
+        let saved = pause::load(&path);
+        *self.pause_file.lock().unwrap() = Some(path);
+        self.rt.lock().unwrap().paused = saved;
+        if let Some(p) = self.paused() {
+            tracing::warn!(until = p.until, "recording is still paused; `qlip resume` starts it again");
+        }
+    }
+
+    /// The pause in effect now, if any.
+    fn paused(&self) -> Option<Pause> {
+        self.rt.lock().unwrap().paused.filter(|p| !p.is_over(now_ms()))
+    }
+
+    fn set_paused(&self, new: Option<Pause>) {
+        let old = std::mem::replace(&mut self.rt.lock().unwrap().paused, new);
+        if old == new {
+            return;
+        }
+        if let Some(path) = &*self.pause_file.lock().unwrap()
+            && let Err(e) = pause::save(path, new)
+        {
+            tracing::error!("cannot remember whether recording is paused: {}: {e}", path.display());
+        }
+        tracing::info!(paused = new.is_some(), until = new.and_then(|p| p.until), "recording changed");
+        self.pause_changed.notify_one();
+        self.emit(DaemonEvent::PausedChanged { paused: new.is_some(), until: new.and_then(|p| p.until) });
+    }
+
+    /// Ends timed pauses. `paused` already ignores one that is over; this
+    /// tells everyone else.
+    pub async fn run_pause_timer(self: Arc<Self>) {
+        loop {
+            let paused = self.rt.lock().unwrap().paused;
+            match paused {
+                Some(p) if p.is_over(now_ms()) => self.set_paused(None),
+                Some(Pause { until: Some(t) }) => {
+                    // In steps: this clock stops while the computer sleeps.
+                    let left = Duration::from_millis((t - now_ms()).clamp(1, 10_000) as u64);
+                    let _ = tokio::time::timeout(left, self.pause_changed.notified()).await;
+                }
+                _ => self.pause_changed.notified().await,
+            }
+        }
     }
 
     /// Current time in ms, strictly greater than any earlier result, so two
@@ -349,7 +403,7 @@ impl Daemon {
 
     async fn ingest(&self, c: Capture, may_sync: bool) {
         // Paused (e.g. while copying something sensitive) also stops syncing.
-        if self.rt.lock().unwrap().paused {
+        if self.paused().is_some() {
             return;
         }
         let st = self.settings();
@@ -591,6 +645,7 @@ impl Daemon {
                 self.removed(removed)
             }
             method::STATS => {
+                let paused = self.paused();
                 let st = self.db(|s| s.stats()).await?;
                 json(Stats {
                     entries: st.entries,
@@ -599,21 +654,20 @@ impl Daemon {
                     db_bytes: st.db_bytes,
                     blob_bytes: st.blob_bytes,
                     protocol: self.wl.as_ref().map_or("none".into(), |w| w.protocol.clone()),
-                    paused: self.rt.lock().unwrap().paused,
+                    paused: paused.is_some(),
+                    paused_until: paused.and_then(|p| p.until),
                     version: env!("CARGO_PKG_VERSION").into(),
                 })
             }
-            method::PAUSE | method::RESUME => {
-                let paused = method == method::PAUSE;
-                let changed = {
-                    let mut rt = self.rt.lock().unwrap();
-                    std::mem::replace(&mut rt.paused, paused) != paused
-                };
-                if changed {
-                    tracing::info!(paused, "capture {}", if paused { "paused" } else { "resumed" });
-                    self.emit(DaemonEvent::PausedChanged { paused });
-                }
-                json(PausedResult { paused })
+            method::PAUSE => {
+                let PauseParams { for_secs } = params(p)?;
+                let until = for_secs.map(|s| now_ms().saturating_add(s.saturating_mul(1000).min(i64::MAX as u64) as i64));
+                self.set_paused(Some(Pause { until }));
+                json(PausedResult { paused: true, until })
+            }
+            method::RESUME => {
+                self.set_paused(None);
+                json(PausedResult { paused: false, until: None })
             }
             method::EDIT => {
                 let EditParams { id, text } = params(p)?;

@@ -275,29 +275,13 @@ fn duration_ms<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
     match NumOrStr::deserialize(d)? {
         NumOrStr::Num(n) => Ok(n as i64 * 1000),
         NumOrStr::Str(s) => {
-            parse_duration_ms(&s).ok_or_else(|| serde::de::Error::custom(format!("invalid duration {s:?}")))
+            qlip_proto::parse_duration_ms(&s).ok_or_else(|| serde::de::Error::custom(format!("invalid duration {s:?}")))
         }
     }
 }
 
 fn ms_as_secs<S: Serializer>(ms: &i64, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_i64(ms / 1000)
-}
-
-pub fn parse_duration_ms(s: &str) -> Option<i64> {
-    let s = s.trim();
-    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    let (num, unit) = s.split_at(split);
-    let n: i64 = num.parse().ok()?;
-    let secs = match unit {
-        "" | "s" => 1,
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86_400,
-        "w" => 7 * 86_400,
-        _ => return None,
-    };
-    Some(n * secs * 1000)
 }
 
 #[cfg(test)]

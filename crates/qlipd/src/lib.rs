@@ -6,6 +6,7 @@ pub mod daemon;
 pub mod host;
 pub mod import;
 pub mod ingest;
+pub mod pause;
 pub mod server;
 pub mod settings;
 pub mod watch;

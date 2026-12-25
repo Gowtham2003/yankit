@@ -75,6 +75,8 @@ fn run(args: Args) -> Result<(), String> {
     let result = rt.block_on(async move {
         let daemon = Daemon::new(store, cfg, wl);
         tokio::spawn(Arc::clone(&daemon).run_script_requests());
+        daemon.set_pause_file(data_dir.join("paused.json"));
+        tokio::spawn(Arc::clone(&daemon).run_pause_timer());
         daemon.set_script_data(data_dir.join("scripts"));
         daemon.set_config_path(config_path);
         tokio::spawn(qlipd::watch::scripts(Arc::clone(&daemon)));

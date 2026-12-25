@@ -156,6 +156,55 @@ fn pause_retention_and_stats() {
 }
 
 #[test]
+fn pause_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("paused.json");
+    let start = || {
+        let h = Harness::new(Config::default());
+        h.daemon.set_pause_file(file.clone());
+        h.rt.spawn(Arc::clone(&h.daemon).run_pause_timer());
+        h
+    };
+    let count = |h: &Harness| h.client().call::<Stats>(method::STATS, json!({})).unwrap().entries;
+
+    let h = start();
+    let _: serde_json::Value = h.client().call(method::PAUSE, json!({})).unwrap();
+    drop(h);
+    let h = start();
+    h.text("secret");
+    assert_eq!(count(&h), 0);
+    let _: serde_json::Value = h.client().call(method::RESUME, json!({})).unwrap();
+    drop(h);
+    let h = start();
+    h.text("fine");
+    assert_eq!(count(&h), 1);
+
+    // A timed pause ends by itself, and says so.
+    let mut watcher = h.client();
+    let _: serde_json::Value = watcher.call(method::SUBSCRIBE, json!({})).unwrap();
+    let r: qlip_proto::PausedResult = h.client().call(method::PAUSE, json!({ "for_secs": 1 })).unwrap();
+    assert!(r.paused && r.until.is_some());
+    h.text("secret");
+    assert_eq!(count(&h), 1);
+    let n = watcher.next_notification().unwrap();
+    assert_eq!((n.method.as_str(), &n.params["until"]), ("paused_changed", &json!(r.until)));
+    let n = watcher.next_notification().unwrap();
+    assert_eq!((n.method.as_str(), n.params), ("paused_changed", json!({ "paused": false })));
+    assert!(!file.exists());
+    h.text("fine again");
+    assert_eq!(count(&h), 2);
+
+    // One that ended while qlipd was not running.
+    std::fs::write(&file, r#"{"until":1000}"#).unwrap();
+    assert!(!start().client().call::<Stats>(method::STATS, json!({})).unwrap().paused);
+    // Damaged: stay paused.
+    std::fs::write(&file, "{").unwrap();
+    let h = start();
+    h.text("secret");
+    assert_eq!(count(&h), 0);
+}
+
+#[test]
 fn adjusted_mouse_selections_merge() {
     let mut cfg = Config::default();
     cfg.history.ignore_primary = false;

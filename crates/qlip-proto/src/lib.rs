@@ -350,12 +350,24 @@ pub struct Stats {
     /// `ext-data-control-v1`, `wlr-data-control-v1 (v2)`, or `none`.
     pub protocol: String,
     pub paused: bool,
+    /// When recording resumes by itself (Unix ms), for a timed pause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_until: Option<i64>,
     pub version: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PauseParams {
+    /// Resume by itself after this many seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PausedResult {
     pub paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -456,6 +468,23 @@ pub struct ImportResult {
     pub expired: u64,
 }
 
+/// `"90m"`, `"12h"`, `"30d"`, `"2w"`, `"45s"` or plain seconds → milliseconds.
+pub fn parse_duration_ms(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let n: i64 = num.parse().ok()?;
+    let secs = match unit {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        "w" => 7 * 86_400,
+        _ => return None,
+    };
+    n.checked_mul(secs * 1000)
+}
+
 /// Events pushed to subscribers. Serialized with the method name in `event`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -463,7 +492,11 @@ pub enum DaemonEvent {
     EntryAdded { entry: EntrySummary },
     EntryUpdated { entry: EntrySummary },
     EntriesRemoved { ids: Vec<i64> },
-    PausedChanged { paused: bool },
+    PausedChanged {
+        paused: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<i64>,
+    },
     /// Many entries changed at once (import): reload any list you show.
     HistoryChanged,
     /// The daemon's settings changed (`config.set`, `config.reload`, SIGHUP).

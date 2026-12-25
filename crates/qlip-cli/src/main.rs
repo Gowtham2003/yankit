@@ -7,7 +7,7 @@ use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
-    IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PausedResult, ReadParams, ReadResult,
+    IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
     RunActionParams, RunActionResult, ScriptsResult, Stats, TagParams, TagsResult, Target, UiResult, method,
 };
 use serde_json::json;
@@ -141,8 +141,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<ConfigCmd>,
     },
-    /// Stop recording the clipboard.
-    Pause,
+    /// Stop recording the clipboard, also after a restart, until `qlip resume`.
+    Pause {
+        /// Resume by itself after this time, such as 10m or 2h.
+        #[arg(long = "for", value_name = "TIME", value_parser = parse_pause)]
+        for_secs: Option<u64>,
+    },
     /// Resume recording.
     Resume,
     /// Daemon and history statistics.
@@ -456,8 +460,8 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 launch_ui("--show")?;
             }
         }
-        Cmd::Pause => {
-            let _: PausedResult = c.call(method::PAUSE, json!({}))?;
+        Cmd::Pause { for_secs } => {
+            let _: PausedResult = c.call(method::PAUSE, PauseParams { for_secs })?;
         }
         Cmd::Resume => {
             let _: PausedResult = c.call(method::RESUME, json!({}))?;
@@ -472,7 +476,11 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 println!("database    {}", human(s.db_bytes));
                 println!("blobs       {}", human(s.blob_bytes));
                 println!("protocol    {}", s.protocol);
-                println!("recording   {}", if s.paused { "paused" } else { "on" });
+                println!("recording   {}", match (s.paused, s.paused_until) {
+                    (false, _) => "on".into(),
+                    (true, None) => "paused".to_owned(),
+                    (true, Some(t)) => format!("paused for another {}", age(t, now_ms())),
+                });
                 println!("qlipd       {}", s.version);
             }
         }
@@ -566,6 +574,13 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn parse_pause(s: &str) -> std::result::Result<u64, String> {
+    match qlip_proto::parse_duration_ms(s) {
+        Some(ms) if ms > 0 => Ok(ms as u64 / 1000),
+        _ => Err("expected a time such as 45s, 10m or 2h".into()),
+    }
 }
 
 fn age(now: i64, then: i64) -> String {
