@@ -383,7 +383,10 @@ impl Daemon {
         })
         .await
         .map_err(internal)?
-        .map_err(internal)
+        .map_err(|e| match e {
+            qlip_store::Error::Pattern(m) => RpcError::new(RpcError::BAD_PATTERN, m),
+            e => internal(e),
+        })
     }
 
     // ------------------------------------------------------------ ingest

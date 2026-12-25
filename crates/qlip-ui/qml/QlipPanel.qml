@@ -171,6 +171,7 @@ Item {
         errorText = "";
         search.text = "";
         clips.query = "";
+        clips.regex = false;
         clips.tagFilter = "";
         clips.pinsExpanded = false;
         tagBar.refresh();
@@ -215,6 +216,7 @@ Item {
     component BarButton: Rectangle {
         id: barButton
         property string icon
+        property string label // instead of an icon
         property bool on
         signal clicked
 
@@ -231,8 +233,17 @@ Item {
             color: Theme.fgSurface
             opacity: buttonArea.pressed ? 0.16 : (buttonArea.containsMouse ? 0.08 : 0)
         }
+        Text {
+            anchors.centerIn: parent
+            text: barButton.label
+            font.family: Theme.monoFamily
+            font.pixelSize: 14
+            font.weight: Font.Bold
+            color: barButton.on ? Theme.fgSelected : Theme.fgSurfaceVariant
+        }
         ThemeIcon {
             anchors.centerIn: parent
+            visible: barButton.icon !== ""
             icon: barButton.icon
             size: Theme.plasma ? 16 : 20
             color: barButton.on ? Theme.fgSelected : Theme.fgSurfaceVariant
@@ -244,6 +255,13 @@ Item {
             cursorShape: Qt.PointingHandCursor
             onClicked: barButton.clicked()
         }
+    }
+
+    function toggleRegex() {
+        clips.regex = !clips.regex;
+        searchTimer.stop();
+        searchTimer.triggered();
+        focusSearch();
     }
 
     function focusSearch() {
@@ -400,7 +418,7 @@ Item {
                     anchors.fill: parent
                     verticalAlignment: Text.AlignVCenter
                     visible: search.text === ""
-                    text: "Search clipboard history"
+                    text: panel.clips.regex ? "Search with a regular expression" : "Search clipboard history"
                     color: Theme.fgSurfaceVariant
                     font.pixelSize: search.font.pixelSize
                 }
@@ -471,6 +489,8 @@ Item {
                             panel.editNote();
                         else
                             panel.newEntry();
+                    } else if (ctrl && event.key === Qt.Key_R) {
+                        panel.toggleRegex();
                     } else if (ctrl && event.key === Qt.Key_Comma) {
                         panel.openSettings();
                     } else if (ctrl && event.key === Qt.Key_Space) {
@@ -502,14 +522,22 @@ Item {
 
             Text {
                 id: count
-                anchors.right: previewToggle.left
+                anchors.right: regexToggle.left
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                text: panel.clips.connected ? panel.clips.total.toLocaleString(Qt.locale(), "f", 0) + (panel.clips.total === 1 ? " item" : " items") : ""
+                text: panel.clips.searchHint !== "" ? panel.clips.searchHint : panel.clips.connected ? panel.clips.total.toLocaleString(Qt.locale(), "f", 0) + (panel.clips.total === 1 ? " item" : " items") : ""
                 color: Theme.fgSurfaceVariant
                 font.pixelSize: 13
             }
 
+            BarButton {
+                id: regexToggle
+                anchors.right: previewToggle.left
+                anchors.rightMargin: 2
+                label: ".*"
+                on: panel.clips.regex
+                onClicked: panel.toggleRegex()
+            }
             BarButton {
                 id: previewToggle
                 anchors.right: settingsButton.left
@@ -640,7 +668,7 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: panel.clips.errorText !== "" ? panel.clips.errorText : (search.text !== "" ? "Try fewer or shorter words." : "Copy something and it shows up here.")
+                    text: panel.clips.errorText !== "" ? panel.clips.errorText : (search.text !== "" ? (panel.clips.regex ? "No entry matches this expression." : "Try fewer or shorter words.") : "Copy something and it shows up here.")
                     color: Theme.fgSurfaceVariant
                     font.pixelSize: 13
                 }
@@ -753,7 +781,7 @@ Item {
                 : preview.editing ? [["Ctrl+S", "save"], ["Esc", "cancel"]]
                 : panel.menuOpen ? [["updown", "choose"], ["enter", "run"], ["Esc", "back"]]
                 : panel.tagsOpen ? [["enter", "add"], ["Esc", "done"]]
-                : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["shift enter", "to selection"], ["Esc", "close"]]
+                : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["Ctrl+R", "regex"], ["shift enter", "to selection"], ["Esc", "close"]]
                 : [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Ctrl+1–9", panel.pastes ? "quick paste" : "quick copy"], ["shift enter", "to selection"]]
         }
     }

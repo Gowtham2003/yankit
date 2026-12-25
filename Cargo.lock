@@ -1171,6 +1171,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "qlip-proto",
+ "regex",
  "rusqlite",
  "tempfile",
  "thiserror 2.0.21",

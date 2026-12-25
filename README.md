@@ -49,6 +49,7 @@ qlip run 42 'Join lines'         # run one, by ID or name
 qlip import-klipper  # import Klipper's history (see below)
 qlip add "some text"   # add an entry yourself; or pipe into it, or no text for $EDITOR
 qlip add --file a.png --pin --tag work   # --copy also puts it on the clipboard
+qlip list --regex -q '^error: .*\d{3}'   # `^` and `$` match at every line
 qlip note 42 "staging database"   # a note about entry 42; it also protects the entry
 qlip pause / qlip resume   # a pause also survives a restart
 qlip pause --for 10m       # resumes by itself
@@ -95,6 +96,7 @@ which some terminals would run. While pasting is on, any program running as you 
 | Del (at the end of the search text) | delete entry |
 | Ctrl+N | write a new entry (Ctrl+S saves, Ctrl+Enter saves and copies) |
 | Ctrl+Shift+N | write a note about the entry; search finds it too |
+| Ctrl+R | search with a regular expression ([Rust syntax](https://docs.rs/regex/latest/regex/#syntax)); case is ignored unless it starts with `(?-i)` |
 | Ctrl+, | open the settings |
 | Esc | clear the search, then close |
 

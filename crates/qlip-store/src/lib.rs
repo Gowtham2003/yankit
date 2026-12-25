@@ -5,10 +5,15 @@
 //! Timestamps are Unix milliseconds supplied by the caller (testable, monotonic
 //! enough for ordering).
 
+mod pattern;
+
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use qlip_proto::{Entry, EntrySummary, Kind, ListParams, ListResult, Origin, TagInfo};
+use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
 
 /// Representations larger than this are stored as files under `blobs/`.
@@ -33,6 +38,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("database schema version {0} is newer than this qlip supports ({SCHEMA_VERSION})")]
     FutureSchema(i64),
+    #[error("{0}")]
+    Pattern(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -95,6 +102,9 @@ pub struct StoreStats {
 pub struct Store {
     conn: Connection,
     blob_dir: PathBuf,
+    /// The last regex search, so that its later pages neither repeat nor skip
+    /// entries: its parameters (without the page), its hits, if incomplete.
+    found: RefCell<Option<(ListParams, Vec<i64>, bool)>>,
 }
 
 const SUMMARY_COLUMNS: &str =
@@ -120,6 +130,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         origin: origin_from(row.get(9)?),
         tags,
         note: row.get(11)?,
+        snippet: None,
     })
 }
 
@@ -157,7 +168,7 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let store = Self { conn, blob_dir };
+        let store = Self { conn, blob_dir, found: RefCell::new(None) };
         store.migrate()?;
         Ok(store)
     }
@@ -465,6 +476,10 @@ impl Store {
             }
         }
         tx.commit()?;
+        if let Some(found) = self.found.get_mut() {
+            let gone: HashSet<i64> = deleted.iter().copied().collect();
+            found.1.retain(|id| !gone.contains(id));
+        }
         for hash in blobs {
             let still_used: bool = self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM representations WHERE blob_hash = ?1)",
@@ -621,7 +636,7 @@ impl Store {
         let mut conds: Vec<String> = Vec::new();
         let mut args: Vec<Value> = Vec::new();
 
-        if let Some(q) = p.query.as_deref() {
+        if let Some(q) = p.query.as_deref().filter(|_| !p.regex) {
             let is_tag = |t: &&str| t.len() > 1 && t.starts_with('#');
             let (tags, words): (Vec<&str>, Vec<&str>) = q.split_whitespace().partition(is_tag);
             let (long, short): (Vec<&str>, Vec<&str>) = words.into_iter().partition(|t| t.chars().count() >= 3);
@@ -690,6 +705,10 @@ impl Store {
             format!("WHERE {}", conds.join(" AND "))
         };
 
+        if p.regex && let Some(pattern) = p.query.as_deref() {
+            return self.list_regex(p, pattern, &where_sql, args);
+        }
+
         let total: i64 = self.conn.query_row(
             &format!("SELECT count(*) FROM entries e {where_sql}"),
             params_from_iter(args.iter()),
@@ -707,7 +726,69 @@ impl Store {
         let items = stmt
             .query_map(params_from_iter(page_args.iter()), summary_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(ListResult { total: total as u64, items })
+        Ok(ListResult { total: total as u64, items, incomplete: false })
+    }
+
+    fn list_regex(&self, p: &ListParams, pattern: &str, where_sql: &str, args: Vec<Value>) -> Result<ListResult> {
+        let re = pattern::compile(pattern)?;
+        let search = ListParams { offset: 0, limit: 0, ..p.clone() };
+        let mut found = self.found.borrow_mut();
+        if p.offset == 0 || found.as_ref().is_none_or(|f| f.0 != search) {
+            let (ids, incomplete) = self.scan(&re, where_sql, args, pattern::TIME_LIMIT)?;
+            *found = Some((search, ids, incomplete));
+        }
+        let (_, ids, incomplete) = found.as_ref().expect("just set");
+        let mut items = Vec::new();
+        for id in ids.iter().skip(p.offset as usize).take(p.limit.min(1000) as usize) {
+            let Some(mut e) = self.summary(*id)? else { continue };
+            e.snippet = self.search_text(*id, |t| pattern::snippet(&re, t))?.flatten();
+            items.push(e);
+        }
+        Ok(ListResult { total: ids.len() as u64, items, incomplete: *incomplete })
+    }
+
+    /// Entries whose text or note matches, and whether time ran out first.
+    fn scan(&self, re: &Regex, where_sql: &str, args: Vec<Value>, limit: Duration) -> Result<(Vec<i64>, bool)> {
+        let deadline = pattern::Deadline::new(limit);
+        let noted: HashSet<i64> = {
+            let mut stmt = self.conn.prepare_cached("SELECT entry_id, note FROM entry_notes")?;
+            let mut rows = stmt.query([])?;
+            let mut ids = HashSet::new();
+            while let Some(r) = rows.next()? {
+                if re.is_match(&r.get::<_, String>(1)?) {
+                    ids.insert(r.get(0)?);
+                }
+            }
+            ids
+        };
+        // One query in the order of an index: rows come as they are read, so
+        // stopping early is cheap. The text is in the table FTS5 keeps it in.
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT e.id, c.c0 FROM entries e CROSS JOIN entries_fts_content c ON c.id = e.id
+             {where_sql} ORDER BY e.last_used_at DESC, e.id DESC"
+        ))?;
+        let mut rows = stmt.query(params_from_iter(args.iter()))?;
+        let mut ids = Vec::new();
+        while let Some(r) = rows.next()? {
+            if deadline.is_over() {
+                return Ok((ids, true));
+            }
+            let id = r.get(0)?;
+            if noted.contains(&id) || r.get_ref(1)?.as_str().is_ok_and(|t| re.is_match(t)) {
+                ids.push(id);
+            }
+        }
+        Ok((ids, false))
+    }
+
+    /// Look at an entry's search text without copying it.
+    fn search_text<T>(&self, id: i64, f: impl FnOnce(&str) -> T) -> Result<Option<T>> {
+        let mut stmt = self.conn.prepare_cached("SELECT content FROM entries_fts WHERE rowid = ?1")?;
+        let mut rows = stmt.query([id])?;
+        Ok(match rows.next()? {
+            Some(r) => r.get_ref(0)?.as_str().ok().map(f),
+            None => None,
+        })
     }
 
     pub fn stats(&self) -> Result<StoreStats> {

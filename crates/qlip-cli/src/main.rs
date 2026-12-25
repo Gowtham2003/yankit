@@ -27,6 +27,9 @@ enum Cmd {
         /// Substring search; whitespace-separated terms must all match.
         #[arg(short, long)]
         query: Option<String>,
+        /// The query is a regular expression. Case is ignored; (?-i) turns that off.
+        #[arg(short, long, requires = "query")]
+        regex: bool,
         #[arg(short = 'n', long, default_value_t = 50)]
         limit: u32,
         #[arg(long, default_value_t = 0)]
@@ -379,11 +382,12 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
     }
     let mut c = Client::connect()?;
     match cmd {
-        Cmd::List { query, limit, offset, kind, pinned, pins_first, tag, origin, json } => {
+        Cmd::List { query, regex, limit, offset, kind, pinned, pins_first, tag, origin, json } => {
             let params = ListParams {
                 offset,
                 limit,
                 query,
+                regex,
                 kinds: kind,
                 pinned: pinned.then_some(true),
                 pins_first,
@@ -391,13 +395,16 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 tag: tag.map(|t| qlip_proto::normalize_tag(&t).ok_or("not a valid tag")).transpose()?,
             };
             let res: ListResult = c.call(method::LIST, &params)?;
+            if res.incomplete {
+                eprintln!("the search took too long; older entries were not searched");
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
                 let now = now_ms();
                 let mut out = std::io::stdout().lock();
                 for e in &res.items {
-                    writeln!(out, "{}\t{}\t{}\t{}{}", e.id, e.kind.as_str(), age(now, e.last_used_at), star(e), e.preview)?;
+                    writeln!(out, "{}\t{}\t{}\t{}{}", e.id, e.kind.as_str(), age(now, e.last_used_at), star(e), e.snippet.as_ref().map_or(&e.preview, |s| &s.text))?;
                 }
                 if std::io::stdout().is_terminal() && res.total > res.items.len() as u64 + offset as u64 {
                     eprintln!("({} of {} shown; use -n/--offset for more)", res.items.len(), res.total);

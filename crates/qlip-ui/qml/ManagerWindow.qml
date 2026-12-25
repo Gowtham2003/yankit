@@ -327,6 +327,13 @@ Window {
         list.positionViewAtBeginning();
     }
 
+    function toggleRegex() {
+        clips.regex = !clips.regex;
+        searchTimer.stop();
+        searchTimer.triggered();
+        search.forceActiveFocus();
+    }
+
     Timer {
         id: searchTimer
         interval: 120
@@ -482,6 +489,11 @@ Window {
         onActivated: preview.startNote()
     }
     Shortcut {
+        sequence: "Ctrl+R"
+        enabled: win.onHistory && !win.modal && !preview.editing
+        onActivated: win.toggleRegex()
+    }
+    Shortcut {
         sequence: "Ctrl+E"
         enabled: win.onHistory && !win.modal && !preview.editing && list.currentIndex >= 0
         onActivated: preview.startEdit()
@@ -576,7 +588,7 @@ Window {
                     anchors.fill: parent
                     verticalAlignment: Text.AlignVCenter
                     visible: search.text === ""
-                    text: "Search clipboard history  (Ctrl+F)"
+                    text: win.clips.regex ? "Search with a regular expression" : "Search clipboard history  (Ctrl+F)"
                     color: Theme.fgSurfaceVariant
                     font.pixelSize: search.font.pixelSize
                 }
@@ -605,12 +617,38 @@ Window {
                 }
             }
 
+            Rectangle {
+                id: regexToggle
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.plasma ? 4 : 8
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.height - 8
+                height: width
+                radius: Theme.pill(height)
+                color: win.clips.regex ? Theme.selectedColor : (regexArea.containsMouse ? Qt.alpha(Theme.fgSurface, 0.08) : "transparent")
+                Text {
+                    anchors.centerIn: parent
+                    text: ".*"
+                    font.family: Theme.monoFamily
+                    font.pixelSize: 14
+                    font.weight: Font.Bold
+                    color: win.clips.regex ? Theme.fgSelected : Theme.fgSurfaceVariant
+                }
+                MouseArea {
+                    id: regexArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: win.toggleRegex()
+                }
+            }
+
             Text {
                 id: totalText
-                anchors.right: parent.right
-                anchors.rightMargin: 20
+                anchors.right: regexToggle.left
+                anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                text: win.clips.connected ? win.count(win.clips.total) + (win.clips.total === 1 ? " entry" : " entries") + (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? " match" : "") : ""
+                text: win.clips.searchHint !== "" ? win.clips.searchHint : win.clips.connected ? win.count(win.clips.total) + (win.clips.total === 1 ? " entry" : " entries") + (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? " match" : "") : ""
                 color: Theme.fgSurfaceVariant
                 font.pixelSize: 13
             }

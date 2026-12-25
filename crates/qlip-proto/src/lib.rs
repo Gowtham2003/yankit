@@ -96,6 +96,8 @@ impl RpcError {
     pub const SHORTCUT_TAKEN: i64 = 5;
     /// The desktop has no shortcut service qlip can use.
     pub const NO_SHORTCUTS: i64 = 6;
+    /// The regular expression is not valid (yet).
+    pub const BAD_PATTERN: i64 = 7;
 
     pub fn new(code: i64, message: impl Into<String>) -> Self {
         Self { code, message: message.into() }
@@ -222,6 +224,17 @@ pub struct EntrySummary {
     /// The user's own text about the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Where a regex search matched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<Snippet>,
+}
+
+/// A line of an entry's text, to show instead of its preview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snippet {
+    pub text: String,
+    /// The matches: first character and length, in characters.
+    pub ranges: Vec<(u32, u32)>,
 }
 
 /// Longest note, in bytes.
@@ -255,6 +268,10 @@ pub struct ListParams {
     /// `#word` also finds entries with a tag that starts with `word`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// `query` is one regular expression (Rust syntax, ignoring case), matched
+    /// against the text and the note.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub regex: bool,
     /// Restrict to these kinds (empty = all).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<Kind>,
@@ -276,6 +293,9 @@ pub struct ListParams {
 pub struct ListResult {
     pub total: u64,
     pub items: Vec<EntrySummary>,
+    /// A regex search ran out of time: older entries were not searched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -19,6 +19,7 @@ Item {
     required property var lastUsedMs
     required property string tagText
     required property string noteText
+    required property string markup // a regex match, escaped by the model
 
     // Column widths: {origin, size, uses, created, lastUsed, pin}.
     required property var cols
@@ -82,8 +83,8 @@ Item {
         anchors.right: note.left
         anchors.rightMargin: 12
         anchors.verticalCenter: parent.verticalCenter
-        text: row.preview
-        textFormat: Text.PlainText
+        text: row.markup || row.preview
+        textFormat: row.markup !== "" ? Text.StyledText : Text.PlainText
         elide: Text.ElideRight
         maximumLineCount: 1
         font.pixelSize: 13

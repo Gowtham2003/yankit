@@ -401,3 +401,68 @@ fn notes_are_searched_and_protect() {
     s.clear(false).unwrap();
     assert_eq!(s.notes().unwrap().len(), 0, "deleted with the entry");
 }
+
+#[test]
+fn regex_search() {
+    let (_d, mut s) = store();
+    let texts = ["order 1234", "Order 99", "line one\nerror: two", "#work [x]", "note me"];
+    let ids: Vec<i64> = texts.iter().zip(1..).map(|(t, at)| s.insert(text_entry(t), at).unwrap().summary().id).collect();
+    s.set_note(ids[4], "invoice 7", 9).unwrap();
+    s.set_tag(&[ids[0]], "shop", true).unwrap();
+    let find = |s: &Store, q: &str, p: ListParams| s.list(&ListParams { query: Some(q.into()), regex: true, limit: 50, ..p });
+    let hits = |q: &str| find(&s, q, ListParams::default()).unwrap().items.iter().map(|e| e.id).collect::<Vec<_>>();
+    assert_eq!(hits(r"order \d{2,}"), [ids[1], ids[0]], "newest first, any case");
+    assert_eq!(hits(r"(?-i)order"), [ids[0]]);
+    assert_eq!(hits("^error"), [ids[2]], "line starts");
+    assert_eq!(hits(r"#work \["), [ids[3]], "not a tag search");
+    assert_eq!(hits(r"invoice \d"), [ids[4]], "notes");
+    assert_eq!(hits("x*").len(), 5, "empty matches");
+    assert_eq!(hits("nothing"), [0i64; 0]);
+    let r = find(&s, "order", ListParams { tag: Some("shop".into()), ..Default::default() }).unwrap();
+    assert_eq!((r.total, r.items[0].snippet.as_ref().unwrap().ranges.as_slice()), (1, [(0, 5)].as_slice()));
+    assert!(matches!(find(&s, "(", ListParams::default()), Err(Error::Pattern(_))));
+
+    // Later pages stay in step when things change in between.
+    let page = |s: &Store, offset| {
+        let r = s.list(&ListParams { query: Some("[a-z]".into()), regex: true, limit: 2, offset, ..Default::default() }).unwrap();
+        r.items.iter().map(|e| e.id).collect::<Vec<_>>()
+    };
+    assert_eq!(page(&s, 0), [ids[4], ids[3]]);
+    s.insert(text_entry("brand new"), 20).unwrap();
+    assert_eq!(page(&s, 2), [ids[2], ids[1]]);
+    s.delete(&[ids[4]]).unwrap();
+    assert_eq!(page(&s, 3), [ids[0]]);
+}
+
+#[test]
+fn slow_regex_searches_stop() {
+    let (_d, mut s) = store();
+    for i in 0..300 {
+        s.insert(text_entry(&format!("{i} {}", "lorem ipsum ".repeat(5000))), i).unwrap();
+    }
+    let re = pattern::compile("[a-z ]{40}zz").unwrap();
+    let t = std::time::Instant::now();
+    let (ids, incomplete) = s.scan(&re, "", Vec::new(), Duration::from_millis(5)).unwrap();
+    assert!(incomplete && ids.is_empty());
+    assert!(t.elapsed().as_millis() < 1000);
+    let re = pattern::compile("lorem").unwrap();
+    assert_eq!(s.scan(&re, "", Vec::new(), Duration::from_secs(60)).unwrap().0.len(), 300);
+}
+
+/// `cargo test --release -p qlip-store regex_speed -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn regex_speed() {
+    for (n, words) in [(20_000, 10), (20_000, 75)] {
+        let (_d, mut s) = store();
+        for i in 0..n {
+            s.insert(text_entry(&format!("entry {i} {}", "lorem ipsum ".repeat(words))), i).unwrap();
+        }
+        for q in ["entry 12.*4", "ipsum", r"\b\d{3}7\b", "(foo|bar)+x"] {
+            let p = ListParams { query: Some(q.into()), regex: true, limit: 100, ..Default::default() };
+            let mut times: Vec<_> = (0..5).map(|_| { let t = std::time::Instant::now(); let r = s.list(&p).unwrap(); (t.elapsed(), r.total, r.incomplete) }).collect();
+            times.sort();
+            eprintln!("{n} × {} bytes, {q:14} {:?}", words * 12, times[2]);
+        }
+    }
+}

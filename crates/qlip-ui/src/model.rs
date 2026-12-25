@@ -28,6 +28,11 @@ pub mod qobject {
         #[base = QAbstractListModel]
         #[qml_element]
         #[qproperty(QString, query)]
+        /// `query` is a regular expression.
+        #[qproperty(bool, regex)]
+        /// About the last search: why the pattern is not valid (the rows are
+        /// still those of the one before), or that it was cut short.
+        #[qproperty(QString, search_hint)]
         #[qproperty(QString, kind_filter)]
         #[qproperty(i32, total)]
         #[qproperty(bool, connected)]
@@ -273,7 +278,7 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus, ShortcutResult, ShortcutSetParams,
+    AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus, ShortcutResult, Snippet, ShortcutSetParams,
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin,
     PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, TagParams, TagsResult, Target,
@@ -301,10 +306,13 @@ mod role {
     pub const TAGS: i32 = 0x10c;
     pub const SECTION: i32 = 0x10d;
     pub const NOTE: i32 = 0x10e;
+    pub const MARKUP: i32 = 0x10f;
 }
 
 pub struct ClipModelRust {
     query: QString,
+    regex: bool,
+    search_hint: QString,
     kind_filter: QString,
     total: i32,
     connected: bool,
@@ -340,6 +348,8 @@ impl Default for ClipModelRust {
     fn default() -> Self {
         Self {
             query: QString::default(),
+            regex: false,
+            search_hint: QString::default(),
             kind_filter: QString::default(),
             total: 0,
             connected: false,
@@ -393,6 +403,7 @@ impl ClipModelRust {
             offset,
             limit: PAGE,
             query: (!query.trim().is_empty()).then_some(query),
+            regex: self.regex,
             kinds: Kind::parse(&filter).into_iter().collect(),
             pinned: (filter == "pinned").then_some(true),
             origin: self.origin(),
@@ -520,6 +531,7 @@ impl qobject::ClipModel {
             role::ID => QVariant::from(&e.id),
             role::KIND => qs(e.kind.as_str()),
             role::PREVIEW => qs(&e.preview),
+            role::MARKUP => qs(&e.snippet.as_ref().map(markup).unwrap_or_default()),
             role::AGE => qs(&age(e.last_used_at)),
             role::PINNED => QVariant::from(&e.pinned),
             role::SOURCE_URL => qs(e.source_url.as_deref().unwrap_or("")),
@@ -558,6 +570,7 @@ impl qobject::ClipModel {
             (role::TAGS, "tagText"),
             (role::SECTION, "section"),
             (role::NOTE, "noteText"),
+            (role::MARKUP, "markup"),
         ] {
             roles.insert(id, QByteArray::from(name));
         }
@@ -603,7 +616,7 @@ impl qobject::ClipModel {
 
     fn reload(mut self: Pin<&mut Self>) {
         let mut result = self.call::<ListResult>(method::LIST, self.recent_params(0));
-        let mut pins = ListResult { total: 0, items: Vec::new() };
+        let mut pins = ListResult { total: 0, items: Vec::new(), incomplete: false };
         if self.grouped() && result.is_ok() {
             match self.call::<ListResult>(method::LIST, self.pin_params()) {
                 Ok(p) => pins = p,
@@ -614,6 +627,15 @@ impl qobject::ClipModel {
                 recent.items.retain(|e| pins.items.iter().all(|p| p.id != e.id));
             }
         }
+        if let Err(ClientError::Rpc(e)) = &result
+            && e.code == qlip_proto::RpcError::BAD_PATTERN
+        {
+            // Still being typed: keep what is there.
+            self.as_mut().set_search_hint(QString::from(e.message.as_str()));
+            return;
+        }
+        let incomplete = result.as_ref().is_ok_and(|r| r.incomplete);
+        self.as_mut().set_search_hint(QString::from(if incomplete { "older entries not searched" } else { "" }));
         unsafe { self.as_mut().begin_reset_model() };
         match result {
             Ok(page) => {
@@ -872,7 +894,7 @@ impl qobject::ClipModel {
 
     /// Apply a new or changed entry: rows that became most recent move to the
     /// top (below the pins), pins keep their place.
-    fn upsert(mut self: Pin<&mut Self>, entry: EntrySummary, is_new: bool) {
+    fn upsert(mut self: Pin<&mut Self>, mut entry: EntrySummary, is_new: bool) {
         let belongs = self.matches_view(&entry);
         let grouped = self.grouped();
         let top = if grouped { self.pin_rows as usize } else { 0 };
@@ -880,6 +902,7 @@ impl qobject::ClipModel {
         match self.row_of(entry.id) {
             Some(row) => {
                 let old = &self.items[row];
+                entry.snippet = old.snippet.clone(); // events do not know the search
                 let moved_up = entry.last_used_at > old.last_used_at;
                 if !belongs && self.left_view(&entry) {
                     self.as_mut().remove_ids(&HashSet::from([entry.id]));
@@ -1258,6 +1281,29 @@ unsafe extern "C" {
     safe fn qlip_set_blur(on: bool, x: i32, y: i32, w: i32, h: i32, radius: i32) -> bool;
 }
 
+/// A snippet as Qt "styled text" with the matches marked. The text itself is
+/// escaped, or copied HTML would be rendered, and its images loaded.
+fn markup(s: &Snippet) -> String {
+    let mut out = String::new();
+    for (i, c) in s.text.chars().enumerate() {
+        let i = i as u32;
+        if s.ranges.iter().any(|r| r.0 == i) {
+            out.push_str("<b><u>");
+        }
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+        if s.ranges.iter().any(|r| r.0 + r.1 == i + 1) {
+            out.push_str("</u></b>");
+        }
+    }
+    out
+}
+
 fn shortcut_reply(r: Result<ShortcutResult, ClientError>) -> QString {
     json_qs(&match r {
         Ok(r) => serde_json::to_value(r).unwrap_or_default(),
@@ -1338,4 +1384,15 @@ fn spawn_subscriber(qt: cxx_qt::CxxQtThread<qobject::ClipModel>, ui: bool) {
             }
         })
         .expect("spawn subscriber thread");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markup_escapes_the_text() {
+        let s = Snippet { text: "<img src=\"x\"> & é".into(), ranges: vec![(0, 4), (16, 1)] };
+        assert_eq!(markup(&s), "<b><u>&lt;img</u></b> src=&quot;x&quot;&gt; &amp; <b><u>é</u></b>");
+    }
 }
