@@ -27,6 +27,7 @@ tempfile.workspace = true
 rustix = { version = "1", features = ["process", "fs"] }
 rusqlite.workspace = true
 ksni.workspace = true
+zbus.workspace = true
 ureq.workspace = true
 base64.workspace = true
 clap.workspace = true
@@ -39,4 +40,3 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
-zbus.workspace = true

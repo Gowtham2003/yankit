@@ -6,7 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
-    AddParams, AddRep, AddResult, NoteParams,
+    AddParams, AddRep, AddResult, NoteParams, RpcError, ShortcutResult, ShortcutSetParams,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
     RunActionParams, RunActionResult, ScriptsResult, Stats, TagParams, TagsResult, Target, UiResult, method,
@@ -174,6 +174,17 @@ enum Cmd {
     Manager,
     /// Open the settings window (`qlip config` changes settings from the shell).
     Settings,
+    /// Show or set the key that opens the popup (KDE), such as Meta+V.
+    Shortcut {
+        key: Option<String>,
+        /// Take the key from the program that uses it now. It gets it back
+        /// when qlip stops using it.
+        #[arg(long, requires = "key")]
+        replace: bool,
+        /// Remove the shortcut.
+        #[arg(long, conflicts_with = "key")]
+        clear: bool,
+    },
     /// Show or change qlipd's settings (config.toml; comments are kept).
     Config {
         #[command(subcommand)]
@@ -556,6 +567,24 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             if r.expired > 0 {
                 eprintln!("{} more were dropped at once by the history limits (max_age, max_entries, max_total_size)", r.expired);
             }
+        }
+        Cmd::Shortcut { key, replace, clear } => {
+            let r: ShortcutResult = match key {
+                None if !clear => c.call(method::SHORTCUT_GET, json!({}))?,
+                key => {
+                    let p = ShortcutSetParams { key: key.unwrap_or_default(), replace };
+                    match c.call(method::SHORTCUT_SET, p) {
+                        Err(ClientError::Rpc(e)) if e.code == RpcError::SHORTCUT_TAKEN => {
+                            return Err(format!("{}; add --replace to take it", e.message).into());
+                        }
+                        r => r?,
+                    }
+                }
+            };
+            if !r.supported {
+                return Err("KDE's shortcut service is not running; bind a key to `qlip toggle` in your desktop's settings".into());
+            }
+            println!("{}", if r.keys.is_empty() { "none".into() } else { r.keys.join(", ") });
         }
         Cmd::Manager | Cmd::Settings => unreachable!("handled before connecting"),
         Cmd::Config { cmd } => {

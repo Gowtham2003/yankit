@@ -1,21 +1,14 @@
 //! The tray icon, against a fake panel on a private session bus.
 
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+mod common;
+
 use std::time::Duration;
 
+use common::eventually;
 use qlip_proto::{Client, SubscribeParams, method};
 use serde_json::{Value as Json, json};
 use tokio::sync::mpsc;
 use zbus::zvariant::{OwnedValue, Value};
-
-struct Killed(Child);
-impl Drop for Killed {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 struct Watcher(mpsc::UnboundedSender<String>);
 
@@ -48,16 +41,6 @@ async fn next(rx: &mut mpsc::UnboundedReceiver<String>) -> String {
     tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("an icon registers").unwrap()
 }
 
-async fn eventually(what: &str, mut ok: impl AsyncFnMut() -> bool) {
-    for _ in 0..200 {
-        if ok().await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("timed out: {what}");
-}
-
 type Layout = (i32, std::collections::HashMap<String, OwnedValue>, Vec<OwnedValue>);
 
 /// Menu entries as (id, label); separators have no label.
@@ -78,32 +61,12 @@ async fn menu(c: &zbus::Connection, icon: &str) -> Vec<(i32, String)> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn icon_follows_recording_and_settings() {
-    let bus = Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--print-address"])
-        .stdout(Stdio::piped())
-        .spawn();
-    let Ok(mut bus) = bus.map(Killed) else {
-        eprintln!("skipped: dbus-daemon is not installed");
-        return;
-    };
-    let mut addr = String::new();
-    BufReader::new(bus.0.stdout.take().unwrap()).read_line(&mut addr).unwrap();
-    let addr = addr.trim();
+    let Some((_bus, addr)) = common::bus() else { return };
+    let addr = addr.as_str();
 
     // No panel yet, as at login.
     let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("qlip.sock");
-    let _daemon = Killed(
-        Command::new(env!("CARGO_BIN_EXE_qlipd"))
-            .arg("--no-wayland")
-            .args(["--config".as_ref(), dir.path().join("config.toml").as_os_str()])
-            .args(["--data-dir".as_ref(), dir.path().join("data").as_os_str()])
-            .args(["--socket".as_ref(), socket.as_os_str()])
-            .env("DBUS_SESSION_BUS_ADDRESS", addr)
-            .spawn()
-            .unwrap(),
-    );
-    eventually("qlipd starts", async || socket.exists()).await;
+    let (_daemon, socket) = common::qlipd(addr, dir.path()).await;
     let call = |m: &str, p: Json| -> Json { Client::connect_to(&socket).unwrap().call(m, p).unwrap() };
     let paused = || call(method::STATS, json!({}))["paused"].as_bool().unwrap();
     call(method::PAUSE, json!({}));

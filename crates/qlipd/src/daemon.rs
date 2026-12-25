@@ -761,6 +761,12 @@ impl Daemon {
                 self.reload_config().map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e))?;
                 self.config_result()
             }
+            method::SHORTCUT_GET => json(crate::shortcut::get().await?),
+            method::SHORTCUT_SET => {
+                // Next to paused.json, in the data directory.
+                let record = self.pause_file.lock().unwrap().as_ref().map(|p| p.with_file_name("shortcut.json"));
+                json(crate::shortcut::set(params(p)?, record).await?)
+            }
             method::UI_TOGGLE => json(UiResult { delivered: self.to_ui(DaemonEvent::UiToggle) }),
             method::UI_SHOW => json(UiResult { delivered: self.show_ui() }),
             other => Err(RpcError::new(RpcError::METHOD_NOT_FOUND, format!("unknown method {other:?}"))),

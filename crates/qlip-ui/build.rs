@@ -27,6 +27,7 @@ fn main() {
         QmlFile::from("qml/SettingsPage.qml"),
         QmlFile::from("qml/SettingsCard.qml"),
         QmlFile::from("qml/SettingRow.qml"),
+        QmlFile::from("qml/ShortcutField.qml"),
         QmlFile::from("qml/ScriptRow.qml"),
         QmlFile::from("qml/SectionHeader.qml"),
         QmlFile::from("qml/TagBar.qml"),

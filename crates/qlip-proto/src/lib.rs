@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+pub mod keys;
 mod client;
 pub use client::{Client, ClientError};
 
@@ -91,6 +92,10 @@ impl RpcError {
     pub const ACTION_FAILED: i64 = 3;
     /// The Klipper history could not be read.
     pub const IMPORT_FAILED: i64 = 4;
+    /// Another program uses this shortcut; `replace` takes it.
+    pub const SHORTCUT_TAKEN: i64 = 5;
+    /// The desktop has no shortcut service qlip can use.
+    pub const NO_SHORTCUTS: i64 = 6;
 
     pub fn new(code: i64, message: impl Into<String>) -> Self {
         Self { code, message: message.into() }
@@ -570,8 +575,28 @@ pub struct UiResult {
     pub delivered: u64,
 }
 
+/// The key that opens the popup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShortcutResult {
+    /// False if qlip cannot set shortcuts on this desktop.
+    pub supported: bool,
+    /// As text, see [`keys`]. More than one only if set outside qlip.
+    pub keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShortcutSetParams {
+    /// Such as `Meta+V`; empty removes the shortcut.
+    pub key: String,
+    /// Take the key from whatever uses it.
+    #[serde(default)]
+    pub replace: bool,
+}
+
 /// Method names.
 pub mod method {
+    pub const SHORTCUT_GET: &str = "shortcut.get";
+    pub const SHORTCUT_SET: &str = "shortcut.set";
     pub const LIST: &str = "list";
     pub const GET: &str = "get";
     pub const READ: &str = "read";

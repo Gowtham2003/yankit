@@ -66,9 +66,10 @@ Built-in actions are `builtin:open` (open a link or file with its default app),
 actions copy their result as a new entry, and are only listed when they would change
 the text. Add your own with `[[actions]]` (see Configuration).
 
-To open the popup with a shortcut, add a KDE custom shortcut
-(System Settings → Keyboard → Shortcuts → Add New → Command) that runs `qlip toggle`,
-for example on Meta+V.
+On KDE, set the key that opens the popup under *Settings → Shortcut*, or with
+`qlip shortcut Meta+V`. If another program has the key (Meta+V is Klipper's), qlip says so and
+takes it only with *Replace* or `--replace`; the other program gets it back when you change or
+remove qlip's shortcut. On other desktops, bind a key to `qlip toggle` in their settings.
 
 ### Popup keys
 

@@ -216,6 +216,17 @@ pub mod qobject {
         #[qinvokable]
         fn config_reload(self: Pin<&mut ClipModel>) -> QString;
 
+        /// The key that opens the popup, as a `ShortcutResult` JSON object or
+        /// `{"error": "..."}`.
+        #[qinvokable]
+        fn shortcut_get(self: &ClipModel) -> QString;
+        /// Set it (empty: remove it). Same result; `taken` is set with the
+        /// error if another program has the key.
+        #[qinvokable]
+        fn shortcut_set(self: &ClipModel, key: &QString, replace: bool) -> QString;
+        /// A Qt key event as text; empty for a modifier alone.
+        #[qinvokable]
+        fn key_text(self: &ClipModel, key: i32, modifiers: i32) -> QString;
         /// Loaded Lua scripts as a `ScriptsResult` JSON object
         /// (`{dir?, scripts}`), or `{"error": "..."}`.
         #[qinvokable]
@@ -255,7 +266,7 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    AddParams, AddRep, AddResult, NoteParams,
+    AddParams, AddRep, AddResult, NoteParams, ShortcutResult, ShortcutSetParams,
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin,
     PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, TagParams, TagsResult, Target,
@@ -1157,6 +1168,18 @@ impl qobject::ClipModel {
         config_reply(r)
     }
 
+    fn shortcut_get(&self) -> QString {
+        shortcut_reply(self.call(method::SHORTCUT_GET, serde_json::json!({})))
+    }
+
+    fn shortcut_set(&self, key: &QString, replace: bool) -> QString {
+        shortcut_reply(self.call(method::SHORTCUT_SET, ShortcutSetParams { key: key.to_string(), replace }))
+    }
+
+    fn key_text(&self, key: i32, modifiers: i32) -> QString {
+        QString::from(qlip_proto::keys::format(qlip_proto::keys::from_event(key, modifiers)).as_str())
+    }
+
     fn scripts(&self) -> QString {
         match self.call::<ScriptsResult>(method::SCRIPTS, serde_json::json!({})) {
             Ok(r) => json_qs(&r),
@@ -1211,6 +1234,14 @@ impl qobject::ClipModel {
 unsafe extern "C" {
     /// In blur.cpp.
     safe fn qlip_set_blur(on: bool, x: i32, y: i32, w: i32, h: i32, radius: i32) -> bool;
+}
+
+fn shortcut_reply(r: Result<ShortcutResult, ClientError>) -> QString {
+    json_qs(&match r {
+        Ok(r) => serde_json::to_value(r).unwrap_or_default(),
+        Err(ClientError::Rpc(e)) => serde_json::json!({ "error": e.message, "taken": e.code == qlip_proto::RpcError::SHORTCUT_TAKEN }),
+        Err(e) => serde_json::json!({ "error": e.to_string() }),
+    })
 }
 
 /// A `config.*` reply for QML: the `ConfigResult`, or `{"error": message}`.

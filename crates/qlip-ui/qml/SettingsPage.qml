@@ -498,6 +498,23 @@ Item {
                 }
             }
 
+            // ------------------------------------------------ shortcut
+            SettingsCard {
+                title: "Shortcut"
+
+                SettingRow {
+                    divider: false
+                    label: "Open the history with"
+                    description: shortcut.message !== "" ? shortcut.message
+                        : !shortcut.supported ? "Set a key that runs “qlip toggle” in your desktop's keyboard settings."
+                        : "Click, then press the keys. This takes effect at once."
+                    ShortcutField {
+                        id: shortcut
+                        clips: page.clips
+                    }
+                }
+            }
+
             // ------------------------------------------------ appearance
             SettingsCard {
                 title: "Appearance"
