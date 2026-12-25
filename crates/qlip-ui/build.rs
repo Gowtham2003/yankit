@@ -27,6 +27,8 @@ fn main() {
         QmlFile::from("qml/SettingsCard.qml"),
         QmlFile::from("qml/SettingRow.qml"),
         QmlFile::from("qml/ScriptRow.qml"),
+        QmlFile::from("qml/TagBar.qml"),
+        QmlFile::from("qml/TagEditor.qml"),
         QmlFile::from("qml/ToggleSwitch.qml"),
         QmlFile::from("qml/SegmentedControl.qml"),
         QmlFile::from("qml/InputField.qml"),

@@ -271,6 +271,19 @@ Window {
         report(clips.setPinnedIds(JSON.stringify(ids), pinned), (pinned ? "Pinned " : "Unpinned ") + n);
     }
 
+    // Tags of the selected entries (or else the current one).
+    function openTags() {
+        const ids = selectedCount > 0 ? selectedIds() : currentId !== null ? [currentId] : [];
+        if (ids.length === 0)
+            return;
+        tagEditor.visible = true;
+        tagEditor.open(ids);
+    }
+    function closeTags() {
+        tagEditor.visible = false;
+        list.forceActiveFocus();
+    }
+
     function copyCurrent() {
         // The bulk bar copies the single selected entry; keys copy the current one.
         const id = selectedCount === 1 ? selectedIds()[0] : currentId;
@@ -289,6 +302,12 @@ Window {
         if (clips.kindFilter === value)
             return;
         clips.kindFilter = value;
+        reloadView();
+    }
+    function setTagFilter(tag) {
+        if (clips.tagFilter === tag)
+            return;
+        clips.tagFilter = tag;
         reloadView();
     }
     function setOrigin(value) {
@@ -412,7 +431,7 @@ Window {
     }
 
     // ------------------------------------------------------------ shortcuts
-    readonly property bool modal: importDialog.visible || clearDialog.visible || leaveDialog.visible || settingsPage.modal
+    readonly property bool modal: importDialog.visible || clearDialog.visible || leaveDialog.visible || tagEditor.visible || settingsPage.modal
     readonly property bool onHistory: page === "history"
     readonly property bool listKeys: onHistory && !modal && !preview.editing && !search.activeFocus && !menuOpen && clips.connected
 
@@ -443,6 +462,11 @@ Window {
         sequence: "Ctrl+P"
         enabled: win.listKeys
         onActivated: win.togglePinCurrent()
+    }
+    Shortcut {
+        sequence: "Ctrl+T"
+        enabled: win.listKeys
+        onActivated: win.openTags()
     }
     Shortcut {
         sequence: "Ctrl+E"
@@ -573,7 +597,7 @@ Window {
                 anchors.right: parent.right
                 anchors.rightMargin: 20
                 anchors.verticalCenter: parent.verticalCenter
-                text: win.clips.connected ? win.count(win.clips.total) + (win.clips.total === 1 ? " entry" : " entries") + (search.text !== "" || win.clips.kindFilter !== "" || win.clips.originFilter !== "" ? " match" : "") : ""
+                text: win.clips.connected ? win.count(win.clips.total) + (win.clips.total === 1 ? " entry" : " entries") + (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? " match" : "") : ""
                 color: Theme.fgSurfaceVariant
                 font.pixelSize: 13
             }
@@ -711,11 +735,22 @@ Window {
             }
         }
 
+        TagBar {
+            id: tagBar
+            clips: win.clips
+            show: win.onHistory
+            anchors.top: chips.bottom
+            anchors.left: chips.left
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.margin
+            onPicked: tag => win.setTagFilter(tag)
+        }
+
         // ---------------------------------------------------------- main area
         Rectangle {
             id: listCard
             visible: win.onHistory
-            anchors.top: chips.bottom
+            anchors.top: tagBar.bottom
             anchors.topMargin: Theme.gap
             anchors.left: parent.left
             anchors.leftMargin: Theme.margin
@@ -828,6 +863,11 @@ Window {
                             text: "Unpin"
                             color: Theme.surfaceContainerHighest
                             onClicked: win.pinSelection(false)
+                        }
+                        TonalButton {
+                            text: "Tag…"
+                            color: Theme.surfaceContainerHighest
+                            onClicked: win.openTags()
                         }
                         TonalButton {
                             text: "Delete"
@@ -956,14 +996,14 @@ Window {
                     width: Math.min(parent.width - 48, 420)
                     ThemeIcon {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        icon: !win.clips.connected ? "warning" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.originFilter !== "" ? "search" : "empty")
+                        icon: !win.clips.connected ? "warning" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? "search" : "empty")
                         size: 48
                     }
                     Text {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
-                        text: !win.clips.connected ? "qlipd is not running" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.originFilter !== "" ? "No matches" : "Nothing copied yet")
+                        text: !win.clips.connected ? "qlipd is not running" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? "No matches" : "Nothing copied yet")
                         color: Theme.fgSurface
                         font.pixelSize: 18
                         font.weight: Font.Medium
@@ -985,7 +1025,7 @@ Window {
             id: preview
             visible: win.onHistory
             clips: win.clips
-            anchors.top: chips.bottom
+            anchors.top: tagBar.bottom
             anchors.topMargin: Theme.gap
             anchors.right: parent.right
             anchors.rightMargin: Theme.margin
@@ -1029,6 +1069,22 @@ Window {
             onRun: index => win.runAction(index)
             onDismissed: win.closeMenu()
             onFocusLost: win.menuOpen = false
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            visible: tagEditor.visible
+            z: 2
+            hoverEnabled: true
+            onClicked: win.closeTags()
+        }
+        TagEditor {
+            id: tagEditor
+            clips: win.clips
+            visible: false
+            x: listCard.x + listCard.width - width - 12
+            y: listCard.y + bulkBar.height + 16
+            onDismissed: win.closeTags()
         }
 
         // ---------------------------------------------------------- messages
@@ -1217,7 +1273,7 @@ Window {
             id: clearDialog
             title: "Clear clipboard history?"
             text: "This permanently deletes entries from qlip's history."
-            confirmText: win.clearKeepPinned ? "Clear unpinned" : "Clear everything"
+            confirmText: win.clearKeepPinned ? "Clear the rest" : "Clear everything"
             danger: true
             onAccepted: {
                 const keep = win.clearKeepPinned;
@@ -1225,7 +1281,7 @@ Window {
                 close();
                 win.clearSelection();
                 win.currentId = null;
-                win.report(ok, keep ? "Cleared the history (pinned entries kept)" : "Cleared the whole history");
+                win.report(ok, keep ? "Cleared the history (pinned and tagged entries kept)" : "Cleared the whole history");
                 list.forceActiveFocus();
             }
             onRejected: {
@@ -1235,8 +1291,8 @@ Window {
 
             Repeater {
                 model: [
-                    { keep: true, label: "Keep pinned entries", sub: "Delete everything except pinned entries" },
-                    { keep: false, label: "Delete everything", sub: "Pinned entries are deleted too" }
+                    { keep: true, label: "Keep pinned and tagged entries", sub: "Entries that only a script tagged are deleted" },
+                    { keep: false, label: "Delete everything", sub: "Pinned and tagged entries are deleted too" }
                 ]
                 Rectangle {
                     id: option

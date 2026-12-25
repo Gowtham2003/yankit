@@ -329,6 +329,30 @@ fn lua_scripts() {
 }
 
 #[test]
+fn tag_entries() {
+    let h = Harness::new(Config::default());
+    h.text("one");
+    h.text("two");
+    let mut watcher = h.client();
+    let _: serde_json::Value = watcher.call(method::SUBSCRIBE, json!({})).unwrap();
+    let mut c = h.client();
+    let all: ListResult = c.call(method::LIST, json!({})).unwrap();
+    let (two, one) = (all.items[0].id, all.items[1].id);
+    let r: CountResult = c.call(method::TAG, json!({ "ids": [one, two, 99], "tag": " #My Tag" })).unwrap();
+    assert_eq!(r.count, 2);
+    assert_eq!(watcher.next_notification().unwrap().params["entry"]["tags"], json!(["my-tag"]));
+    let _: CountResult = c.call(method::UNTAG, json!({ "ids": [two], "tag": "my-tag" })).unwrap();
+    assert!(c.call::<CountResult>(method::TAG, json!({ "ids": [one], "tag": "#" })).is_err());
+    let t: qlip_proto::TagsResult = c.call(method::TAGS, json!({})).unwrap();
+    assert_eq!(t.tags, [qlip_proto::TagInfo { name: "my-tag".into(), count: 1 }]);
+    // Editing keeps tags.
+    let e: EntrySummary = c.call(method::EDIT, json!({ "id": one, "text": "uno" })).unwrap();
+    assert_eq!(e.tags, ["my-tag"]);
+    let r: ListResult = c.call(method::LIST, json!({ "tag": "my-tag" })).unwrap();
+    assert_eq!(previews(&r), ["uno"]);
+}
+
+#[test]
 fn reload_starts_scripts_once() {
     let h = Harness::new(Config::default());
     let conf = tempfile::tempdir().unwrap();

@@ -28,8 +28,8 @@ async fn capture_hooks_change_and_drop() {
         ("b.lua", r#"qlip.on("capture", function(e) e.text = e.text .. "2" return e end)"#),
         ("c.txt", "not lua"),
     ]);
-    assert_eq!(e.capture(text(Kind::Text, "x")).await, Verdict::Replace("x12".into()), "in file order");
-    assert_eq!(e.capture(text(Kind::Text, "secret")).await, Verdict::Drop);
+    assert_eq!(e.capture(text(Kind::Text, "x")).await.0, Verdict::Replace("x12".into()), "in file order");
+    assert_eq!(e.capture(text(Kind::Text, "secret")).await.0, Verdict::Drop);
     assert_eq!(e.status().await.len(), 2);
 }
 
@@ -63,7 +63,7 @@ async fn a_broken_script_does_not_affect_others() {
         ("c.lua", "x = 1 qlip.on('capture', function(e) e.text = 'ok' end)"),
         ("d.lua", "assert(x == nil, 'globals are shared') qlip.action{ name = 'late', run = function() qlip.on('capture', print) end }"),
     ]);
-    assert_eq!(e.capture(text(Kind::Text, "x")).await, Verdict::Replace("ok".into()));
+    assert_eq!(e.capture(text(Kind::Text, "x")).await.0, Verdict::Replace("ok".into()));
     let s = e.status().await;
     assert!(s[0].error.as_ref().unwrap().contains("a.lua:1"), "{:?}", s[0]);
     assert!(s[1].error.as_ref().unwrap().contains("unknown event"));
@@ -94,7 +94,7 @@ async fn runaway_code_is_stopped() {
         ("e.lua", "qlip.on('capture', function(e) e.text = 'ok' end)"),
     ]);
     for _ in 0..MAX_STRIKES {
-        assert_eq!(e.capture(text(Kind::Text, "x")).await, Verdict::Replace("ok".into()));
+        assert_eq!(e.capture(text(Kind::Text, "x")).await.0, Verdict::Replace("ok".into()));
     }
     let s = e.status().await;
     for s in &s[..3] {
@@ -117,7 +117,7 @@ async fn a_hung_script_is_replaced() {
     ]);
     let start = Instant::now();
     let (x, y) = tokio::join!(e.capture(text(Kind::Text, "token")), e.capture(text(Kind::Text, "x")));
-    assert_eq!((x, y), (Verdict::Drop, Verdict::Keep), "other scripts' hooks still run");
+    assert_eq!((x.0, y.0), (Verdict::Drop, Verdict::Keep), "other scripts' hooks still run");
     assert!(start.elapsed() < HANG * 2, "{:?}", start.elapsed());
     let s = e.status().await;
     assert!(s[0].error.as_ref().unwrap().contains("did not stop"), "{:?}", s[0]);
@@ -136,8 +136,8 @@ async fn a_script_recovers_from_running_out_of_memory() {
              e.text = "ok"
            end)"#,
     )]);
-    assert_eq!(e.capture(text(Kind::Text, "big")).await, Verdict::Keep);
-    assert_eq!(e.capture(text(Kind::Text, "x")).await, Verdict::Replace("ok".into()));
+    assert_eq!(e.capture(text(Kind::Text, "big")).await.0, Verdict::Keep);
+    assert_eq!(e.capture(text(Kind::Text, "x")).await.0, Verdict::Replace("ok".into()));
     assert_eq!(e.status().await[0].error, None);
 }
 
@@ -160,7 +160,7 @@ async fn catches_the_timeout() {
         ("a.lua", "qlip.on('capture', function() while true do pcall(function() while true do end end) end end)"),
         ("b.lua", "qlip.on('capture', function(e) e.text = 'ok' end)"),
     ]);
-    assert_eq!(e.capture(text(Kind::Text, "x")).await, Verdict::Replace("ok".into()));
+    assert_eq!(e.capture(text(Kind::Text, "x")).await.0, Verdict::Replace("ok".into()));
     assert!(e.status().await[0].error.as_ref().unwrap().contains("did not stop"));
     tokio::time::sleep(Duration::from_millis(200)).await;
     let before = lua_cpu_ticks();
@@ -200,15 +200,16 @@ async fn examples_work() {
     let s = e.status().await;
     assert!(s.len() >= 4 && s.iter().all(|s| s.error.is_none()), "{s:?}");
     assert_eq!(
-        e.capture(text(Kind::Url, "https://a.org/?utm_source=x&b=1")).await,
+        e.capture(text(Kind::Url, "https://a.org/?utm_source=x&b=1")).await.0,
         Verdict::Replace("https://a.org/?b=1".into())
     );
-    assert_eq!(e.capture(text(Kind::Text, " ghp_abcDEF123\n")).await, Verdict::Drop);
-    assert_eq!(e.capture(text(Kind::Text, "about ghp_ tokens")).await, Verdict::Keep);
-    assert_eq!(e.capture(Entry { kind: Kind::Image, ..Entry::empty() }).await, Verdict::Keep);
+    assert_eq!(e.capture(text(Kind::Text, " ghp_abcDEF123\n")).await.0, Verdict::Drop);
+    assert_eq!(e.capture(text(Kind::Text, "about ghp_ tokens")).await.0, Verdict::Keep);
+    assert_eq!(e.capture(Entry { kind: Kind::Image, ..Entry::empty() }).await.0, Verdict::Keep);
     let json = text(Kind::Code, r#"{"b":1,"a":2}"#);
     assert_eq!(names(e.actions(json.clone()).await), ["Pretty-print JSON"]);
     assert_eq!(e.run("lua:json.lua:Pretty-print JSON", json).await, Ok(Some("{\n  \"b\": 1,\n  \"a\": 2\n}".into())));
+    assert_eq!(e.capture(text(Kind::Url, "https://www.github.com/a/b")).await.1, ["github"]);
     let url = text(Kind::Url, "https://kde.org/x");
     assert_eq!(
         e.run("lua:markdown-link.lua:Markdown link", url).await,
@@ -322,7 +323,7 @@ async fn events_and_timers() {
     let data = tempfile::tempdir().unwrap();
     let (asked, e) = recording(dir.path(), data.path(), &[]);
     e.activated(text(Kind::Text, "it"));
-    assert_eq!(e.capture(text(Kind::Text, "x")).await, Verdict::Keep);
+    assert_eq!(e.capture(text(Kind::Text, "x")).await.0, Verdict::Keep);
     assert_eq!(e.status().await[0].timers, 2);
     assert_eq!(copies(&asked), ["started", "used it"]);
     tokio::time::sleep(Duration::from_millis(3600)).await;
@@ -404,4 +405,31 @@ async fn page_title_example() {
     reply.send(Ok(Response::Http { status: 200, body: "<title>\n KDE &amp; you </title>".into() }));
     e.status().await;
     assert_eq!(copies(&asked), ["[KDE & you](https://kde.org)"]);
+}
+
+#[tokio::test]
+async fn tags_from_hooks_and_actions() {
+    let dir = script(
+        r##"
+        qlip.on("capture", function(e) e:tag("#Work Stuff") e:tag("work stuff") e:tag("b") end)
+        qlip.on("capture", function(e) if e.text == "bad" then e:tag("lost") e:tag("  ") end end)
+        qlip.on("activate", function(e) e:tag("used") end)
+        qlip.action { name = "tag", run = function(e) e:tag("old") e:tag("new") end }
+        "##,
+    );
+    let data = tempfile::tempdir().unwrap();
+    let (asked, e) = recording(dir.path(), data.path(), &[]);
+    assert_eq!(e.capture(text(Kind::Text, "x")).await, (Verdict::Keep, vec!["work-stuff".into(), "b".into()]));
+    // A failing hook changes nothing.
+    assert_eq!(e.capture(text(Kind::Text, "bad")).await.1, ["work-stuff", "b"]);
+    assert!(asked.lock().unwrap().is_empty(), "new entries have no id to tag");
+    let stored = Entry { id: Some(7), tags: vec!["old".into()], ..text(Kind::Text, "x") };
+    e.run("lua:a.lua:tag", stored.clone()).await.unwrap();
+    e.activated(stored);
+    e.status().await;
+    let tagged: Vec<_> = std::mem::take(&mut *asked.lock().unwrap())
+        .into_iter()
+        .map(|r| if let Request::Tag { id, tag } = r { (id, tag) } else { panic!() })
+        .collect();
+    assert_eq!(tagged, [(7, "new".to_owned()), (7, "used".to_owned())]);
 }

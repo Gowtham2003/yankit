@@ -138,9 +138,30 @@ pub(crate) fn install(lua: &Lua, registry: &Rc<Registry>) -> mlua::Result<()> {
             })
         })?,
     )?;
+    let reg = Rc::clone(registry);
+    methods.set(
+        "tag",
+        lua.create_function(move |_, (e, name): (Table, String)| {
+            let name = tag_name(&name)?;
+            let tags: Table = e.raw_get("tags")?;
+            if tags.sequence_values::<String>().flatten().any(|t| t == name) {
+                return Ok(());
+            }
+            tags.raw_push(name.as_str())?;
+            // In capture hooks, `e.tags` is stored with the entry.
+            if let (Mode::Action | Mode::Background, Some(id)) = (reg.mode.get(), e.raw_get("id")?) {
+                (reg.host)(Request::Tag { id, tag: name });
+            }
+            Ok(())
+        })?,
+    )?;
     let meta = lua.create_table()?;
     meta.set("__index", methods)?;
     lua.set_named_registry_value("qlip.entry", meta)
+}
+
+pub(crate) fn tag_name(name: &str) -> mlua::Result<String> {
+    qlip_proto::normalize_tag(name).ok_or_else(|| mlua::Error::runtime("a tag needs 1 to 40 characters"))
 }
 
 fn loading(reg: &Registry, what: &str) -> mlua::Result<()> {
@@ -157,6 +178,7 @@ pub(crate) fn entry(lua: &Lua, e: &Entry) -> mlua::Result<Table> {
     t.raw_set("source_url", e.source_url.as_deref())?;
     t.raw_set("created_at", e.created_at)?;
     t.raw_set("pinned", e.pinned)?;
+    t.raw_set("tags", e.tags.clone())?;
     let meta: Table = lua.named_registry_value("qlip.entry")?;
     t.set_metatable(Some(meta))?;
     Ok(t)

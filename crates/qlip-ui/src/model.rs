@@ -37,6 +37,8 @@ pub mod qobject {
         #[qproperty(QString, op_error)]
         /// "" (any), "clipboard" or "primary" (mouse selections).
         #[qproperty(QString, origin_filter)]
+        /// Only entries with this tag ("": any).
+        #[qproperty(QString, tag_filter)]
         /// Started as the manager window (`--manager`): not a `qlip toggle` target.
         #[qproperty(bool, manager)]
         /// Whether qlipd's recording is paused (kept current by events).
@@ -139,6 +141,17 @@ pub mod qobject {
         /// Pin (or unpin) every entry in the JSON array `ids`.
         #[qinvokable]
         fn set_pinned_ids(self: Pin<&mut ClipModel>, ids: &QString, pinned: bool) -> bool;
+        /// All tags as a JSON array of `{name, count}`, most used first.
+        #[qinvokable]
+        fn tags(self: &ClipModel) -> QString;
+        /// Tags of the loaded entries in the JSON array `ids`, as a JSON
+        /// object: tag -> how many of them have it.
+        #[qinvokable]
+        fn tags_of(self: &ClipModel, ids: &QString) -> QString;
+        /// Add or remove a tag of every entry in the JSON array `ids`. Returns
+        /// the tag as stored, or empty on failure, with the message in `op_error`.
+        #[qinvokable]
+        fn set_tag(self: Pin<&mut ClipModel>, ids: &QString, tag: &QString, on: bool) -> QString;
         /// qlipd's `stats` as a JSON object ("{}" if unavailable); also
         /// refreshes `paused`.
         #[qinvokable]
@@ -211,10 +224,10 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, EditParams, Entry,
+    ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Notification, Origin,
-    PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, Target,
-    method,
+    PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, TagParams, TagsResult, Target,
+    method, normalize_tag,
 };
 
 const PAGE: u32 = 200;
@@ -235,6 +248,7 @@ mod role {
     pub const ORIGIN: i32 = 0x109;
     pub const CREATED: i32 = 0x10a;
     pub const LAST_USED: i32 = 0x10b;
+    pub const TAGS: i32 = 0x10c;
 }
 
 pub struct ClipModelRust {
@@ -246,6 +260,7 @@ pub struct ClipModelRust {
     start_visible: bool,
     op_error: QString,
     origin_filter: QString,
+    tag_filter: QString,
     manager: bool,
     paused: bool,
     start_settings: bool,
@@ -272,6 +287,7 @@ impl Default for ClipModelRust {
             start_visible: std::env::args().any(|a| a == "--show"),
             op_error: QString::default(),
             origin_filter: QString::default(),
+            tag_filter: QString::default(),
             manager: std::env::args().any(|a| a == "--manager" || a == "--settings"),
             paused: false,
             start_settings: std::env::args().any(|a| a == "--settings"),
@@ -314,7 +330,12 @@ impl ClipModelRust {
             kinds: Kind::parse(&filter).into_iter().collect(),
             pinned: (filter == "pinned").then_some(true),
             origin: self.origin(),
+            tag: self.tag(),
         }
+    }
+
+    fn tag(&self) -> Option<String> {
+        Some(self.tag_filter.to_string()).filter(|t| !t.is_empty())
     }
 
     fn origin(&self) -> Option<Origin> {
@@ -333,11 +354,20 @@ impl ClipModelRust {
         if self.origin().is_some_and(|o| o != e.origin) {
             return false;
         }
+        if self.tag().is_some_and(|t| !e.tags.contains(&t)) {
+            return false;
+        }
         match self.kind_filter.to_string().as_str() {
             "" => true,
             "pinned" => e.pinned,
             k => Kind::parse(k) == Some(e.kind),
         }
+    }
+
+    /// Whether `e`, a row of this view, lost the pin or tag the view asks for.
+    /// (Search results stay until the next search.)
+    fn left_view(&self, e: &EntrySummary) -> bool {
+        (self.kind_filter.to_string() == "pinned" && !e.pinned) || self.tag().is_some_and(|t| !e.tags.contains(&t))
     }
 
     fn row_of(&self, id: i64) -> Option<usize> {
@@ -409,6 +439,7 @@ impl qobject::ClipModel {
                 Origin::Primary => "primary",
             }),
             role::CREATED => QVariant::from(&(e.created_at as f64)),
+            role::TAGS => qs(&e.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ")),
             role::LAST_USED => QVariant::from(&(e.last_used_at as f64)),
             _ => QVariant::default(),
         }
@@ -429,6 +460,7 @@ impl qobject::ClipModel {
             (role::ORIGIN, "origin"),
             (role::CREATED, "createdMs"),
             (role::LAST_USED, "lastUsedMs"),
+            (role::TAGS, "tagText"),
         ] {
             roles.insert(id, QByteArray::from(name));
         }
@@ -689,13 +721,17 @@ impl qobject::ClipModel {
                 if moved_up && belongs && row > 0 {
                     self.as_mut().remove_row(row);
                     self.as_mut().insert_top(entry);
-                } else if !belongs && self.kind_filter.to_string() == "pinned" && !entry.pinned {
-                    self.as_mut().remove_row(row);
+                } else if !belongs && self.left_view(&entry) {
+                    self.as_mut().remove_ids(&HashSet::from([entry.id]));
                 } else {
                     self.as_mut().rust_mut().get_mut().items[row] = entry;
                     let idx = self.index(row as i32, 0, &QModelIndex::default());
                     self.as_mut().data_changed(&idx, &idx, &QVector::<i32>::default());
                 }
+            }
+            // Pinned or tagged just now: only a reload knows its place.
+            None if belongs && !is_new && self.items.first().is_some_and(|top| entry.last_used_at < top.last_used_at) => {
+                self.as_mut().reload();
             }
             None if belongs => {
                 // An updated entry that was not loaded yet also moved to the top
@@ -826,6 +862,29 @@ impl qobject::ClipModel {
             r => r,
         };
         self.op_result(r).is_some()
+    }
+
+    fn tags(&self) -> QString {
+        json_qs(&self.call::<TagsResult>(method::TAGS, serde_json::json!({})).unwrap_or_default().tags)
+    }
+
+    fn tags_of(&self, ids: &QString) -> QString {
+        let ids: HashSet<i64> = parse_ids(ids).into_iter().collect();
+        let mut counts = std::collections::BTreeMap::<&str, u32>::new();
+        for tag in self.items.iter().filter(|e| ids.contains(&e.id)).flat_map(|e| &e.tags) {
+            *counts.entry(tag).or_default() += 1;
+        }
+        json_qs(&counts)
+    }
+
+    fn set_tag(self: Pin<&mut Self>, ids: &QString, tag: &QString, on: bool) -> QString {
+        let tag = tag.to_string();
+        let m = if on { method::TAG } else { method::UNTAG };
+        let r = self.call::<CountResult>(m, TagParams { ids: parse_ids(ids), tag: tag.clone() });
+        match self.op_result(r) {
+            Some(_) => QString::from(normalize_tag(&tag).unwrap_or_default().as_str()),
+            None => QString::default(),
+        }
     }
 
     fn stats(mut self: Pin<&mut Self>) -> QString {

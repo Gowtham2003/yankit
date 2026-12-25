@@ -16,7 +16,7 @@ use regex::Regex;
 use crate::host::{Host, Reply, Request, Response};
 use crate::kv::Kv;
 use crate::{
-    CAPTURE_BUDGET, Capability, Entry, Job, MATCH_BUDGET, MAX_STRIKES, MEMORY_LIMIT, Options, RUN_BUDGET, Running, Verdict,
+    CAPTURE_BUDGET, Capability, Entry, Job, MATCH_BUDGET, MAX_STRIKES, MEMORY_LIMIT, Options, RUN_BUDGET, Running,
     api, script_error,
 };
 
@@ -320,20 +320,17 @@ impl Script {
 
     /// Run the capture hooks in order. A failing hook is skipped for this
     /// entry; too many failures in a row turn this script's hooks off.
-    pub fn capture(&mut self, e: &Entry) -> Verdict {
-        let Some(lua) = self.lua.clone() else { return Verdict::Keep };
+    pub fn capture(&mut self, e: &mut Entry) -> bool {
+        let Some(lua) = self.lua.clone() else { return true };
         let hooks = self.registry.capture.borrow().clone();
-        let mut text = e.text.clone();
         let mut failed = None;
         for hook in &hooks {
-            let entry = Entry { text: text.clone(), ..e.clone() };
-            match self.limited(Mode::Looking, CAPTURE_BUDGET, || call_capture(&lua, hook, &entry)) {
-                Ok(Verdict::Keep) => {}
-                Ok(Verdict::Drop) => {
+            match self.limited(Mode::Looking, CAPTURE_BUDGET, || call_capture(&lua, hook, e)) {
+                Ok(Some((text, tags))) => (e.text, e.tags) = (text, tags),
+                Ok(None) => {
                     self.strikes = 0;
-                    return Verdict::Drop;
+                    return false;
                 }
-                Ok(Verdict::Replace(new)) => text = Some(new),
                 Err(err) => failed = Some(short(&err)),
             }
         }
@@ -348,10 +345,7 @@ impl Script {
                 }
             }
         }
-        match text {
-            Some(t) if e.text.as_ref() != Some(&t) => Verdict::Replace(t),
-            _ => Verdict::Keep,
-        }
+        true
     }
 
     fn action_id(&self, a: &Action) -> String {
@@ -406,13 +400,14 @@ impl Script {
     }
 }
 
-fn call_capture(lua: &Lua, hook: &Function, e: &Entry) -> mlua::Result<Verdict> {
+/// The entry's text and tags after `hook`, or `None` to drop it.
+fn call_capture(lua: &Lua, hook: &Function, e: &Entry) -> mlua::Result<Option<(Option<String>, Vec<String>)>> {
     let table = api::entry(lua, e)?;
     let returned: Value = hook.call(&table)?;
     let changed: Table = match returned {
         Value::Nil => table, // changes to `e` count without `return e` too
         Value::Table(t) => t,
-        v if api::is_drop(&v) => return Ok(Verdict::Drop),
+        v if api::is_drop(&v) => return Ok(None),
         v => {
             return Err(mlua::Error::runtime(format!(
                 "a capture hook must return the entry, qlip.DROP or nothing, not a {}",
@@ -420,16 +415,15 @@ fn call_capture(lua: &Lua, hook: &Function, e: &Entry) -> mlua::Result<Verdict> 
             )));
         }
     };
-    let text: Option<String> = changed.raw_get("text")?;
-    Ok(match text {
-        Some(t) if e.text.as_ref() != Some(&t) => {
-            if matches!(e.kind, Kind::Image | Kind::Files) {
-                return Err(mlua::Error::runtime(format!("the text of {} entries cannot be changed", e.kind.as_str())));
-            }
-            Verdict::Replace(t)
-        }
-        _ => Verdict::Keep,
-    })
+    let text = changed.raw_get::<Option<String>>("text")?.or_else(|| e.text.clone());
+    if text != e.text && matches!(e.kind, Kind::Image | Kind::Files) {
+        return Err(mlua::Error::runtime(format!("the text of {} entries cannot be changed", e.kind.as_str())));
+    }
+    let tags = match changed.raw_get::<Option<Vec<String>>>("tags")? {
+        Some(list) => list.iter().map(|t| api::tag_name(t)).collect::<mlua::Result<_>>()?,
+        None => e.tags.clone(),
+    };
+    Ok(Some((text, tags)))
 }
 
 /// A Lua error without its traceback.

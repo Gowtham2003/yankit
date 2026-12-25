@@ -211,6 +211,9 @@ pub struct EntrySummary {
     pub use_count: i64,
     pub pinned: bool,
     pub size_bytes: i64,
+    /// Sorted; see [`normalize_tag`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// A full entry, as returned by `get`.
@@ -238,6 +241,7 @@ pub struct ListParams {
     #[serde(default = "default_limit")]
     pub limit: u32,
     /// Case-insensitive substring search; whitespace-separated terms are ANDed.
+    /// `#word` also finds entries with a tag that starts with `word`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
     /// Restrict to these kinds (empty = all).
@@ -249,6 +253,9 @@ pub struct ListParams {
     /// Only entries from this origin (e.g. `clipboard` hides mouse selections).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// Only entries with this tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -265,6 +272,34 @@ pub struct IdParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdsParams {
     pub ids: Vec<i64>,
+}
+
+/// `tag` / `untag`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagParams {
+    pub ids: Vec<i64>,
+    pub tag: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TagInfo {
+    pub name: String,
+    /// How many entries have it.
+    pub count: u64,
+}
+
+/// `tags` result, most used first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TagsResult {
+    pub tags: Vec<TagInfo>,
+}
+
+/// The stored form of a tag: lower case, without `#`, spaces as `-`.
+/// `None` if nothing is left or it is too long.
+pub fn normalize_tag(tag: &str) -> Option<String> {
+    let t = tag.trim().trim_start_matches('#').to_lowercase();
+    let t = t.split_whitespace().collect::<Vec<_>>().join("-");
+    (!t.is_empty() && t.chars().count() <= 40 && !t.contains(char::is_control)).then_some(t)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -461,6 +496,9 @@ pub mod method {
     pub const ACTIVATE: &str = "activate";
     pub const PIN: &str = "pin";
     pub const UNPIN: &str = "unpin";
+    pub const TAG: &str = "tag";
+    pub const UNTAG: &str = "untag";
+    pub const TAGS: &str = "tags";
     pub const DELETE: &str = "delete";
     pub const CLEAR: &str = "clear";
     pub const STATS: &str = "stats";

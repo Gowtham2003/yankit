@@ -47,15 +47,41 @@ Item {
         }
         if (actionList.length === 0 && clips.opError !== "")
             errorText = clips.opError;
-        // Open below the selected row, or above it when there is no room.
-        const r = list.currentItem.mapToItem(card, 0, 0);
-        const h = menu.wantedHeight;
-        const below = r.y + list.currentItem.height + 4;
-        const bottom = list.y + list.height;
-        menu.y = below + h <= bottom ? below : Math.max(list.y, r.y - h - 4);
-        menu.x = list.x + list.width - menu.width - 16;
+        place(menu, menu.wantedHeight);
         menuOpen = true;
         menu.open();
+    }
+
+    // Put `item` below the selected row, or above it when there is no room.
+    function place(item, h) {
+        const r = list.currentItem.mapToItem(card, 0, 0);
+        const below = r.y + list.currentItem.height + 4;
+        const bottom = list.y + list.height;
+        item.y = below + h <= bottom ? below : Math.max(list.y, r.y - h - 4);
+        item.x = list.x + list.width - item.width - 16;
+    }
+
+    // ---------------------------------------------------------- tags
+    property bool tagsOpen: false
+
+    function openTags() {
+        if (list.currentIndex < 0 || !list.currentItem || preview.editing)
+            return;
+        errorText = "";
+        tagsOpen = true;
+        tagEditor.open(JSON.parse(clips.idsBetween(list.currentIndex, list.currentIndex)));
+        place(tagEditor, 260); // it grows with its tags: leave room
+    }
+    function closeTags() {
+        tagsOpen = false;
+        focusSearch();
+    }
+    function setTagFilter(tag) {
+        if (clips.tagFilter === tag)
+            return;
+        clips.tagFilter = tag;
+        clips.reload();
+        list.currentIndex = clips.total > 0 ? 0 : -1;
     }
 
     function closeMenu() {
@@ -120,9 +146,12 @@ Item {
         armHover.restart();
         preview.reset(true);
         menuOpen = false;
+        tagsOpen = false;
         errorText = "";
         search.text = "";
         clips.query = "";
+        clips.tagFilter = "";
+        tagBar.refresh();
         clips.reload();
         list.currentIndex = clips.total > 0 ? 0 : -1;
         list.positionViewAtBeginning();
@@ -324,6 +353,8 @@ Item {
                         } else {
                             preview.toggleQr();
                         }
+                    } else if (ctrl && event.key === Qt.Key_T) {
+                        panel.openTags();
                     } else if (ctrl && event.key === Qt.Key_P) {
                         panel.clips.togglePin(list.currentIndex);
                     } else if (event.key === Qt.Key_Delete && search.cursorPosition === search.text.length) {
@@ -404,10 +435,23 @@ Item {
             }
         }
 
+        TagBar {
+            id: tagBar
+            clips: panel.clips
+            anchors.top: chips.bottom
+            anchors.left: chips.left
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.margin
+            onPicked: tag => {
+                panel.setTagFilter(tag);
+                panel.focusSearch();
+            }
+        }
+
         // ---------------------------------------------------------- list
         ListView {
             id: list
-            anchors.top: chips.bottom
+            anchors.top: tagBar.bottom
             anchors.topMargin: Theme.gap
             anchors.bottom: hints.top
             anchors.bottomMargin: 8
@@ -452,7 +496,7 @@ Item {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: !panel.clips.connected ? "Can't reach qlipd" : (search.text !== "" || panel.clips.kindFilter !== "" ? "No matches" : "Nothing copied yet")
+                    text: !panel.clips.connected ? "Can't reach qlipd" : (search.text !== "" || panel.clips.kindFilter !== "" || panel.clips.tagFilter !== "" ? "No matches" : "Nothing copied yet")
                     color: Theme.fgSurface
                     font.pixelSize: 16
                     font.weight: Font.Medium
@@ -472,7 +516,7 @@ Item {
         PreviewPane {
             id: preview
             clips: panel.clips
-            anchors.top: chips.bottom
+            anchors.top: tagBar.bottom
             anchors.topMargin: Theme.gap
             anchors.bottom: hints.top
             anchors.bottomMargin: 8
@@ -513,6 +557,21 @@ Item {
             onFocusLost: panel.menuOpen = false
         }
 
+        // ---------------------------------------------------------- tag editor
+        MouseArea {
+            anchors.fill: parent
+            visible: panel.tagsOpen
+            z: 2
+            hoverEnabled: true
+            onClicked: panel.closeTags()
+        }
+        TagEditor {
+            id: tagEditor
+            clips: panel.clips
+            visible: panel.tagsOpen
+            onDismissed: panel.closeTags()
+        }
+
         // ---------------------------------------------------------- key hints
         // A failed action shows here until the next key press.
         Rectangle {
@@ -542,8 +601,9 @@ Item {
             visible: panel.errorText === ""
             hints: preview.editing ? [["Ctrl+S", "save"], ["Esc", "cancel"]]
                 : panel.menuOpen ? [["updown", "choose"], ["enter", "run"], ["Esc", "back"]]
-                : panel.previewShown ? [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["shift enter", "to selection"], ["Esc", "close"]]
-                : [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+1–9", "quick copy"], ["shift enter", "to selection"]]
+                : panel.tagsOpen ? [["enter", "add"], ["Esc", "done"]]
+                : panel.previewShown ? [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["shift enter", "to selection"], ["Esc", "close"]]
+                : [["enter", "copy"], ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+1–9", "quick copy"], ["shift enter", "to selection"]]
         }
     }
 }

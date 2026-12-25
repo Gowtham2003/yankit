@@ -14,6 +14,8 @@ pub enum Request {
     StatusChanged,
     /// Save this text as a new entry and copy it.
     Copy(String),
+    /// Tag a stored entry.
+    Tag { id: i64, tag: String },
     /// Show a desktop notification.
     Notify { title: String, body: String },
     /// Run a program (capability `exec`). Without `reply` nobody reads its output.

@@ -37,7 +37,9 @@ qlip pick            # choose with fzf (or $QLIP_PICKER; it can call "$QLIP_BIN"
 qlip copy 42         # put entry 42 back on the clipboard
 qlip get 42          # print it
 qlip pin 42 43 / qlip unpin 42   # pinned entries survive `clear` and history limits
-qlip delete 42 / qlip clear   # clear keeps pinned entries (--all removes them too)
+qlip tag work 42 43 / qlip untag work 42   # tagged entries are kept too
+qlip tags / qlip list --tag work
+qlip delete 42 / qlip clear   # clear keeps pinned entries and ones you tagged (--all removes them too)
 qlip edit 42         # change the text in $VISUAL/$EDITOR
 qlip edit 42 --text 'new text'   # or set it directly; `--text -` reads stdin
 qlip actions 42      # actions that apply to entry 42 (ID and name)
@@ -73,6 +75,7 @@ for example on Meta+V.
 | Ctrl+1…9 | copy item 1…9 |
 | Tab / Shift+Tab, Alt+1…8 | switch filter (All, Text, Links, Code, Images, Files, Colors, Pinned) |
 | Ctrl+P | pin / unpin |
+| Ctrl+T | add or remove tags; type `#work` in the search to find them |
 | Del (at the end of the search text) | delete entry |
 | Esc | clear the search, then close |
 
@@ -243,7 +246,8 @@ qlip.action {
 
 | | |
 |---|---|
-| Entry fields | `id` (nil in capture hooks), `kind`, `text`, `mimes`, `source_url`, `created_at` (ms), `pinned` |
+| Entry fields | `id` (nil in capture hooks), `kind`, `text`, `mimes`, `source_url`, `created_at` (ms), `pinned`, `tags` |
+| `e:tag(name)` | tag the entry. Tags added in capture hooks do not protect it from history limits and `clear`; other tags do |
 | `e:looks_like(what)` | `"json"`, `"url"`, `"email"`, `"path"` or `"color"` |
 | `qlip.action` fields | `name`, `run`, and optionally `match` and `kinds` (such as `{"image"}`) |
 | `qlip.set_clipboard(text)` | save `text` as a new entry and copy it (not in capture hooks) |

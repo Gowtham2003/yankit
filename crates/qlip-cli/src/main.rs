@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use qlip_proto::{
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PausedResult, ReadParams, ReadResult,
-    RunActionParams, RunActionResult, ScriptsResult, Stats, Target, UiResult, method,
+    RunActionParams, RunActionResult, ScriptsResult, Stats, TagParams, TagsResult, Target, UiResult, method,
 };
 use serde_json::json;
 
@@ -36,6 +36,9 @@ enum Cmd {
         /// Only pinned entries.
         #[arg(short, long)]
         pinned: bool,
+        /// Only entries with this tag.
+        #[arg(short, long)]
+        tag: Option<String>,
         #[command(flatten)]
         origin: OriginArgs,
         #[arg(long)]
@@ -78,12 +81,26 @@ enum Cmd {
         #[arg(required = true)]
         ids: Vec<i64>,
     },
+    /// Tag entries: tagged entries survive `clear` and history limits.
+    Tag {
+        tag: String,
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
+    /// Remove a tag from entries.
+    Untag {
+        tag: String,
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
+    /// List all tags and how many entries have them.
+    Tags,
     /// Delete entries.
     Delete {
         #[arg(required = true)]
         ids: Vec<i64>,
     },
-    /// Delete history (pinned entries are kept unless --all).
+    /// Delete history (pinned entries and ones you tagged are kept unless --all).
     Clear {
         #[arg(long)]
         all: bool,
@@ -236,7 +253,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
     }
     let mut c = Client::connect()?;
     match cmd {
-        Cmd::List { query, limit, offset, kind, pinned, origin, json } => {
+        Cmd::List { query, limit, offset, kind, pinned, tag, origin, json } => {
             let params = ListParams {
                 offset,
                 limit,
@@ -244,6 +261,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 kinds: kind,
                 pinned: pinned.then_some(true),
                 origin: origin.origin(),
+                tag: tag.map(|t| qlip_proto::normalize_tag(&t).ok_or("not a valid tag")).transpose()?,
             };
             let res: ListResult = c.call(method::LIST, &params)?;
             if json {
@@ -298,6 +316,19 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             let r: CountResult = c.call(m, IdsParams { ids: ids.clone() })?;
             if (r.count as usize) < ids.len() {
                 eprintln!("{} of {} entries exist", r.count, ids.len());
+            }
+        }
+        Cmd::Tag { ref tag, ref ids } | Cmd::Untag { ref tag, ref ids } => {
+            let m = if matches!(cmd, Cmd::Tag { .. }) { method::TAG } else { method::UNTAG };
+            let r: CountResult = c.call(m, TagParams { ids: ids.clone(), tag: tag.clone() })?;
+            if (r.count as usize) < ids.len() {
+                eprintln!("{} of {} entries exist", r.count, ids.len());
+            }
+        }
+        Cmd::Tags => {
+            let r: TagsResult = c.call(method::TAGS, json!({}))?;
+            for t in r.tags {
+                println!("{}\t{}", t.name, t.count);
             }
         }
         Cmd::Delete { ids } => {

@@ -82,6 +82,7 @@ pub struct Entry {
     pub source_url: Option<String>,
     pub created_at: i64,
     pub pinned: bool,
+    pub tags: Vec<String>,
 }
 
 /// What the capture hooks decided.
@@ -94,7 +95,7 @@ pub enum Verdict {
 }
 
 enum Job {
-    Capture(Arc<Entry>, oneshot::Sender<Verdict>),
+    Capture(Arc<Entry>, oneshot::Sender<(Verdict, Vec<String>)>),
     Actions(Arc<Entry>, oneshot::Sender<Vec<ActionInfo>>),
     /// Run an action by ID; the reply is the text it copied, if any.
     Run(String, Arc<Entry>, oneshot::Sender<Result<Option<String>, String>>),
@@ -151,9 +152,10 @@ impl Engine {
     }
 
     /// Pass a new capture through every script's hooks.
-    pub async fn capture(&self, e: Entry) -> Verdict {
+    /// Also returns the tags the hooks added.
+    pub async fn capture(&self, e: Entry) -> (Verdict, Vec<String>) {
         let e = Arc::new(e);
-        self.call(|tx| Job::Capture(Arc::clone(&e), tx)).await.unwrap_or(Verdict::Keep)
+        self.call(|tx| Job::Capture(Arc::clone(&e), tx)).await.unwrap_or((Verdict::Keep, Vec::new()))
     }
 
     /// The scripts' actions that apply to `e`.
@@ -249,7 +251,7 @@ impl Entry {
             mimes: Vec::new(),
             source_url: None,
             created_at: 0,
-            pinned: false,
+            pinned: false, tags: Vec::new(),
         }
     }
 }
@@ -343,23 +345,15 @@ fn work(
                 }
             }
             Job::Capture(e, reply) => {
-                let mut verdict = Verdict::Keep;
                 let mut entry = Entry::clone(&e);
-                for s in &mut scripts {
-                    match s.capture(&entry) {
-                        Verdict::Keep => {}
-                        Verdict::Drop => {
-                            verdict = Verdict::Drop;
-                            break;
-                        }
-                        Verdict::Replace(text) => {
-                            entry.text = Some(text.clone());
-                            verdict = Verdict::Replace(text);
-                        }
-                    }
-                }
+                let keep = scripts.iter_mut().all(|s| s.capture(&mut entry));
                 publish(&scripts);
-                let _ = reply.send(verdict);
+                let verdict = match entry.text {
+                    _ if !keep => Verdict::Drop,
+                    Some(t) if e.text.as_ref() != Some(&t) => Verdict::Replace(t),
+                    _ => Verdict::Keep,
+                };
+                let _ = reply.send((verdict, entry.tags));
             }
             Job::Actions(e, reply) => {
                 let _ = reply.send(scripts.iter().flat_map(|s| s.actions(&e)).collect());

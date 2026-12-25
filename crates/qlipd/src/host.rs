@@ -13,7 +13,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Start `r` in the background. `max` caps output and response bodies.
 pub fn perform(r: Request, max: usize) {
     match r {
-        Request::Copy(_) | Request::StatusChanged => unreachable!("handled by the daemon"),
+        Request::Copy(_) | Request::Tag { .. } | Request::StatusChanged => unreachable!("handled by the daemon"),
         Request::Notify { title, body } => {
             let mut cmd = Command::new("notify-send");
             // Bodies may contain markup; scripts pass plain text.

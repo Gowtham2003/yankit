@@ -17,6 +17,7 @@ Item {
     required property string origin
     required property var createdMs
     required property var lastUsedMs
+    required property string tagText
 
     // Column widths: {origin, size, uses, created, lastUsed, pin}.
     required property var cols
@@ -77,7 +78,7 @@ Item {
     Text {
         anchors.left: icon.right
         anchors.leftMargin: 12
-        anchors.right: meta.left
+        anchors.right: tags.left
         anchors.rightMargin: 12
         anchors.verticalCenter: parent.verticalCenter
         text: row.preview
@@ -87,6 +88,19 @@ Item {
         font.pixelSize: 13
         font.family: row.kind === "code" ? Theme.monoFamily : Qt.application.font.family
         color: row.fg
+    }
+
+    Text {
+        id: tags
+        anchors.right: meta.left
+        anchors.rightMargin: text !== "" ? 12 : 0
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.min(implicitWidth, 150)
+        text: row.tagText
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        color: row.selected ? Theme.fgSelected : Theme.primary
+        font.pixelSize: 12
     }
 
     Row {

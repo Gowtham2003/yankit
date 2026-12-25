@@ -13,6 +13,7 @@ Item {
     required property string sourceUrl
     required property string sizeText
     required property var uses
+    required property string tagText
 
     readonly property bool current: ListView.isCurrentItem
     signal hovered(point globalPos)
@@ -62,6 +63,16 @@ Item {
         anchors.rightMargin: 20
         anchors.verticalCenter: parent.verticalCenter
         spacing: 8
+        Text {
+            visible: row.tagText !== ""
+            width: Math.min(implicitWidth, 150)
+            text: row.tagText
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: row.current ? Theme.fgSelected : Theme.primary
+            font.pixelSize: 12
+            anchors.verticalCenter: parent.verticalCenter
+        }
         ThemeIcon {
             visible: row.pinned
             icon: "pinned"

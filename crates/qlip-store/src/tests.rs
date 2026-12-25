@@ -10,6 +10,7 @@ fn text_entry(text: &str) -> NewEntry {
         reps: vec![("text/plain;charset=utf-8".into(), text.as_bytes().to_vec())],
         source_url: None,
         origin: Origin::Clipboard,
+        tags: vec![],
     }
 }
 
@@ -95,6 +96,7 @@ fn large_reps_go_to_blobs_and_are_collected() {
     let (dir, mut s) = store();
     let big = vec![7u8; INLINE_LIMIT + 1];
     let entry = NewEntry {
+        tags: vec![],
         kind: Kind::Image,
         preview: "Image".into(),
         search_text: String::new(),
@@ -243,4 +245,80 @@ fn twenty_thousand_entries_are_fast() {
     // Generous bounds so debug builds on slow CI pass; see the bench numbers in the log.
     assert!(page_time.as_millis() < 200);
     assert!(search_time.as_millis() < 500);
+}
+
+fn ids(s: &Store, p: ListParams) -> Vec<i64> {
+    s.list(&ListParams { limit: 100, ..p }).unwrap().items.iter().map(|e| e.id).collect()
+}
+
+#[test]
+fn tags() {
+    let (_d, mut s) = store();
+    let mut add = |t: &str, at| s.insert(text_entry(t), at).unwrap().summary().id;
+    let (a, b, c) = (add("alpha", 1), add("#include <work.h>", 2), add("gamma", 3));
+    let done = s.set_tag(&[a, c, 999], "work", true).unwrap();
+    assert_eq!(done.iter().map(|e| e.id).collect::<Vec<_>>(), [a, c], "unknown ids are skipped");
+    s.set_tag(&[a], "50%_off", true).unwrap();
+    assert_eq!(s.get(a).unwrap().unwrap().summary.tags, ["50%_off", "work"]);
+    let tag = |n: &str, count| TagInfo { name: n.into(), count };
+    assert_eq!(s.tags().unwrap(), [tag("work", 2), tag("50%_off", 1)]);
+
+    let by_tag = |t: &str| ListParams { tag: Some(t.into()), ..Default::default() };
+    let search = |q: &str| ListParams { query: Some(q.into()), ..Default::default() };
+    assert_eq!(ids(&s, by_tag("work")), [c, a]);
+    assert_eq!(ids(&s, by_tag("wor")), [0; 0]);
+    assert_eq!(ids(&s, search("#WOR")), [c, a], "prefix, any case");
+    assert_eq!(ids(&s, search("#work alp")), [a]);
+    assert_eq!(ids(&s, search("#5%")), [0; 0], "wildcards are literal");
+    assert_eq!(ids(&s, search("#incl")), [b], "still finds text with a #");
+    assert_eq!(ids(&s, search("work")), [b], "tags need the #");
+
+    s.set_tag(&[a], "work", false).unwrap();
+    s.delete(&[c]).unwrap();
+    assert_eq!(s.tags().unwrap(), [tag("50%_off", 1)], "unused tags disappear");
+    s.copy_tags(a, b).unwrap();
+    assert_eq!(s.summary(b).unwrap().unwrap().tags, ["50%_off"]);
+}
+
+#[test]
+fn user_tags_protect_entries_and_script_tags_do_not() {
+    let all = Retention { max_entries: Some(0), max_total_bytes: Some(0), max_age_ms: Some(0) };
+    let fill = |s: &mut Store| {
+        let auto = |t: &str| NewEntry { tags: vec!["auto".into()], ..text_entry(t) };
+        let user = s.insert(text_entry("user"), 1).unwrap().summary().id;
+        s.set_tag(&[user], "keep", true).unwrap();
+        s.insert(auto("auto"), 2).unwrap();
+        let both = s.insert(auto("both"), 3).unwrap().summary().id;
+        s.set_tag(&[both], "auto", true).unwrap();
+        // Copying it again must not take the protection away.
+        let again = s.insert(auto("both"), 4).unwrap();
+        assert_eq!(again.summary().tags, ["auto"]);
+    };
+    let (_d, mut s) = store();
+    fill(&mut s);
+    assert_eq!(s.enforce_retention(&all, 100).unwrap().len(), 1);
+    assert_eq!(list(&s, None), ["both", "user"]);
+    let (_d, mut s) = store();
+    fill(&mut s);
+    s.clear(true).unwrap();
+    assert_eq!(list(&s, None), ["both", "user"]);
+    s.clear(false).unwrap();
+    assert!(list(&s, None).is_empty() && s.tags().unwrap().is_empty());
+}
+
+#[test]
+fn upgrades_version_1_without_changing_entries() {
+    let (d, mut s) = store();
+    s.insert(text_entry("old"), 1).unwrap();
+    let id = s.insert(text_entry("old pinned"), 2).unwrap().summary().id;
+    s.set_pinned(id, true).unwrap();
+    // What version 1 looked like: the same without the tags table.
+    s.conn.execute_batch("DROP TABLE entry_tags; PRAGMA user_version = 1;").unwrap();
+    drop(s);
+    let mut s = Store::open(d.path()).unwrap();
+    assert_eq!(list(&s, None), ["old pinned", "old"]);
+    assert!(s.summary(id).unwrap().unwrap().pinned);
+    assert_eq!(s.set_tag(&[id], "x", true).unwrap()[0].tags, ["x"]);
+    drop(s);
+    assert_eq!(Store::open(d.path()).unwrap().tags().unwrap().len(), 1);
 }

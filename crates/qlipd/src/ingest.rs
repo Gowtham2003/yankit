@@ -69,6 +69,7 @@ pub fn prepare(c: &Capture, cfg: &History) -> Result<NewEntry, Skip> {
         reps: reps.clone(),
         source_url: source_url.clone(),
         origin,
+        tags: Vec::new(),
     };
 
     // File lists first: file managers may also offer the paths as text.

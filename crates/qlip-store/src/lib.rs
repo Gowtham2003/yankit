@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use qlip_proto::{Entry, EntrySummary, Kind, ListParams, ListResult, Origin};
+use qlip_proto::{Entry, EntrySummary, Kind, ListParams, ListResult, Origin, TagInfo};
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
 
 /// Representations larger than this are stored as files under `blobs/`.
@@ -16,7 +16,13 @@ pub const INLINE_LIMIT: usize = 64 * 1024;
 /// At most this much text is indexed for search per entry.
 pub const SEARCH_TEXT_LIMIT: usize = 64 * 1024;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+/// Entries that limits and `clear` may delete: not pinned, and without tags
+/// from the user. Tags from capture hooks (`auto`) do not protect an entry, or
+/// a hook that tags every link would let the history grow without limit.
+const UNPROTECTED: &str =
+    "pinned = 0 AND NOT EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = entries.id AND t.auto = 0)";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -43,6 +49,8 @@ pub struct NewEntry {
     pub reps: Vec<(String, Vec<u8>)>,
     pub source_url: Option<String>,
     pub origin: Origin,
+    /// Normalized tags added by capture hooks.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,10 +97,14 @@ pub struct Store {
 }
 
 const SUMMARY_COLUMNS: &str =
-    "e.id, e.kind, e.preview, e.source_url, e.created_at, e.last_used_at, e.use_count, e.pinned, e.size_bytes, e.origin";
+    "e.id, e.kind, e.preview, e.source_url, e.created_at, e.last_used_at, e.use_count, e.pinned, e.size_bytes, e.origin,
+     (SELECT group_concat(t.tag, ' ') FROM entry_tags t WHERE t.entry_id = e.id)";
 
 fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
     let kind: String = row.get(1)?;
+    let tags: Option<String> = row.get(10)?;
+    let mut tags: Vec<String> = tags.iter().flat_map(|t| t.split_whitespace()).map(str::to_owned).collect();
+    tags.sort_unstable();
     Ok(EntrySummary {
         id: row.get(0)?,
         kind: Kind::parse(&kind).unwrap_or(Kind::Other),
@@ -104,6 +116,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         pinned: row.get(7)?,
         size_bytes: row.get(8)?,
         origin: origin_from(row.get(9)?),
+        tags,
     })
 }
 
@@ -182,6 +195,20 @@ impl Store {
                 COMMIT;",
             )?;
         }
+        if version < 2 {
+            self.conn.execute_batch(
+                "BEGIN;
+                CREATE TABLE entry_tags (
+                  entry_id   INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                  tag        TEXT    NOT NULL,
+                  auto       INTEGER NOT NULL DEFAULT 0,
+                  PRIMARY KEY (entry_id, tag)
+                ) WITHOUT ROWID;
+                CREATE INDEX entry_tags_tag ON entry_tags(tag, entry_id);
+                PRAGMA user_version = 2;
+                COMMIT;",
+            )?;
+        }
         Ok(())
     }
 
@@ -198,6 +225,7 @@ impl Store {
                  WHERE id = ?1",
                 params![id, now, origin_code(entry.origin)],
             )?;
+            add_auto_tags(&self.conn, id, &entry.tags)?;
             return Ok(InsertOutcome::Bumped(self.summary(id)?.expect("row exists")));
         }
 
@@ -238,6 +266,7 @@ impl Store {
         }
         let search = truncate_bytes(&entry.search_text, SEARCH_TEXT_LIMIT);
         tx.execute("INSERT INTO entries_fts (rowid, content) VALUES (?1, ?2)", params![id, search])?;
+        add_auto_tags(&tx, id, &entry.tags)?;
         tx.commit()?;
         Ok(InsertOutcome::Inserted(self.summary(id)?.expect("row exists")))
     }
@@ -280,6 +309,44 @@ impl Store {
         self.summary(id)
     }
 
+    /// Add or remove a (normalized) tag; returns the entries that exist.
+    pub fn set_tag(&mut self, ids: &[i64], tag: &str, on: bool) -> Result<Vec<EntrySummary>> {
+        let tx = self.conn.transaction()?;
+        for id in ids {
+            if on {
+                tx.execute(
+                    "INSERT INTO entry_tags (entry_id, tag) SELECT id, ?2 FROM entries WHERE id = ?1
+                     ON CONFLICT DO UPDATE SET auto = 0",
+                    params![id, tag],
+                )?;
+            } else {
+                tx.execute("DELETE FROM entry_tags WHERE entry_id = ?1 AND tag = ?2", params![id, tag])?;
+            }
+        }
+        tx.commit()?;
+        ids.iter().filter_map(|&id| self.summary(id).transpose()).collect()
+    }
+
+    /// Give entry `to` the tags of `from` as well.
+    pub fn copy_tags(&mut self, from: i64, to: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO entry_tags (entry_id, tag, auto) SELECT ?2, tag, auto FROM entry_tags WHERE entry_id = ?1
+             ON CONFLICT DO UPDATE SET auto = min(auto, excluded.auto)",
+            params![from, to],
+        )?;
+        Ok(())
+    }
+
+    /// All tags in use, most used first.
+    pub fn tags(&self) -> Result<Vec<TagInfo>> {
+        let mut stmt =
+            self.conn.prepare_cached("SELECT tag, count(*) FROM entry_tags GROUP BY tag ORDER BY count(*) DESC, tag")?;
+        let tags = stmt
+            .query_map([], |r| Ok(TagInfo { name: r.get(0)?, count: r.get::<_, i64>(1)? as u64 }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(tags)
+    }
+
     /// Delete entries; returns the ids that existed.
     pub fn delete(&mut self, ids: &[i64]) -> Result<Vec<i64>> {
         if ids.is_empty() {
@@ -320,35 +387,31 @@ impl Store {
         Ok(deleted)
     }
 
-    /// Delete everything (optionally keeping pinned entries).
+    /// Delete everything (optionally keeping entries that are pinned or were
+    /// tagged by the user).
     pub fn clear(&mut self, keep_pinned: bool) -> Result<Vec<i64>> {
-        let sql = if keep_pinned {
-            "SELECT id FROM entries WHERE pinned = 0"
-        } else {
-            "SELECT id FROM entries"
-        };
-        let ids = self.ids(sql, [])?;
+        let cond = if keep_pinned { UNPROTECTED } else { "1" };
+        let ids = self.ids(&format!("SELECT id FROM entries WHERE {cond}"), [])?;
         self.delete(&ids)
     }
 
-    /// Apply the retention policy; pinned entries are never removed.
+    /// Apply the retention policy; entries that are pinned or were tagged by
+    /// the user are never removed.
     pub fn enforce_retention(&mut self, r: &Retention, now: i64) -> Result<Vec<i64>> {
         let mut doomed: Vec<i64> = Vec::new();
         if let Some(age) = r.max_age_ms {
             doomed.extend(self.ids(
-                "SELECT id FROM entries WHERE pinned = 0 AND last_used_at < ?1",
+                &format!("SELECT id FROM entries WHERE {UNPROTECTED} AND last_used_at < ?1"),
                 params![now - age],
             )?);
         }
         if let Some(max) = r.max_entries {
-            let unpinned: i64 =
-                self.conn.query_row("SELECT count(*) FROM entries WHERE pinned = 0", [], |r| r.get(0))?;
-            let pinned: i64 = self.conn.query_row("SELECT count(*) FROM entries WHERE pinned = 1", [], |r| r.get(0))?;
-            let excess = (unpinned + pinned) - max as i64;
+            let count: i64 = self.conn.query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?;
+            let excess = count - max as i64;
             if excess > 0 {
                 doomed.extend(self.ids(
-                    "SELECT id FROM entries WHERE pinned = 0 ORDER BY last_used_at ASC, id ASC LIMIT ?1",
-                    params![excess.min(unpinned)],
+                    &format!("SELECT id FROM entries WHERE {UNPROTECTED} ORDER BY last_used_at ASC, id ASC LIMIT ?1"),
+                    params![excess],
                 )?);
             }
         }
@@ -357,9 +420,9 @@ impl Store {
                 self.conn.query_row("SELECT coalesce(sum(size_bytes), 0) FROM entries", [], |r| r.get(0))?;
             let mut over = total - max as i64;
             if over > 0 {
-                let mut stmt = self.conn.prepare(
-                    "SELECT id, size_bytes FROM entries WHERE pinned = 0 ORDER BY last_used_at ASC, id ASC",
-                )?;
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT id, size_bytes FROM entries WHERE {UNPROTECTED} ORDER BY last_used_at ASC, id ASC"
+                ))?;
                 let mut rows = stmt.query([])?;
                 while over > 0 {
                     let Some(row) = rows.next()? else { break };
@@ -468,8 +531,19 @@ impl Store {
         let mut args: Vec<Value> = Vec::new();
 
         if let Some(q) = p.query.as_deref() {
-            let (long, short): (Vec<&str>, Vec<&str>) =
-                q.split_whitespace().partition(|t| t.chars().count() >= 3);
+            let is_tag = |t: &&str| t.len() > 1 && t.starts_with('#');
+            let (tags, words): (Vec<&str>, Vec<&str>) = q.split_whitespace().partition(is_tag);
+            let (long, short): (Vec<&str>, Vec<&str>) = words.into_iter().partition(|t| t.chars().count() >= 3);
+            for t in tags {
+                // A tag, or text such as "#include" or a color.
+                conds.push(
+                    "(e.id IN (SELECT entry_id FROM entry_tags WHERE tag LIKE ? ESCAPE '\\')
+                      OR e.id IN (SELECT rowid FROM entries_fts WHERE content LIKE ? ESCAPE '\\'))"
+                        .into(),
+                );
+                args.push(Value::Text(format!("{}%", like_escape(&t[1..].to_lowercase()))));
+                args.push(Value::Text(format!("%{}%", like_escape(t))));
+            }
             if !long.is_empty() {
                 // Trigram MATCH: each term as a quoted phrase, implicitly ANDed.
                 let expr = long
@@ -485,8 +559,7 @@ impl Store {
                 conds.push(
                     "e.id IN (SELECT rowid FROM entries_fts WHERE content LIKE ? ESCAPE '\\')".into(),
                 );
-                let escaped = t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-                args.push(Value::Text(format!("%{escaped}%")));
+                args.push(Value::Text(format!("%{}%", like_escape(t))));
             }
         }
         if !p.kinds.is_empty() {
@@ -497,6 +570,10 @@ impl Store {
         if let Some(origin) = p.origin {
             conds.push("e.origin = ?".into());
             args.push(Value::Integer(origin_code(origin)));
+        }
+        if let Some(tag) = &p.tag {
+            conds.push("e.id IN (SELECT entry_id FROM entry_tags WHERE tag = ?)".into());
+            args.push(Value::Text(tag.clone()));
         }
         if let Some(pinned) = p.pinned {
             conds.push("e.pinned = ?".into());
@@ -569,6 +646,18 @@ impl Store {
         }
         Ok(hash)
     }
+}
+
+fn add_auto_tags(conn: &Connection, id: i64, tags: &[String]) -> Result<()> {
+    for tag in tags {
+        conn.execute("INSERT OR IGNORE INTO entry_tags (entry_id, tag, auto) VALUES (?1, ?2, 1)", params![id, tag])?;
+    }
+    Ok(())
+}
+
+/// Make LIKE's wildcards in `s` literal (with `ESCAPE '\\'`).
+fn like_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 
 fn truncate_bytes(s: &str, max: usize) -> &str {

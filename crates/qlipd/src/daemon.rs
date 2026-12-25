@@ -9,7 +9,7 @@ use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
 use qlip_proto::{
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
     ImportParams, ImportResult, Kind, ListParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
-    RunActionResult, ScriptsResult, Stats, Target, UiResult, method,
+    RunActionResult, ScriptsResult, Stats, Target, UiResult, method, TagParams, TagsResult,
 };
 use qlip_store::{InsertOutcome, RepData, Store};
 use qlip_wayland::{Capture, Event, IgnoreReason, Representation, Selection};
@@ -194,6 +194,11 @@ impl Daemon {
                         tracing::warn!("cannot copy a script's text: {}", e.message);
                     }
                 }
+                Request::Tag { id, tag } => {
+                    if let Err(e) = self.set_tag(vec![id], &tag, true).await {
+                        tracing::warn!("cannot add a script's tag: {}", e.message);
+                    }
+                }
                 Request::StatusChanged => self.emit(DaemonEvent::ScriptsChanged),
                 other => crate::host::perform(other, self.settings().cfg.history.max_text_size as usize),
             }
@@ -361,7 +366,9 @@ impl Daemon {
             }
         };
         if let Some(scripts) = self.scripts() {
-            match scripts.capture(script_entry(&entry)).await {
+            let (verdict, tags) = scripts.capture(script_entry(&entry)).await;
+            entry.tags = tags;
+            match verdict {
                 Verdict::Keep => {}
                 Verdict::Drop => {
                     tracing::debug!("a script dropped the capture");
@@ -371,7 +378,7 @@ impl Daemon {
                 Verdict::Replace(text) => {
                     let new = synthetic_capture(vec![("text/plain;charset=utf-8".to_owned(), text.into_bytes())]);
                     entry = match ingest::prepare(&new, &st.cfg.history) {
-                        Ok(e) => qlip_store::NewEntry { source_url: entry.source_url, origin: entry.origin, ..e },
+                        Ok(e) => qlip_store::NewEntry { source_url: entry.source_url, origin: entry.origin, tags: entry.tags, ..e },
                         Err(skip) => {
                             tracing::debug!(?skip, "text changed by a script not stored");
                             return;
@@ -412,6 +419,7 @@ impl Daemon {
                     && o.origin == qlip_proto::Origin::Primary
                     && o.use_count == 0
                     && !o.pinned
+                    && o.tags.is_empty()
                 {
                     removed.extend(s.delete(&[old])?);
                 }
@@ -562,6 +570,12 @@ impl Daemon {
                 self.emit(DaemonEvent::EntryUpdated { entry: s.clone() });
                 json(s)
             }
+            method::TAG | method::UNTAG => {
+                let TagParams { ids, tag } = params(p)?;
+                let count = self.set_tag(ids, &tag, method == method::TAG).await?;
+                json(CountResult { count })
+            }
+            method::TAGS => json(TagsResult { tags: self.db(|s| s.tags()).await? }),
             method::DELETE => {
                 let IdsParams { ids } = params(p)?;
                 let removed = self.db(move |s| s.delete(&ids)).await?;
@@ -647,6 +661,18 @@ impl Daemon {
         }
     }
 
+    async fn set_tag(&self, ids: Vec<i64>, tag: &str, on: bool) -> Result<u64, RpcError> {
+        let tag = qlip_proto::normalize_tag(tag).ok_or_else(|| {
+            RpcError::new(RpcError::INVALID_PARAMS, "a tag needs 1 to 40 characters")
+        })?;
+        let changed = self.db(move |s| s.set_tag(&ids, &tag, on)).await?;
+        let count = changed.len() as u64;
+        for entry in changed {
+            self.emit(DaemonEvent::EntryUpdated { entry });
+        }
+        Ok(count)
+    }
+
     async fn entry(&self, id: i64) -> Result<Entry, RpcError> {
         self.db(move |s| s.get(id)).await?.ok_or_else(|| not_found(id))
     }
@@ -685,7 +711,7 @@ impl Daemon {
         Ok(summary)
     }
 
-    /// Replace entry `id` with `text`. The new entry keeps the pin, and is
+    /// Replace entry `id` with `text`. The new entry keeps the pin and tags, and is
     /// copied if the old one was the clipboard's content.
     async fn edit(&self, id: i64, text: String) -> RpcResult {
         let entry = self.db(move |s| s.get(id)).await?.ok_or_else(|| not_found(id))?;
@@ -700,13 +726,18 @@ impl Daemon {
         let mut new = self.add_text(text, was_clipboard).await?;
         if new.id != id {
             let new_id = new.id;
-            let (pinned, removed) = self
+            let (kept, removed) = self
                 .db(move |s| {
-                    let pinned = if old.pinned { s.set_pinned(new_id, true)? } else { None };
-                    Ok((pinned, s.delete(&[id])?))
+                    s.copy_tags(id, new_id)?;
+                    let kept = match (old.pinned, old.tags.is_empty()) {
+                        (true, _) => s.set_pinned(new_id, true)?,
+                        (false, false) => s.summary(new_id)?,
+                        (false, true) => None,
+                    };
+                    Ok((kept, s.delete(&[id])?))
                 })
                 .await?;
-            if let Some(p) = pinned {
+            if let Some(p) = kept {
                 new = p;
                 self.emit(DaemonEvent::EntryUpdated { entry: new.clone() });
             }
@@ -873,6 +904,7 @@ fn stored_entry(e: Entry) -> qlip_lua::Entry {
         source_url: e.summary.source_url,
         created_at: e.summary.created_at,
         pinned: e.summary.pinned,
+        tags: e.summary.tags,
     }
 }
 
@@ -886,6 +918,7 @@ fn script_entry(e: &qlip_store::NewEntry) -> qlip_lua::Entry {
         source_url: e.source_url.clone(),
         created_at: now_ms(),
         pinned: false,
+        tags: Vec::new(),
     }
 }
 
