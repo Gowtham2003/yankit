@@ -1044,3 +1044,46 @@ fn reads_text_in_images() {
     assert_eq!(status(&mut c).waiting, 1);
     assert_eq!(find(&mut c, "second").len(), 1);
 }
+
+#[test]
+fn templates() {
+    let h = Harness::new(Config::parse("[privacy]\nignore_text = ['^tok_']").unwrap());
+    let mut c = h.client();
+    let add = |c: &mut Client, text: &str, tags: &[&str]| {
+        let p = json!({ "reps": [{ "mime": "text/plain", "text": text }], "tags": tags });
+        c.call::<qlip_proto::AddResult>(method::ADD, p).unwrap().entry.id
+    };
+    let fill = |c: &mut Client, id: i64, values: serde_json::Value| {
+        c.call::<EntrySummary>(method::TEMPLATE_FILL, json!({ "id": id, "values": values }))
+    };
+    let id = add(&mut c, "Hello {{ask:Name}},\n{{clipboard}} {{ ask:Name }} {{user.name}}", &["template"]);
+    let error = fill(&mut c, id, json!({ "Name": "Ada" })).unwrap_err().to_string();
+    assert!(error.contains("no text on the clipboard"), "{error}");
+
+    h.capture(Selection::Clipboard, &[("text/plain", b"{{date}}")]);
+    let e = fill(&mut c, id, json!({ "Name": "Ada" })).unwrap();
+    let e: Entry = c.call(method::GET, IdParams { id: e.id }).unwrap();
+    assert_eq!(e.text.as_deref(), Some("Hello Ada,\n{{date}} Ada {{user.name}}"));
+    assert!(e.summary.tags.is_empty(), "the result is no template");
+    let f: qlip_proto::TemplateFields = c.call(method::TEMPLATE_FIELDS, IdParams { id }).unwrap();
+    assert_eq!((f.asks.len(), f.problem), (1, None));
+    assert!(fill(&mut c, id, json!({})).unwrap_err().to_string().contains("Name"));
+
+    // What is on the clipboard now is not stored: never the older text instead.
+    h.capture(Selection::Clipboard, &[("text/plain", b"tok_secret")]);
+    let error = fill(&mut c, id, json!({ "Name": "Ada" })).unwrap_err().to_string();
+    assert!(error.contains("not in the history"), "{error}");
+    // Nor something that has no text, or that was deleted.
+    h.capture(Selection::Clipboard, &[("image/png", b"x")]);
+    assert!(fill(&mut c, id, json!({ "Name": "Ada" })).is_err());
+    h.capture(Selection::Primary, &[("text/plain", b"highlighted")]);
+    assert!(fill(&mut c, id, json!({ "Name": "Ada" })).is_err(), "the mouse selection is not the clipboard");
+
+    // Code is safe without the tag, and nothing is stored if it cannot be copied.
+    let code = add(&mut c, "{{date}}", &[]);
+    assert!(fill(&mut c, code, json!({})).unwrap_err().to_string().contains("not a template"));
+    let before = c.call::<Stats>(method::STATS, json!({})).unwrap().entries;
+    let error = c.call::<EntrySummary>(method::TEMPLATE_FILL, json!({ "id": id, "values": { "Name": "x" }, "target": "clipboard" }));
+    assert!(error.is_err());
+    assert_eq!(c.call::<Stats>(method::STATS, json!({})).unwrap().entries, before);
+}

@@ -132,6 +132,36 @@ the clipboard, so leave about half a second between pastes; a program that reads
 pasting skips an entry. `qlip sequence` tells how many are left, `qlip sequence --next` goes on by hand.
 The manager has the same key when several entries are selected.
 
+### Templates
+
+A template is a text with fields that are filled in each time you use it:
+
+```
+Hello {{ask:Name}},
+your appointment is on {{date:%d.%m.%Y}} at {{ask:Time=10:00}}.
+```
+
+| Field | Filled with |
+|---|---|
+| `{{date}}`, `{{time}}` | today as `2026-12-25`, now as `14:30` |
+| `{{date:%A, %d %B}}` | the same in [your format](https://docs.rs/chrono/latest/chrono/format/strftime/index.html); names are in English |
+| `{{clipboard}}` | the text on the clipboard |
+| `{{ask:Name}}`, `{{ask:Name=default}}` | what you type; the same name is asked once |
+
+Write one with Ctrl+N and click *Use as a template*, or give any entry the tag `template` (Ctrl+T).
+Without the tag nothing is ever filled in, so code with `{{…}}` is safe. The preview shows the result.
+Enter asks the questions, then copies or pastes it as a new entry; the template stays as it is. Type
+`#template` in the search to see all of them.
+
+```sh
+qlip add --tag template 'Hello {{ask:Name}}'
+qlip fill 42 --set Name=Ada      # a terminal asks for what is missing
+qlip fill 42 --set Name=Ada --paste
+```
+
+`{{clipboard}}` is refused if qlip did not save what is on the clipboard, such as a password. *Copy as
+one*, *Paste in order* and `qlip copy` use a template's text as it is written.
+
 ### Look
 
 Pinned entries are shown above the others, in the order you pinned them; the popup shows the

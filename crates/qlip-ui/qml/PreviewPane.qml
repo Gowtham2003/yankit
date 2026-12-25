@@ -16,6 +16,7 @@ Rectangle {
     signal actionsRequested
     signal focusRequested // give keyboard focus back to the search field
     signal created(int newRow, bool copied) // a new entry was added
+    signal filled(var id, string target, int scanCode) // a template became entry `id`
     signal edited(int newRow) // the entry was replaced; newRow is -1 if hidden
 
     readonly property string kind: item ? item.kind : ""
@@ -40,6 +41,14 @@ Rectangle {
     property bool plain: Theme.plainPreview
     readonly property bool hasPlain: fullText !== "" // a few programs copy only HTML
     readonly property bool showRich: richText !== "" && (!plain || !hasPlain) && !editing
+
+    // A template: shown filled in, and using it may ask questions first.
+    readonly property bool isTemplate: hasText && (" " + item.tagText + " ").indexOf(" #template ") >= 0
+    readonly property bool showTemplate: isTemplate && (filling || !editing) && !showQr
+    readonly property string templateKey: isTemplate && visible ? shownId + " " + fullText : ""
+    onTemplateKeyChanged: if (templateKey !== "" && !filling) templateView.load()
+    property bool filling: false // answering its questions; `editing` is set, too
+    property string fillMode: "copy" // or "paste", "primary"
 
     property bool editing: false
     property bool creating: false // editing a new entry, not the selected one
@@ -72,6 +81,8 @@ Rectangle {
         if (all) {
             qrVisible = false;
             plain = Qt.binding(() => Theme.plainPreview);
+            if (isTemplate)
+                templateView.load(); // the time has changed
         }
     }
 
@@ -93,6 +104,7 @@ Rectangle {
         errorText = "";
         creating = true;
         editing = true;
+        templateChip.selected = false;
         textView.text = "";
         flick.contentY = 0;
         textView.forceActiveFocus();
@@ -115,7 +127,7 @@ Rectangle {
             cancelEdit();
             return;
         }
-        const newRow = clips.addText(textView.text, copy);
+        const newRow = clips.addText(textView.text, copy, templateChip.visible && templateChip.selected);
         if (newRow === -2) {
             errorText = clips.opError || "Could not add the entry";
             return;
@@ -127,7 +139,7 @@ Rectangle {
 
     // As a new entry, like the results of actions.
     function copyImageText() {
-        const newRow = clips.addText(imageText, true);
+        const newRow = clips.addText(imageText, true, false);
         if (newRow === -2) {
             errorText = clips.opError || "Could not copy the text";
             return;
@@ -136,7 +148,41 @@ Rectangle {
         focusRequested();
     }
 
+    // Enter on a template. False if that was not possible; see `errorText`.
+    function useTemplate(mode) {
+        if (editing)
+            return false;
+        templateView.load();
+        errorText = templateView.problem;
+        if (errorText !== "")
+            return false;
+        fillMode = mode;
+        if (templateView.asks.length === 0)
+            return submitTemplate(false, -1);
+        filling = true;
+        editing = true;
+        templateView.focusField(0);
+        return true;
+    }
+
+    function submitTemplate(copyOnly, scanCode) {
+        const target = fillMode === "primary" ? "primary" : fillMode === "paste" && !copyOnly ? "" : "clipboard";
+        const id = clips.templateFill(shownId, JSON.stringify(templateView.values), target);
+        if (id < 0) {
+            errorText = clips.opError || "Could not fill in the template";
+            return false;
+        }
+        if (editing)
+            stopEdit();
+        filled(id, target, scanCode);
+        return true;
+    }
+
     function stopEdit() {
+        if (filling) {
+            filling = false;
+            templateView.load(); // without the answers
+        }
         editing = false;
         creating = false;
         noting = false;
@@ -199,7 +245,7 @@ Rectangle {
         visible: pane.active
 
         Text {
-            text: pane.creating ? "New entry" : pane.noting ? "Note" : pane.item ? ({
+            text: pane.creating ? "New entry" : pane.noting ? "Note" : pane.isTemplate ? "Template" : pane.item ? ({
                     "text": "Text",
                     "url": "Link",
                     "code": "Code",
@@ -248,7 +294,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.margins: 12
         compact: true
-        visible: pane.richText !== "" && pane.hasPlain && !pane.editing && !pane.showQr
+        visible: pane.richText !== "" && pane.hasPlain && !pane.editing && !pane.showQr && !pane.showTemplate
         options: [{ label: "Formatted", value: false }, { label: "Plain", value: true }]
         value: pane.plain
         onPicked: v => {
@@ -343,7 +389,7 @@ Rectangle {
         Column {
             anchors.centerIn: parent
             spacing: 12
-            visible: pane.isColor && !pane.editing && !pane.showQr
+            visible: pane.isColor && !pane.editing && !pane.showQr && !pane.showTemplate
             Rectangle {
                 width: 120
                 height: 120
@@ -363,11 +409,23 @@ Rectangle {
             }
         }
 
+        TemplateView {
+            id: templateView
+            anchors.fill: parent
+            anchors.margins: 12
+            visible: pane.showTemplate
+            clips: pane.clips
+            row: pane.row
+            filling: pane.filling
+            onSubmitted: (copyOnly, scanCode) => pane.submitTemplate(copyOnly, scanCode)
+            onCancelled: pane.cancelEdit()
+        }
+
         Flickable {
             id: flick
             anchors.fill: parent
             anchors.margins: 12
-            visible: pane.composing || pane.hasText && (!pane.isColor || pane.editing) && !pane.showQr
+            visible: pane.composing || pane.hasText && (!pane.isColor || pane.editing) && !pane.showQr && !pane.showTemplate
             contentWidth: width
             contentHeight: pane.showRich ? richView.implicitHeight : textView.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
@@ -545,6 +603,17 @@ Rectangle {
                 onClicked: pane.copyRequested()
             }
         }
+        Chip {
+            id: templateChip
+            anchors.right: parent.right
+            visible: pane.creating && /\{\{\s*(date|time|clipboard|ask)\b[^{}\n]*\}\}/.test(textView.text)
+            toggle: true
+            label: "Use as a template"
+            onClicked: {
+                selected = !selected;
+                textView.forceActiveFocus();
+            }
+        }
         Row {
             anchors.right: parent.right
             spacing: 8
@@ -559,7 +628,19 @@ Rectangle {
                 onClicked: pane.saveNew(true)
             }
             TonalButton {
+                text: "Copy"
+                visible: pane.filling && pane.fillMode === "paste"
+                onClicked: pane.submitTemplate(true, -1)
+            }
+            TonalButton {
+                text: pane.fillMode === "paste" ? "Paste" : "Copy"
+                visible: pane.filling
+                filled: true
+                onClicked: pane.submitTemplate(false, -1)
+            }
+            TonalButton {
                 text: "Save"
+                visible: !pane.filling
                 filled: true
                 onClicked: pane.saveEdit()
             }

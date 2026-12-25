@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
-use qlip_proto::{ExportParams, ExportResult, ImportFileParams};
+use qlip_proto::{ExportParams, ExportResult, FillParams, ImportFileParams};
 use qlip_proto::{
     AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus,
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
@@ -23,7 +23,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
 use crate::rules::Rules;
-use crate::transfer;
+use crate::{template, transfer};
 use crate::actions::{self, Action, Outcome};
 use crate::config::{Config, Sync};
 use crate::encryption::{Encryption, Held, Slot, locked};
@@ -49,6 +49,8 @@ struct Runtime {
     paused: Option<Pause>,
     /// Entry currently on the clipboard as far as qlip knows (for prevent-empty).
     clipboard_entry: Option<i64>,
+    /// What the clipboard has now.
+    clip: Clip,
     /// The last stored mouse selection, for merging adjusted selections.
     last_selection: Option<LastSelection>,
     /// What sync last copied, and when: the same content coming back soon
@@ -56,6 +58,16 @@ struct Runtime {
     last_synced: Option<([u8; 32], std::time::Instant)>,
     /// Entries being pasted one after another.
     sequence: Option<Sequence>,
+}
+
+/// What the clipboard has. `clipboard_entry` stays at the last stored entry
+/// when something that is not stored is copied, such as a password.
+#[derive(Default, Clone, Copy)]
+enum Clip {
+    #[default]
+    Empty,
+    NotStored,
+    Entry(i64),
 }
 
 struct Sequence {
@@ -500,11 +512,21 @@ impl Daemon {
         {
             self.rt.lock().unwrap().sequence = None;
         }
+        if let Event::Ignored { selection: Selection::Clipboard, reason, .. } = &e
+            && !matches!(reason, IgnoreReason::OwnSource)
+        {
+            self.rt.lock().unwrap().clip = Clip::NotStored;
+        }
         match e {
             Event::Read { .. } => {} // see `run_ingest`
             Event::Captured(c) => self.ingest_capture(c).await,
             Event::Cleared(Selection::Clipboard) if self.settings().cfg.history.prevent_empty => self.refill_clipboard().await,
-            Event::Cleared(sel) => tracing::debug!(?sel, "selection cleared"),
+            Event::Cleared(sel) => {
+                tracing::debug!(?sel, "selection cleared");
+                if sel == Selection::Clipboard {
+                    self.rt.lock().unwrap().clip = Clip::Empty;
+                }
+            }
             Event::Ignored { selection, reason, offered } => match reason {
                 IgnoreReason::OwnSource => {}
                 IgnoreReason::Secret => tracing::info!(?selection, "skipped a secret (password manager hint)"),
@@ -519,6 +541,9 @@ impl Daemon {
     }
 
     async fn ingest(&self, c: Capture, may_sync: bool) {
+        if c.selection == Selection::Clipboard {
+            self.rt.lock().unwrap().clip = Clip::NotStored; // until it is
+        }
         // Paused (e.g. while copying something sensitive) also stops syncing.
         if self.paused().is_some() {
             return;
@@ -528,9 +553,7 @@ impl Daemon {
             tracing::debug!(selection = ?c.selection, "capture matches privacy.ignore_text; not stored");
             return;
         }
-        if may_sync {
-            self.sync_selections(&c, &st.cfg);
-        }
+        let on_clipboard = may_sync && self.sync_selections(&c, &st.cfg) || c.selection == Selection::Clipboard;
         if c.selection == Selection::Primary && st.cfg.history.ignore_primary {
             return;
         }
@@ -622,6 +645,9 @@ impl Daemon {
                     if selection == Selection::Clipboard {
                         rt.clipboard_entry = id;
                     }
+                    if on_clipboard && let Some(id) = id {
+                        rt.clip = Clip::Entry(id);
+                    }
                     if let (Some(text), Some(id)) = (selection_text, id) {
                         rt.last_selection = Some(LastSelection { id, text, at: std::time::Instant::now() });
                     }
@@ -643,17 +669,17 @@ impl Daemon {
     }
 
     /// `history.sync`: copy a new clipboard to the selection, and (with
-    /// `both`) a settled selection to the clipboard. Our own sets are not
+    /// `both`) a settled selection to the clipboard; true if it did the latter. Our own sets are not
     /// captured again, so this cannot loop.
-    fn sync_selections(&self, c: &Capture, cfg: &Config) {
-        let Some(wl) = self.wl.as_ref().filter(|w| w.supports_primary) else { return };
+    fn sync_selections(&self, c: &Capture, cfg: &Config) -> bool {
+        let Some(wl) = self.wl.as_ref().filter(|w| w.supports_primary) else { return false };
         let target = match (cfg.history.sync, c.selection) {
             (Sync::ToSelection | Sync::Both, Selection::Clipboard) => Selection::Primary,
             (Sync::Both, Selection::Primary) => Selection::Clipboard,
-            _ => return,
+            _ => return false,
         };
         if c.reps.is_empty() || c.offered.iter().any(|m| m == KLIPPER_REOFFER_MIME) {
-            return;
+            return false;
         }
         let mut h = blake3::Hasher::new();
         for r in &c.reps {
@@ -665,14 +691,17 @@ impl Daemon {
             let mut rt = self.rt.lock().unwrap();
             if rt.last_synced.is_some_and(|(last, at)| last == hash && at.elapsed() < SYNC_ECHO_WINDOW) {
                 tracing::debug!(?c.selection, "not syncing an echo of what was just synced");
-                return;
+                return false;
             }
             rt.last_synced = Some((hash, std::time::Instant::now()));
         }
         if target == Selection::Clipboard {
-            self.rt.lock().unwrap().sequence = None;
+            let mut rt = self.rt.lock().unwrap();
+            rt.sequence = None;
+            rt.clip = Clip::NotStored; // until it is
         }
         wl.send(Command::Set(target, c.reps.clone()));
+        target == Selection::Clipboard
     }
 
     /// Prevent an empty clipboard: re-offer the last known clipboard entry.
@@ -693,7 +722,9 @@ impl Daemon {
             .await;
         if let Ok(Some((id, reps))) = reps {
             tracing::debug!(id, "clipboard emptied; re-offering");
-            self.rt.lock().unwrap().clipboard_entry = Some(id);
+            let mut rt = self.rt.lock().unwrap();
+            (rt.clipboard_entry, rt.clip) = (Some(id), Clip::Entry(id));
+            drop(rt);
             wl.send(Command::Refill(Selection::Clipboard, to_reps(reps)));
         }
     }
@@ -769,6 +800,12 @@ impl Daemon {
                 json(PinOrder { ids })
             }
             method::JOIN => json(self.join(params(p)?).await?),
+            method::TEMPLATE_FIELDS => {
+                let IdParams { id } = params(p)?;
+                let (text, cx) = self.template(id).await?;
+                json(template::fields(&text, &cx))
+            }
+            method::TEMPLATE_FILL => json(self.fill_template(params(p)?).await?),
             method::SEQUENCE_START => json(self.sequence_start(params(p)?).await?),
             method::SEQUENCE_STATUS => json(self.sequence_status()),
             method::SEQUENCE_NEXT => {
@@ -1206,7 +1243,7 @@ impl Daemon {
         }
         wl.send(Command::Set(Selection::Clipboard, reps));
         let mut rt = self.rt.lock().unwrap();
-        rt.clipboard_entry = Some(id);
+        (rt.clipboard_entry, rt.clip) = (Some(id), Clip::Entry(id));
         rt.sequence = None;
     }
 
@@ -1250,6 +1287,49 @@ impl Daemon {
             self.activate(entry.id, Target::Clipboard, false).await?;
         }
         Ok(JoinResult { entry, joined, skipped: asked - joined })
+    }
+
+    /// The text of a template, and what its fields are filled with.
+    async fn template(&self, id: i64) -> Result<(String, template::Context), RpcError> {
+        let clip = self.rt.lock().unwrap().clip;
+        let (entry, clipboard) = self
+            .db(move |s| {
+                let clipboard = match clip {
+                    Clip::Entry(c) => text_of(s, c)?.map(|(_, text)| text),
+                    Clip::NotStored => None,
+                    Clip::Empty => Some(None),
+                };
+                Ok((text_of(s, id)?, clipboard))
+            })
+            .await?;
+        let (e, text) = entry.ok_or_else(|| not_found(id))?;
+        let invalid = |m: &str| RpcError::new(RpcError::INVALID_PARAMS, m);
+        if !e.tags.iter().any(|t| t == template::TAG) {
+            return Err(invalid("this entry is not a template; give it the tag \"template\" first"));
+        }
+        let text = text.ok_or_else(|| invalid("this entry has no text"))?;
+        let clipboard = match clipboard {
+            Some(Some(text)) => Ok(text),
+            Some(None) => Err("there is no text on the clipboard".into()),
+            None => Err("what is on the clipboard is not in the history".into()),
+        };
+        Ok((text, template::Context { now: chrono::Local::now(), clipboard }))
+    }
+
+    async fn fill_template(&self, p: FillParams) -> Result<EntrySummary, RpcError> {
+        if p.target.is_some() {
+            self.wayland()?; // before anything is stored
+        }
+        let (text, cx) = self.template(p.id).await?;
+        let text = template::fill(&text, &cx, &p.values).map_err(|m| RpcError::new(RpcError::INVALID_PARAMS, m))?;
+        if text.is_empty() {
+            return Err(RpcError::new(RpcError::INVALID_PARAMS, "the result is empty"));
+        }
+        let entry = self.add_reps(vec![("text/plain;charset=utf-8".into(), text.into_bytes())], false).await?;
+        if let Some(target) = p.target {
+            self.activate(entry.id, target, false).await?;
+        }
+        Ok(entry)
     }
 
     /// Put the first entry on the clipboard. Each time it is pasted, the next
@@ -1338,7 +1418,7 @@ impl Daemon {
                 wl.send(Command::Set(Selection::Primary, reps.clone()));
                 wl.send(Command::Set(Selection::Clipboard, reps));
                 let mut rt = self.rt.lock().unwrap();
-                rt.clipboard_entry = Some(id);
+                (rt.clipboard_entry, rt.clip) = (Some(id), Clip::Entry(id));
                 rt.sequence = None;
             }
         }

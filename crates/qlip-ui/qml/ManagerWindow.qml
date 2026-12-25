@@ -293,6 +293,15 @@ Window {
         const row = id !== null ? clips.rowOfId(id) : -1;
         if (row < 0)
             return;
+        copyRow(row);
+    }
+
+    function copyRow(row) {
+        if (row === list.currentIndex && preview.isTemplate) {
+            errorText = "";
+            preview.useTemplate("copy"); // it shows its own errors
+            return;
+        }
         report(clips.activate(row, false), "Copied to the clipboard");
     }
 
@@ -1218,7 +1227,7 @@ Window {
             row: list.currentIndex
             item: win.clips.connected ? list.currentItem : null
             onCopyRequested: {
-                win.report(win.clips.activate(list.currentIndex, false), "Copied to the clipboard");
+                win.copyRow(list.currentIndex);
             }
             onPinRequested: win.togglePinCurrent()
             onDeleteRequested: {
@@ -1235,6 +1244,10 @@ Window {
                 if (newRow >= 0)
                     win.selectRow(newRow, 0);
                 win.report(true, copied ? "Added and copied the entry" : "Added the entry");
+            }
+            onFilled: {
+                list.forceActiveFocus();
+                win.report(true, "Copied the filled-in template");
             }
             onEdited: newRow => {
                 if (newRow >= 0)

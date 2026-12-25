@@ -15,6 +15,7 @@ pub mod rules;
 pub mod server;
 pub mod settings;
 pub mod shortcut;
+mod template;
 mod transfer;
 pub mod tray;
 pub mod watch;

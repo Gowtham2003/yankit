@@ -393,6 +393,47 @@ pub struct JoinParams {
     pub copy: bool,
 }
 
+/// A question a template asks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateAsk {
+    pub name: String,
+    pub default: String,
+}
+
+/// A piece of a template's text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplatePart {
+    pub text: String,
+    /// It comes from a field.
+    #[serde(default)]
+    pub filled: bool,
+    /// The answer to this question goes here; `text` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+}
+
+/// Result of `template.fields`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateFields {
+    pub parts: Vec<TemplatePart>,
+    pub asks: Vec<TemplateAsk>,
+    /// Why it cannot be filled now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// `template.fill`: make a new entry of a template.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FillParams {
+    pub id: i64,
+    /// The answers by name; the template's defaults if absent.
+    #[serde(default)]
+    pub values: std::collections::BTreeMap<String, String>,
+    /// Where to copy the result; only stored if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
+}
+
 /// `sequence.start`: paste entries one after another.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SequenceParams {
@@ -830,6 +871,8 @@ pub mod method {
     pub const UNPIN: &str = "unpin";
     pub const PIN_MOVE: &str = "pin.move";
     pub const JOIN: &str = "join";
+    pub const TEMPLATE_FIELDS: &str = "template.fields";
+    pub const TEMPLATE_FILL: &str = "template.fill";
     pub const SEQUENCE_START: &str = "sequence.start";
     pub const SEQUENCE_STATUS: &str = "sequence.status";
     /// Skip to the next entry.

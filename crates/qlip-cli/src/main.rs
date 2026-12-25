@@ -7,7 +7,7 @@ use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
     JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, SequenceParams, SequenceStatus, EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
-    AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, OcrState, OcrStatus, PasteResult, RpcError, ShortcutResult, ShortcutSetParams,
+    AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, FillParams, OcrState, OcrStatus, TemplateFields, PasteResult, RpcError, ShortcutResult, ShortcutSetParams,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
     RunActionParams, RunActionResult, ScriptsResult, Stats, TagParams, TagsResult, Target, UiResult, method,
@@ -84,6 +84,21 @@ enum Cmd {
         /// Only the text, without formatting.
         #[arg(long)]
         plain: bool,
+    },
+    /// Fill in a template (an entry with the tag `template`) and copy the result.
+    ///
+    /// Fields: {{date}}, {{time}}, {{date:%d.%m.%Y}}, {{clipboard}}, {{ask:Name}} and
+    /// {{ask:Name=default}}. In a terminal, answers that are missing are asked for.
+    Fill {
+        id: i64,
+        /// The answer to {{ask:NAME}}.
+        #[arg(short, long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Also paste it into the focused window (`paste.enabled` must be on).
+        #[arg(long, conflicts_with_all = ["primary", "both"])]
+        paste: bool,
+        #[command(flatten)]
+        target: TargetArgs,
     },
     /// Choose an entry interactively and copy it ($QLIP_PICKER, default fzf).
     Pick {
@@ -614,6 +629,37 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             if let Some(why) = r.reason {
                 return Err(format!("copied, but not pasted: {why}").into());
             }
+        }
+        Cmd::Fill { id, set, paste, target } => {
+            let mut values = std::collections::BTreeMap::new();
+            for s in set {
+                let (name, value) = s.split_once('=').ok_or_else(|| format!("{s:?} is not NAME=VALUE"))?;
+                values.insert(name.trim().to_owned(), value.to_owned());
+            }
+            if std::io::stdin().is_terminal() {
+                let f: TemplateFields = c.call(method::TEMPLATE_FIELDS, IdParams { id })?;
+                if let Some(problem) = f.problem {
+                    return Err(problem.into());
+                }
+                for a in f.asks.into_iter().filter(|a| !values.contains_key(&a.name)).collect::<Vec<_>>() {
+                    eprint!("{}{}: ", a.name, if a.default.is_empty() { String::new() } else { format!(" [{}]", a.default) });
+                    let mut line = String::new();
+                    if std::io::stdin().read_line(&mut line)? == 0 {
+                        return Err("nothing was filled in".into());
+                    }
+                    let answer = line.trim_end_matches(['\r', '\n']);
+                    values.insert(a.name, if answer.is_empty() { a.default } else { answer.to_owned() });
+                }
+            }
+            let target = (!paste).then(|| target.target());
+            let e: EntrySummary = c.call(method::TEMPLATE_FILL, FillParams { id, values, target })?;
+            if paste {
+                let r: PasteResult = c.call(method::PASTE, PasteParams { id: e.id, plain: false })?;
+                if let Some(why) = r.reason {
+                    return Err(format!("copied, but not pasted: {why}").into());
+                }
+            }
+            eprintln!("copied {}: {}", e.id, e.preview);
         }
         Cmd::Pick { query, limit, origin, target } => {
             return pick(&mut c, query, limit, origin.origin(), target.target());

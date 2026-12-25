@@ -267,8 +267,25 @@ Item {
         search.forceActiveFocus();
     }
 
+    // Fills in the current entry if it is a template; false if it is not one.
+    function useTemplate(mode) {
+        if (!preview.isTemplate)
+            return false;
+        const hidden = !previewShown;
+        if (!preview.useTemplate(mode)) {
+            errorText = preview.errorText;
+            if (hidden)
+                preview.errorText = "";
+        } else if (preview.filling) {
+            previewWasHidden = hidden;
+            previewShown = true;
+            held = {}; // the release goes to the form
+        }
+        return true;
+    }
+
     function copyCurrent(primary) {
-        if (list.currentIndex < 0)
+        if (list.currentIndex < 0 || useTemplate(primary ? "primary" : "copy"))
             return;
         if (clips.activate(list.currentIndex, primary))
             closeRequested();
@@ -286,7 +303,9 @@ Item {
     function choosePlain() {
         if (pasteId !== null || list.currentIndex < 0)
             return;
-        if (list.currentItem.kind === "image") {
+        if (preview.isTemplate) { // always plain
+            choose();
+        } else if (list.currentItem.kind === "image") {
             errorText = "An image has no text to copy";
         } else if (pastes) {
             choose();
@@ -331,6 +350,8 @@ Item {
             copyCurrent(false);
             return;
         }
+        if (useTemplate("paste"))
+            return;
         pasteId = JSON.parse(clips.idsBetween(list.currentIndex, list.currentIndex))[0] ?? null;
         pasteIfReleased();
     }
@@ -767,6 +788,18 @@ Item {
                 list.currentIndex = newRow >= 0 ? newRow : panel.clips.firstRow();
                 list.positionViewAtIndex(Math.max(list.currentIndex, 0), ListView.Contain);
             }
+            onFilled: (id, target, scanCode) => {
+                if (target !== "") {
+                    panel.closeRequested();
+                    return;
+                }
+                panel.focusSearch(); // to see the keys go up
+                if (scanCode >= 0)
+                    panel.held[scanCode] = true;
+                panel.pastePlain = false;
+                panel.pasteId = id;
+                panel.pasteIfReleased();
+            }
             onEdited: newRow => {
                 list.currentIndex = newRow >= 0 ? newRow : panel.clips.firstRow();
                 list.positionViewAtIndex(Math.max(list.currentIndex, 0), ListView.Contain);
@@ -828,6 +861,7 @@ Item {
             maxWidth: card.width - 32
             visible: panel.errorText === ""
             hints: preview.creating ? [["Ctrl+S", "save"], ["Ctrl enter", "save and copy"], ["Esc", "cancel"]]
+                : preview.filling ? [["enter", preview.fillMode === "paste" ? "next, then paste" : "next, then copy"], ...(preview.fillMode === "paste" ? [["Ctrl enter", "copy"]] : []), ["Esc", "cancel"]]
                 : preview.editing ? [["Ctrl+S", "save"], ["Esc", "cancel"]]
                 : panel.menuOpen ? [["updown", "choose"], ["enter", "run"], ["Esc", "back"]]
                 : panel.tagsOpen ? [["enter", "add"], ["Esc", "done"]]

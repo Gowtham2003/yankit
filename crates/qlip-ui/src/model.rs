@@ -169,7 +169,15 @@ pub mod qobject {
         fn set_note(self: Pin<&mut ClipModel>, row: i32, text: &QString) -> bool;
         /// Add a text entry, and copy it if `copy`. Returns its row like `edit`.
         #[qinvokable]
-        fn add_text(self: Pin<&mut ClipModel>, text: &QString, copy: bool) -> i32;
+        fn add_text(self: Pin<&mut ClipModel>, text: &QString, copy: bool, as_template: bool) -> i32;
+        /// `TemplateFields` of the template at `row` as JSON, or `{"error": "..."}`.
+        #[qinvokable]
+        fn template_fields(self: &ClipModel, row: i32) -> QString;
+        /// Fill in template `id` with the answers in the JSON object `values`,
+        /// and copy the result to `target` (only store it if that is empty).
+        /// Returns the new entry's id, or -1 with the message in `op_error`.
+        #[qinvokable]
+        fn template_fill(self: Pin<&mut ClipModel>, id: i64, values: &QString, target: &QString) -> i64;
         /// Actions applicable to the entry at `row`, as a JSON array of
         /// `{"id", "name"}` objects (`JSON.parse` it in QML).
         #[qinvokable]
@@ -898,9 +906,29 @@ impl qobject::ClipModel {
         self.as_mut().op_result(r).is_some()
     }
 
-    fn add_text(mut self: Pin<&mut Self>, text: &QString, copy: bool) -> i32 {
+    fn template_fields(&self, row: i32) -> QString {
+        let Some(id) = self.id_at(row) else { return QString::from("{}") };
+        match self.call::<qlip_proto::TemplateFields>(method::TEMPLATE_FIELDS, IdParams { id }) {
+            Ok(f) => json_qs(&f),
+            Err(e) => json_qs(&serde_json::json!({ "error": e.to_string() })),
+        }
+    }
+
+    fn template_fill(self: Pin<&mut Self>, id: i64, values: &QString, target: &QString) -> i64 {
+        let target = match target.to_string().as_str() {
+            "clipboard" => Some(Target::Clipboard),
+            "primary" => Some(Target::Primary),
+            _ => None,
+        };
+        let values = serde_json::from_str(&values.to_string()).unwrap_or_default();
+        let r = self.call::<EntrySummary>(method::TEMPLATE_FILL, qlip_proto::FillParams { id, values, target });
+        self.op_result(r).map_or(-1, |e| e.id)
+    }
+
+    fn add_text(mut self: Pin<&mut Self>, text: &QString, copy: bool, as_template: bool) -> i32 {
+        let tags = if as_template { vec!["template".to_owned()] } else { Vec::new() };
         let rep = AddRep { mime: "text/plain".into(), text: Some(text.to_string()), ..Default::default() };
-        match self.call::<AddResult>(method::ADD, AddParams { reps: vec![rep], copy, ..Default::default() }) {
+        match self.call::<AddResult>(method::ADD, AddParams { reps: vec![rep], copy, tags, ..Default::default() }) {
             Ok(r) => {
                 self.as_mut().set_op_error(QString::default());
                 self.as_mut().reload();
