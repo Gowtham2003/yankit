@@ -14,6 +14,14 @@ use qlip_proto::{
 };
 use serde_json::json;
 
+// The standard ones panic if the reader is gone, as in `qlip list | head -1`.
+macro_rules! print {
+    ($($arg:tt)*) => { write!(std::io::stdout(), $($arg)*)? };
+}
+macro_rules! println {
+    ($($arg:tt)*) => { writeln!(std::io::stdout(), $($arg)*)? };
+}
+
 #[derive(Parser)]
 #[command(name = "qlip", version, about = "Clipboard history for Wayland (client for qlipd)")]
 struct Cli {
@@ -343,6 +351,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli.cmd) {
         Ok(code) => code,
+        // Nobody reads on: end quietly, with the status of a program that SIGPIPE ends.
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) => ExitCode::from(141),
         Err(e) => {
             eprintln!("qlip: {e}");
             ExitCode::FAILURE
