@@ -371,6 +371,8 @@ cargo run -p qlip-wayland --example watch -- --keep   # log raw clipboard events
 RUST_LOG=qlipd=debug cargo run -p qlipd -- --data-dir /tmp/qlip-dev
 ```
 
+Testing safely, packaging, releasing and known traps: [docs/MAINTAINING.md](docs/MAINTAINING.md).
+
 ## License
 
 Copyright (C) 2026 Gowtham2003
