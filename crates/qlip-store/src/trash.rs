@@ -15,7 +15,7 @@ use crate::{Result, Store};
 const LIMIT: usize = 64 << 20;
 
 /// Everything stored about an entry, by its id in the first column.
-const TABLES: [(&str, &str, &str); 8] = [
+const TABLES: [(&str, &str, &str); 9] = [
     ("entries", "*", "id"),
     ("representations", "*", "entry_id"),
     ("entry_tags", "*", "entry_id"),
@@ -24,6 +24,7 @@ const TABLES: [(&str, &str, &str); 8] = [
     ("entry_codes", "*", "entry_id"),
     ("entry_keys", "*", "entry_id"),
     ("entries_fts", "rowid, content", "rowid"),
+    ("entry_locks", "*", "entry_id"),
 ];
 
 /// Of `entry_keys` in [`TABLES`].

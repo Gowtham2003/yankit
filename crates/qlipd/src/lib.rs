@@ -7,6 +7,7 @@ mod encryption;
 pub mod host;
 mod html;
 pub mod import;
+mod locks;
 pub mod ingest;
 mod keyring;
 pub mod ocr;

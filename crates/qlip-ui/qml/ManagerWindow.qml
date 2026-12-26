@@ -337,20 +337,41 @@ Window {
         copyRow(row);
     }
 
+    // Locked entries: call `go` once the password was given.
+    function withPassword(row, go) {
+        if (!clips.isLocked(row)) {
+            go(row);
+            return;
+        }
+        const id = idAt(row);
+        lockDialog.need(() => {
+            list.forceActiveFocus();
+            const at = clips.rowOfId(id);
+            if (at >= 0)
+                go(at);
+        });
+    }
+    function lockCurrent() {
+        const e = list.currentItem;
+        if (e && !preview.editing)
+            lockDialog.edit({ id: e.entryId, locked: e.kind === "locked", name: e.preview });
+    }
+
     function copyRow(row) {
         if (row === list.currentIndex && preview.isTemplate) {
             errorText = "";
             preview.useTemplate("copy"); // it shows its own errors
             return;
         }
-        report(clips.activate(row, false), "Copied to the clipboard");
+        const locked = clips.isLocked(row);
+        withPassword(row, r => report(clips.activate(r, false), locked ? "Copied to the clipboard, for 45 seconds" : "Copied to the clipboard"));
     }
 
     function copyPlain() {
         const id = selectedCount === 1 ? selectedIds()[0] : currentId;
         const row = id !== null ? clips.rowOfId(id) : -1;
         if (row >= 0)
-            report(clips.activatePlain(row), "Copied as plain text");
+            withPassword(row, r => report(clips.activatePlain(r), "Copied as plain text"));
     }
 
     // Copy (Ctrl+C, Enter, the button): several entries become one.
@@ -455,8 +476,10 @@ Window {
         } catch (e) {
             actionList = [];
         }
-        if (list.currentItem && list.currentItem.kind !== "files")
+        const locked = clips.isLocked(list.currentIndex);
+        if (list.currentItem && list.currentItem.kind !== "files" && !locked)
             actionList = actionList.concat([{ id: "save", name: "Save as…" }]);
+        actionList = actionList.concat([{ id: "lock", name: locked ? "Rename or unlock…" : "Lock…" }]);
         if (actionList.length === 0 && clips.opError !== "")
             report(false);
         menuOpen = true;
@@ -471,6 +494,10 @@ Window {
         if (!a)
             return;
         menuOpen = false;
+        if (a.id === "lock") {
+            lockCurrent();
+            return;
+        }
         if (a.id === "save") {
             saveRequested(idAt(list.currentIndex));
             return;
@@ -548,8 +575,8 @@ Window {
     Connections {
         target: win.clips
         function onTransferReply(what, reply) {
-            if (what === "compare")
-                return; // see CompareView
+            if (what !== "export" && !what.startsWith("import"))
+                return; // see CompareView and LockDialog
             const r = JSON.parse(reply);
             const dialog = what === "export" ? exportDialog : importDialog;
             dialog.busy = false;
@@ -582,7 +609,7 @@ Window {
     }
 
     // ------------------------------------------------------------ shortcuts
-    readonly property bool modal: keyDialog.visible || importDialog.visible || exportDialog.visible || clearDialog.visible || leaveDialog.visible || tagEditor.visible || settingsPage.modal
+    readonly property bool modal: lockDialog.visible || keyDialog.visible || importDialog.visible || exportDialog.visible || clearDialog.visible || leaveDialog.visible || tagEditor.visible || settingsPage.modal
     readonly property bool onHistory: page === "history"
     readonly property bool listKeys: onHistory && !modal && !preview.editing && !search.activeFocus && !menuOpen && !whenMenu.visible && clips.connected
 
@@ -638,6 +665,11 @@ Window {
         sequence: "Ctrl+I"
         enabled: win.onHistory && !win.modal && !preview.editing && !win.clips.paused
         onActivated: win.toggleSkip()
+    }
+    Shortcut {
+        sequence: "Ctrl+L"
+        enabled: win.listKeys && win.selectedCount < 2
+        onActivated: win.lockCurrent()
     }
     Shortcut {
         sequence: "Ctrl+T"
@@ -1359,6 +1391,11 @@ Window {
                 win.deleteSelection();
             }
             onActionsRequested: win.openActions()
+            onLockRequested: win.lockCurrent()
+            onShowRequested: lockDialog.need(() => {
+                preview.reveal();
+                list.forceActiveFocus();
+            })
             onFocusRequested: list.forceActiveFocus()
             onCreated: (newRow, copied) => {
                 if (newRow >= 0)
@@ -1686,6 +1723,20 @@ Window {
             }
         }
 
+        LockDialog {
+            id: lockDialog
+            clips: win.clips
+            onFailed: message => {
+                win.statusText = "";
+                win.errorText = message;
+            }
+            onFinished: what => {
+                if (what !== "")
+                    win.report(true, what);
+                list.forceActiveFocus();
+            }
+        }
+
         ConfirmDialog {
             id: keyDialog
             property bool pastes
@@ -1762,7 +1813,7 @@ Window {
             Repeater {
                 model: [
                     { keep: true, label: "Keep pinned, tagged and noted entries", sub: "And those with a shortcut. Entries that only a script tagged are deleted" },
-                    { keep: false, label: "Delete everything", sub: "Entries with a pin, tag, note or shortcut are deleted too" }
+                    { keep: false, label: "Delete everything", sub: "Entries with a pin, tag, note or shortcut are deleted too. Locked entries are kept" }
                 ]
                 ChoiceRow {
                     required property var modelData

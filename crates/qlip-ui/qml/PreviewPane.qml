@@ -15,6 +15,8 @@ Rectangle {
     signal deleteRequested
     signal actionsRequested
     signal keyRequested
+    signal lockRequested // lock it, or rename or unlock it
+    signal showRequested // `reveal` it once the password was given
     property bool offersKey // show a button for the entry's shortcut
     signal focusRequested // give keyboard focus back to the search field
     signal created(int newRow, bool copied) // a new entry was added
@@ -24,9 +26,32 @@ Rectangle {
     readonly property string kind: item ? item.kind : ""
     readonly property var parsedColor: kind === "color" && item ? Theme.parseColor(item.preview) : null
     readonly property bool isColor: parsedColor !== null
-    readonly property bool hasText: item !== null && kind !== "image"
+    readonly property bool locked: kind === "locked"
+    readonly property bool hasText: item !== null && kind !== "image" && !locked
+    // Of a locked entry, while it is shown.
+    property string revealed: ""
+    function reveal() {
+        clips.transfer("locks.read", JSON.stringify({ id: shownId }));
+    }
+    onLockedChanged: revealed = ""
+    onVisibleChanged: revealed = ""
+    Connections {
+        target: pane.clips
+        function onLocksClosed() {
+            pane.revealed = "";
+        }
+        function onTransferReply(what, reply) {
+            if (what !== "locks.read" || !pane.locked || !pane.visible)
+                return;
+            const r = JSON.parse(reply);
+            pane.errorText = r.error ?? (r.text === undefined ? "It has no text to show; copy it to use it" : "");
+            pane.revealed = r.text ?? "";
+        }
+    }
     // Fetched on selection change; long texts are cut for rendering speed.
     readonly property string fullText: {
+        if (locked)
+            return revealed;
         if (!hasText)
             return "";
         const t = clips.fullText(row);
@@ -90,6 +115,7 @@ Rectangle {
         if (editing)
             stopEdit();
         errorText = "";
+        revealed = "";
         if (all) {
             qrVisible = false;
             plain = Qt.binding(() => Theme.plainPreview);
@@ -264,6 +290,7 @@ Rectangle {
                     "image": "Image",
                     "files": "Files",
                     "color": "Color",
+                    "locked": "Locked",
                     "other": "Other"
                 })[pane.kind] ?? "Entry" : ""
             color: Theme.fgSurface
@@ -497,7 +524,7 @@ Rectangle {
             id: flick
             anchors.fill: parent
             anchors.margins: 12
-            visible: pane.composing || pane.hasText && (!pane.isColor || pane.editing) && !pane.showQr && !pane.showTemplate
+            visible: pane.composing || pane.revealed !== "" && pane.locked || pane.hasText && (!pane.isColor || pane.editing) && !pane.showQr && !pane.showTemplate
             contentWidth: width
             contentHeight: pane.showRich ? richView.implicitHeight : textView.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
@@ -561,6 +588,27 @@ Rectangle {
             }
             onVisibleChanged: contentY = 0
             onContentHeightChanged: if (!pane.editing) returnToBounds()
+        }
+
+        Column {
+            anchors.centerIn: parent
+            width: parent.width - 32
+            spacing: 10
+            visible: pane.locked && pane.revealed === "" && !pane.composing
+            ThemeIcon {
+                anchors.horizontalCenter: parent.horizontalCenter
+                icon: "locked"
+                size: 32
+                color: Theme.fgSurfaceVariant
+            }
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: "The content is encrypted. Copying or showing it needs your password for locked entries."
+                color: Theme.fgSurfaceVariant
+                font.pixelSize: 13
+            }
         }
 
         // QR code on a white card: the SVG carries its own quiet zone.
@@ -638,6 +686,21 @@ Rectangle {
                 text: "Edit"
                 visible: pane.hasText
                 onClicked: pane.startEdit()
+            }
+            TonalButton {
+                text: pane.revealed !== "" ? "Hide" : "Show"
+                visible: pane.locked
+                onClicked: {
+                    if (pane.revealed !== "")
+                        pane.revealed = "";
+                    else
+                        pane.showRequested();
+                }
+            }
+            TonalButton {
+                text: "Unlock…"
+                visible: pane.locked
+                onClicked: pane.lockRequested()
             }
             TonalButton {
                 text: "Note"

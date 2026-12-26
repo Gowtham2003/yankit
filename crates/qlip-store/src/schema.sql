@@ -68,5 +68,20 @@ CREATE TABLE entry_keys (
   key         TEXT    NOT NULL
 );
 
+-- Entries whose content is encrypted; see vault.rs. Their name is `preview`.
+CREATE TABLE entry_locks (
+  entry_id    INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE
+);
+
+-- The key of the locked entries, encrypted with the password. One row or none.
+CREATE TABLE vault (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  salt        BLOB    NOT NULL,
+  memory_kib  INTEGER NOT NULL, -- the cost of trying a password (Argon2id)
+  passes      INTEGER NOT NULL,
+  key         BLOB    NOT NULL,
+  key_check   TEXT    NOT NULL
+);
+
 PRAGMA user_version = 1;
 COMMIT;

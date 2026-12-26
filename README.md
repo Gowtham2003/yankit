@@ -70,6 +70,8 @@ qlip undo            # bring back what was deleted last, within a minute
 qlip edit 42         # change the text in $VISUAL/$EDITOR
 qlip edit 42 --text 'new text'   # or set it directly; `--text -` reads stdin
 qlip diff 42 43      # what differs between the texts of two entries (-w: ignore spaces)
+qlip lock 42 -n Bank   # encrypt it with a password; only the name stays readable (see below)
+qlip unlock 42 / qlip locks   # undo that / state, password, open and close
 qlip actions 42      # actions that apply to entry 42 (ID and name)
 qlip run 42 'Join lines'         # run one, by ID or name
 qlip import-klipper  # import Klipper's history (see below)
@@ -126,6 +128,7 @@ which some terminals would run. While pasting is on, any program running as you 
 | Ctrl+N | write a new entry (Ctrl+S saves, Ctrl+Enter saves and copies) |
 | Ctrl+Shift+N | write a note about the entry; search finds it too |
 | Ctrl+R | search with a regular expression ([Rust syntax](https://docs.rs/regex/latest/regex/#syntax)); case is ignored unless it starts with `(?-i)` |
+| Ctrl+L | lock the entry, or rename or unlock a locked one (see [Locked entries](#locked-entries)) |
 | Ctrl+I | do not save the next copy, or do so after all (see [Temporary copies](#temporary-copies)) |
 | Ctrl+, | open the settings |
 | Esc | clear the search, then close |
@@ -255,6 +258,23 @@ nobody can open the history without one of the two.
   history by itself once it is unlocked. `qlip encryption unlock` asks for it at once, and
   `qlip encryption unlock --recovery` takes the recovery key.
 - The old, unencrypted history stays until you delete it. `qlip encryption` lists such files.
+
+### Locked entries
+
+Ctrl+L in the popup or the manager, or `qlip lock`, encrypts single entries with a password of your own. The list
+and the search then only know the name you give. The first time you choose the password, which is one for all
+locked entries, and get a recovery key.
+
+- Copying, pasting or showing a locked entry asks for the password. It is asked for again 5 minutes after the last
+  use (*Settings → Privacy*, or `privacy.relock_after`), when the screen locks, when the computer sleeps, and after
+  `qlip locks close`.
+- A copy of a locked entry is marked as a secret and leaves the clipboard after 45 seconds.
+- `qlip clear` and the history limits keep locked entries. Exports leave them out.
+- **Without the password and the recovery key, the content is lost.** `qlip locks password --recovery` sets a new
+  password with the key.
+- Backups made before you locked an entry still have its content, and so may the SSD.
+
+This works with or without the encryption of the whole history above.
 
 ### Export and import
 

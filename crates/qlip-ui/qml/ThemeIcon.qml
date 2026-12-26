@@ -41,6 +41,7 @@ Item {
             "image": ["image", "view-preview"],
             "files": ["files", "document-multiple"],
             "color": ["palette", "color-picker"],
+            "locked": ["lock-simple", "object-locked"],
             "other": ["clipboard", "edit-paste"]
         })
     readonly property var entry: names[icon] ?? names.other

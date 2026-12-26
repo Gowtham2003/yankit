@@ -9,6 +9,7 @@ Item {
     property string confirmText: "OK"
     property string cancelText: "Cancel"
     property string altText // a third choice (e.g. "Discard"), shown if set
+    property bool altDanger: true
     property bool danger
     property bool busy // the confirmed operation is running
     default property alias content: extra.data
@@ -100,7 +101,7 @@ Item {
                 TonalButton {
                     text: dlg.altText
                     visible: dlg.altText !== "" && !dlg.busy
-                    danger: true
+                    danger: dlg.altDanger
                     onClicked: dlg.alternate()
                 }
                 TonalButton {

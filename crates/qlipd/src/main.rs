@@ -87,6 +87,8 @@ fn run(args: Args) -> Result<(), String> {
         tokio::spawn(Arc::clone(&daemon).run_undo());
         tokio::spawn(Arc::clone(&daemon).run_qr());
         tokio::spawn(Arc::clone(&daemon).run_keys());
+        tokio::spawn(Arc::clone(&daemon).run_locks());
+        tokio::spawn(Arc::clone(&daemon).run_screen_lock());
         daemon.set_pause_file(data_dir.join("paused.json"));
         daemon.set_files_dir(socket.with_extension("files"));
         tokio::spawn(Arc::clone(&daemon).run_pause_timer());

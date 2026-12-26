@@ -200,7 +200,7 @@ impl Store {
         if sound != "ok" {
             return Err(differs(&sound));
         }
-        for table in ["entries", "entry_tags", "entry_notes", "entry_image_text", "entry_codes", "entry_keys", "entries_fts_content"] {
+        for table in ["entries", "entry_tags", "entry_notes", "entry_image_text", "entry_codes", "entry_keys", "entries_fts_content", "entry_locks", "vault"] {
             if digest(&self.conn, table)? != digest(&other.conn, table)? {
                 return Err(differs(table));
             }
@@ -225,7 +225,8 @@ impl Store {
 /// A hash of all rows of a table, with the types and lengths of its values.
 fn digest(conn: &Connection, table: &str) -> Result<blake3::Hash> {
     use rusqlite::types::ValueRef;
-    let mut q = conn.prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2"))?;
+    let order = if table == "entry_locks" { "1" } else { "1, 2" };
+    let mut q = conn.prepare(&format!("SELECT * FROM {table} ORDER BY {order}"))?;
     let columns = q.column_count();
     let mut h = blake3::Hasher::new();
     let mut rows = q.query([])?;

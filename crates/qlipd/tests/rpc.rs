@@ -745,7 +745,7 @@ fn export_and_import() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("h.qlip");
     let r: qlip_proto::ExportResult = c.call(method::EXPORT, json!({ "path": file })).unwrap();
-    assert_eq!(r, qlip_proto::ExportResult { entries: 454, encrypted: false });
+    assert_eq!(r, qlip_proto::ExportResult { entries: 454, encrypted: false, locked: 0 });
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     let e = c.call::<qlip_proto::ExportResult>(method::EXPORT, json!({ "path": file })).unwrap_err();
     assert!(matches!(e, ClientError::Rpc(RpcError { code: RpcError::FILE_EXISTS, .. })));

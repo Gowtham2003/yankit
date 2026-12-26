@@ -27,10 +27,22 @@ Item {
 
     readonly property bool dirty: draft !== null && JSON.stringify(draft) !== JSON.stringify(original)
     readonly property bool canApply: dirty && invalidCount === 0 && clips.connected
-    readonly property bool modal: actionDialog.visible || reloadDialog.visible || encryptionModal
+    readonly property bool modal: actionDialog.visible || reloadDialog.visible || encryptionModal || lockDialog.visible
     property bool encryptionModal // set from the form, which is loaded separately
     readonly property var h: draft ? draft.history : ({})
     readonly property var priv: draft ? draft.privacy : ({})
+
+    property string lockMessage // what became of the password for locked entries
+    LockDialog {
+        id: lockDialog
+        parent: page.dialogHost
+        clips: page.clips
+        onFailed: message => page.lockMessage = message
+        onFinished: what => {
+            page.lockMessage = what;
+            page.forceActiveFocus();
+        }
+    }
 
     readonly property var sizeKeys: ["max_total_size", "max_text_size", "max_image_size"]
     readonly property var kindOptions: [
@@ -85,7 +97,7 @@ Item {
                     return (v / n) + unit;
             return v;
         }
-        if (key === "max_age" || key === "clear_after") {
+        if (key === "max_age" || key === "clear_after" || key === "relock_after") {
             if (v <= 0)
                 return 0;
             if (v % 86400 === 0)
@@ -994,6 +1006,42 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             checked: page.priv.clear_after > 0
                             onToggled: on => page.set("privacy", "clear_after", on ? 300 : 0)
+                        }
+                    }
+                }
+                SettingRow {
+                    label: "Password for locked entries"
+                    description: page.lockMessage !== "" ? page.lockMessage : "Locked entries (Ctrl+L) are encrypted, and only their names are shown."
+                    TonalButton {
+                        text: "Change…"
+                        onClicked: {
+                            page.lockMessage = "";
+                            lockDialog.change();
+                        }
+                    }
+                }
+                SettingRow {
+                    label: "Ask for this password again"
+                    description: page.priv.relock_after > 0 ? "This long after a locked entry was last used, and when the screen locks." : "Only when the screen locks or the computer sleeps."
+                    Row {
+                        spacing: 12
+                        NumberField {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 130
+                            visible: page.priv.relock_after > 0
+                            suffix: "minutes"
+                            decimals: true
+                            unitScale: 60
+                            value: page.priv.relock_after
+                            generation: page.generation
+                            onEdited: v => page.set("privacy", "relock_after", v)
+                            onValidChanged: page.setInvalid("privacy.relock_after", !valid && visible)
+                            onVisibleChanged: page.setInvalid("privacy.relock_after", !valid && visible)
+                        }
+                        ToggleSwitch {
+                            anchors.verticalCenter: parent.verticalCenter
+                            checked: page.priv.relock_after > 0
+                            onToggled: on => page.set("privacy", "relock_after", on ? 300 : 0)
                         }
                     }
                 }

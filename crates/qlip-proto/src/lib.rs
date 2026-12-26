@@ -106,6 +106,12 @@ impl RpcError {
     pub const TRANSFER_FAILED: i64 = 10;
     /// `export` would replace a file.
     pub const FILE_EXISTS: i64 = 11;
+    /// The entry is locked, and the password was not given yet (`locks.open`).
+    pub const LOCKS_CLOSED: i64 = 12;
+    /// The password or recovery key is wrong.
+    pub const WRONG_PASSWORD: i64 = 13;
+    /// No password for locked entries was chosen yet (`locks.setup`).
+    pub const NO_PASSWORD: i64 = 14;
 
     pub fn new(code: i64, message: impl Into<String>) -> Self {
         Self { code, message: message.into() }
@@ -241,6 +247,9 @@ pub struct EntrySummary {
     /// It only nearly matches, see [`ListParams::similar`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub similar: bool,
+    /// Its content is encrypted; `preview` is the name the user gave it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// A line of an entry's text, to show instead of its preview.
@@ -470,6 +479,69 @@ pub struct JoinParams {
     /// Also put it on the clipboard.
     #[serde(default)]
     pub copy: bool,
+}
+
+/// `lock`: encrypt an entry. A locked one only gets the new name.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LockParams {
+    pub id: i64,
+    /// Shown instead of the content.
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocksStatus {
+    /// A password was chosen.
+    pub password: bool,
+    /// It was given, so locked entries can be used.
+    pub open: bool,
+    /// How many entries are locked.
+    pub entries: u64,
+}
+
+// Those with a password are not `Debug`, so that nothing logs it.
+
+/// `locks.setup`: choose the password.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct LocksSetupParams {
+    pub password: String,
+    /// Return a recovery key. It is not shown again.
+    #[serde(default)]
+    pub recovery: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct LocksSetupResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
+}
+
+/// `locks.open`: one of the two.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct LocksOpenParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
+}
+
+/// `locks.password`: change it, with the old one or the recovery key.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct LocksPasswordParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
+    pub new: String,
+}
+
+/// `locks.read`: what is in a locked entry.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct LockedContent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub mimes: Vec<String>,
 }
 
 /// `compare`: the differences between the texts of two entries.
@@ -837,6 +909,9 @@ pub struct ExportResult {
     pub entries: u64,
     /// The history is encrypted here, and the file is not.
     pub encrypted: bool,
+    /// Locked entries, which are left out.
+    #[serde(default)]
+    pub locked: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -895,6 +970,8 @@ pub enum DaemonEvent {
     },
     /// `skip_next` was switched on, or it is over.
     SkipNextChanged { active: bool },
+    /// The password for locked entries was given, or they are closed again.
+    LocksChanged { open: bool },
     /// Many entries changed at once (import): reload any list you show.
     HistoryChanged,
     /// The daemon's settings changed (`config.set`, `config.reload`, SIGHUP).
@@ -907,7 +984,8 @@ pub enum DaemonEvent {
     /// Show the popup if hidden, hide it if shown (sent to UI subscribers).
     UiToggle,
     UiShow,
-    /// Show the popup with only this template, to answer its questions.
+    /// Show the popup with only this entry: a template, to answer its
+    /// questions, or a locked one, to enter the password.
     UiFill { id: i64 },
 }
 
@@ -1052,6 +1130,14 @@ pub mod method {
     pub const UNDO: &str = "undo";
     pub const FILE: &str = "file";
     pub const COMPARE: &str = "compare";
+    pub const LOCK: &str = "lock";
+    pub const UNLOCK: &str = "unlock";
+    pub const LOCKS_STATUS: &str = "locks.status";
+    pub const LOCKS_SETUP: &str = "locks.setup";
+    pub const LOCKS_OPEN: &str = "locks.open";
+    pub const LOCKS_CLOSE: &str = "locks.close";
+    pub const LOCKS_PASSWORD: &str = "locks.password";
+    pub const LOCKS_READ: &str = "locks.read";
     pub const SKIP_NEXT: &str = "skip_next";
     pub const TEMPLATE_FIELDS: &str = "template.fields";
     pub const TEMPLATE_FILL: &str = "template.fill";

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
-use qlip_proto::{ExportParams, ExportResult, FillParams, ImportFileParams, PressParams, PressResult, CompareParams, CompareResult, FileFormat, FileParams, FileResult, SkipNextParams, ShortcutGetParams, ShortcutResult, ShortcutSetParams, UndoResult};
+use qlip_proto::{ExportParams, ExportResult, FillParams, ImportFileParams, PressParams, PressResult, CompareParams, CompareResult, LocksSetupParams, FileFormat, FileParams, FileResult, SkipNextParams, ShortcutGetParams, ShortcutResult, ShortcutSetParams, UndoResult};
 use crate::{compare, convert};
 use crate::shortcut::EntryKeys;
 use qlip_proto::{
@@ -140,6 +140,7 @@ pub struct Daemon {
     clip_turn: Arc<std::sync::atomic::AtomicU64>,
     keys_lock: tokio::sync::Mutex<()>,
     press_lock: tokio::sync::Mutex<()>,
+    pub(crate) locks: crate::locks::Locks,
     /// Look again whether images can be read.
     pub(crate) ocr_wake: tokio::sync::Notify,
     /// Connected popup UIs (subscribers with `ui: true`).
@@ -192,6 +193,7 @@ pub(crate) fn with_store<T>(
     match &mut *store.lock().unwrap_or_else(|p| p.into_inner()) {
         Slot::Open(s) => f(s).map_err(|e| match e {
             qlip_store::Error::Pattern(m) => RpcError::new(RpcError::BAD_PATTERN, m),
+            e @ (qlip_store::Error::Vault(_) | qlip_store::Error::WrongPassword) => crate::locks::error(e),
             e => internal(e),
         }),
         Slot::Locked(_) => Err(locked()),
@@ -276,6 +278,7 @@ impl Daemon {
             clip_turn: Default::default(),
             keys_lock: Default::default(),
             press_lock: Default::default(),
+            locks: Default::default(),
         })
     }
 
@@ -751,7 +754,7 @@ impl Daemon {
         let reps = self
             .db(move |s| {
                 let id = match known {
-                    Some(id) if s.summary(id)?.is_some() => Some(id),
+                    Some(id) if s.summary(id)?.is_some_and(|e| !e.locked) => Some(id),
                     _ => s.newest()?,
                 };
                 match id {
@@ -844,6 +847,26 @@ impl Daemon {
                 json(PinOrder { ids })
             }
             method::JOIN => json(self.join(params(p)?).await?),
+            method::LOCK => json(self.lock_entry(params(p)?).await?),
+            method::UNLOCK => {
+                let IdParams { id } = params(p)?;
+                json(self.unlock_entry(id).await?)
+            }
+            method::LOCKS_STATUS => json(self.locks_status().await?),
+            method::LOCKS_SETUP => {
+                let LocksSetupParams { password, recovery } = params(p)?;
+                json(self.locks_setup(password, recovery).await?)
+            }
+            method::LOCKS_OPEN => json(self.open_locks(params(p)?).await?),
+            method::LOCKS_CLOSE => {
+                self.close_locks();
+                json(self.locks_status().await?)
+            }
+            method::LOCKS_PASSWORD => json(self.change_password(params(p)?).await?),
+            method::LOCKS_READ => {
+                let IdParams { id } = params(p)?;
+                json(self.read_locked(id).await?)
+            }
             method::COMPARE => json(self.compare(params(p)?).await?),
             method::TEMPLATE_FIELDS => {
                 let IdParams { id } = params(p)?;
@@ -1099,7 +1122,8 @@ impl Daemon {
         let entries = tokio::task::spawn_blocking(move || transfer::export(&store, &p, now)).await.map_err(internal)??;
         let encrypted = self.db(|s| Ok(s.encrypted())).await?;
         tracing::info!(entries, "exported the history");
-        Ok(ExportResult { entries, encrypted })
+        let locked = self.db(|s| s.locked_count()).await?;
+        Ok(ExportResult { entries, encrypted, locked })
     }
 
     async fn import(&self, p: ImportFileParams) -> Result<ImportResult, RpcError> {
@@ -1424,6 +1448,9 @@ impl Daemon {
         let id = self.db(move |s| s.entry_of_slot(&slot)).await?.ok_or_else(|| RpcError::new(RpcError::NOT_FOUND, "no entry has this key"))?;
         let _one = self.press_lock.lock().await; // pressed again before it was done
         let mut paste = id;
+        if self.db(move |s| s.is_locked(id)).await? && !self.locks_open() {
+            return Ok(PressResult { id, form: self.to_ui(DaemonEvent::UiFill { id }) == 0 });
+        }
         if self.db(move |s| s.summary(id)).await?.is_some_and(|e| e.tags.iter().any(|t| t == template::TAG)) {
             let (text, cx) = self.template(id).await?;
             let fields = template::fields(&text, &cx);
@@ -1618,7 +1645,7 @@ impl Daemon {
         }
     }
 
-    fn wayland(&self) -> Result<&WaylandHandle, RpcError> {
+    pub(crate) fn wayland(&self) -> Result<&WaylandHandle, RpcError> {
         self.wl.as_ref().ok_or_else(|| RpcError::new(RpcError::NO_CLIPBOARD, "qlipd is running without Wayland"))
     }
 
@@ -1626,7 +1653,7 @@ impl Daemon {
         *self.files_dir.lock().unwrap() = Some(dir);
     }
 
-    fn files(&self) -> Option<convert::Files> {
+    pub(crate) fn files(&self) -> Option<convert::Files> {
         self.files_dir.lock().unwrap().clone().map(convert::Files::new)
     }
 
@@ -1675,8 +1702,14 @@ impl Daemon {
         Ok(summary)
     }
 
+    /// The clipboard has something that must not be offered again.
+    pub(crate) fn clipboard_not_stored(&self) {
+        let mut rt = self.rt.lock().unwrap();
+        (rt.clipboard_entry, rt.clip, rt.sequence) = (None, Clip::NotStored, None);
+    }
+
     /// The clipboard has changed: start the time after which it is emptied.
-    fn clear_later(&self, after: Option<Duration>) {
+    pub(crate) fn clear_later(&self, after: Option<Duration>) {
         let turn = self.clip_turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let setting = self.settings().cfg.privacy.clear_after;
         let setting = (setting > 0).then(|| Duration::from_millis(setting as u64));
@@ -1753,6 +1786,9 @@ impl Daemon {
                 "this compositor cannot set the primary selection",
             ));
         }
+        if self.db(move |s| s.is_locked(id)).await? {
+            return json(self.activate_locked(id, target, plain).await?);
+        }
         let now = self.tick();
         let (summary, reps) = self
             .db(move |s| {
@@ -1814,7 +1850,9 @@ impl Daemon {
             None => drop(self.activate(id, target, plain).await?),
         }
         let only_copied = |reason: String| Ok(PasteResult { pasted: false, reason: Some(reason) });
-        if !cfg.multiline && file.is_none() && self.entry(id).await?.text.is_some_and(|t| t.trim_end().contains('\n')) {
+        let entry = self.entry(id).await?;
+        let lines = || entry.text.as_ref().is_some_and(|t| t.trim_end().contains('\n'));
+        if !cfg.multiline && file.is_none() && (lines() || entry.summary.locked && self.locked_lines(id).await?) {
             return only_copied("it has several lines".into());
         }
         let mut keyboard = match keyboard().await {
@@ -1933,6 +1971,6 @@ fn text_of(s: &Store, id: i64) -> qlip_store::Result<Option<(EntrySummary, Optio
     Ok(Some((e.summary, text.filter(|t| !t.is_empty()))))
 }
 
-fn to_reps(reps: Vec<(String, Vec<u8>)>) -> Vec<Representation> {
+pub(crate) fn to_reps(reps: Vec<(String, Vec<u8>)>) -> Vec<Representation> {
     reps.into_iter().map(|(mime, data)| Representation { mime, data }).collect()
 }

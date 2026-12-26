@@ -55,6 +55,7 @@ pub async fn qlipd(addr: &str, dir: &Path) -> (Killed, PathBuf) {
             .arg("--socket")
             .arg(&socket)
             .env("DBUS_SESSION_BUS_ADDRESS", addr)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", addr)
             .env("XDG_DATA_HOME", dir.join("home"))
             .env("XDG_DATA_DIRS", dir.join("none"))
             .env("XDG_CACHE_HOME", dir.join("cache"))

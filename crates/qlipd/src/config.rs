@@ -308,11 +308,15 @@ pub struct Privacy {
     /// keeps the entry.
     #[serde(deserialize_with = "duration_ms", serialize_with = "ms_as_secs")]
     pub clear_after: i64,
+    /// Ask for the password of locked entries again this long after they were
+    /// last used; 0 = only once the screen was locked.
+    #[serde(deserialize_with = "duration_ms", serialize_with = "ms_as_secs")]
+    pub relock_after: i64,
 }
 
 impl Default for Privacy {
     fn default() -> Self {
-        Self { respect_secret_hint: true, ignore_text: Vec::new(), clear_after: 0 }
+        Self { respect_secret_hint: true, ignore_text: Vec::new(), clear_after: 0, relock_after: 5 * 60_000 }
     }
 }
 

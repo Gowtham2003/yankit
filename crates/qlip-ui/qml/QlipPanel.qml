@@ -70,8 +70,9 @@ Item {
         } catch (e) {
             actionList = [];
         }
-        if (list.currentItem.kind !== "files")
+        if (list.currentItem.kind !== "files" && list.currentItem.kind !== "locked")
             actionList = actionList.concat([{ id: "save", name: "Save as…" }]);
+        actionList = actionList.concat([{ id: "lock", name: list.currentItem.kind === "locked" ? "Rename or unlock…" : "Lock…" }]);
         if (actionList.length === 0 && clips.opError !== "")
             errorText = clips.opError;
         place(menu, menu.wantedHeight);
@@ -121,6 +122,10 @@ Item {
         if (!a)
             return;
         menuOpen = false;
+        if (a.id === "lock") {
+            lockCurrent();
+            return;
+        }
         if (a.id === "save") {
             const id = JSON.parse(clips.idsBetween(list.currentIndex, list.currentIndex))[0];
             closeRequested();
@@ -185,6 +190,7 @@ Item {
         preview.reset(true);
         menuOpen = false;
         tagsOpen = false;
+        lockDialog.cancel();
         errorText = "";
         search.text = "";
         clips.query = "";
@@ -303,18 +309,54 @@ Item {
         return true;
     }
 
-    // The shortcut of a template that asks something was pressed.
+    // The shortcut of a template that asks something, or of a locked entry, was
+    // pressed.
     function fillEntry(id) {
         clips.kindFilter = "";
         clips.onlyId = id;
         clips.reload();
         list.currentIndex = 0;
         list.forceLayout(); // the preview needs the row
+        if (clips.isLocked(0)) {
+            choose();
+            return;
+        }
         if (!useTemplate(pastes ? "paste" : "copy"))
             focusSearch();
     }
 
+    // Locked entries: call `go` once the password was given. False if the
+    // current entry needs none.
+    property bool unlocked // while `go` runs
+    function needsPassword(go) {
+        if (unlocked || !clips.isLocked(list.currentIndex))
+            return false;
+        const id = list.currentItem.entryId;
+        lockDialog.need(down => {
+            const row = clips.rowOfId(id);
+            if (row < 0)
+                return;
+            list.currentIndex = row;
+            focusSearch(); // to see the keys go up
+            for (const key of down)
+                held[key] = true;
+            unlocked = true;
+            go();
+            unlocked = false;
+        });
+        return true;
+    }
+    function lockCurrent() {
+        const e = list.currentItem;
+        if (!e || preview.editing)
+            return;
+        errorText = "";
+        lockDialog.edit({ id: e.entryId, locked: e.kind === "locked", name: e.preview });
+    }
+
     function copyCurrent(primary) {
+        if (needsPassword(() => copyCurrent(primary)))
+            return;
         if (list.currentIndex < 0 || useTemplate(primary ? "primary" : "copy"))
             return;
         if (clips.activate(list.currentIndex, primary))
@@ -331,7 +373,7 @@ Item {
 
     // Alt+Enter: like Enter, but only the text, without its formatting.
     function choosePlain() {
-        if (pasteId !== null || list.currentIndex < 0)
+        if (pasteId !== null || list.currentIndex < 0 || needsPassword(() => choosePlain()))
             return;
         if (preview.isTemplate) { // always plain
             choose();
@@ -395,7 +437,7 @@ Item {
 
     property bool pastePlain
     function choose() { // Enter, click, Ctrl+1–9
-        if (pasteId !== null || list.currentIndex < 0)
+        if (pasteId !== null || list.currentIndex < 0 || needsPassword(() => choose()))
             return;
         pastePlain = false;
         if (!pastes) {
@@ -623,6 +665,8 @@ Item {
                         panel.undoDelete(); // else it undoes typing
                     } else if (ctrl && event.key === Qt.Key_R) {
                         panel.toggleRegex();
+                    } else if (ctrl && event.key === Qt.Key_L) {
+                        panel.lockCurrent();
                     } else if (ctrl && event.key === Qt.Key_I) {
                         panel.toggleSkip();
                     } else if (ctrl && event.key === Qt.Key_Comma) {
@@ -905,6 +949,11 @@ Item {
                 panel.focusSearch();
             }
             onActionsRequested: panel.openActions()
+            onLockRequested: panel.lockCurrent()
+            onShowRequested: lockDialog.need(() => {
+                preview.reveal();
+                panel.focusSearch();
+            })
             onFocusRequested: panel.focusSearch()
             onEditingChanged: {
                 if (!editing && panel.clips.onlyId >= 0)
@@ -949,6 +998,20 @@ Item {
             onRun: index => panel.runAction(index)
             onDismissed: panel.closeMenu()
             onFocusLost: panel.menuOpen = false
+        }
+
+        // ---------------------------------------------------------- locked entries
+        LockDialog {
+            id: lockDialog
+            clips: panel.clips
+            onShown: panel.held = {} // the keys go up in the dialog
+            onFailed: message => panel.errorText = message
+            onFinished: what => {
+                if (what === "" && panel.clips.onlyId >= 0)
+                    panel.closeRequested();
+                else
+                    panel.focusSearch();
+            }
         }
 
         // ---------------------------------------------------------- tag editor
@@ -1000,8 +1063,8 @@ Item {
                 : panel.menuOpen ? [["updown", "choose"], ["enter", "run"], ["Esc", "back"]]
                 : panel.tagsOpen ? [["enter", "add"], ["Esc", "done"]]
                 : panel.undoShown ? [["Ctrl+Z", "undo delete"], ...panel.copyHints, ["Del", "delete"], ["Esc", "close"]]
-                : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["Alt enter", "as plain text"], ["Alt updown", "move pin"], ["Ctrl shift enter", "paste in order from here"], ["Ctrl+R", "regex"], ["shift enter", "to selection"], ["Esc", "close"]]
-                : [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Ctrl+I", "don't save next copy"], ["Alt enter", "as plain text"], ["Ctrl+1–9", panel.pastes ? "quick paste" : "quick copy"], ["shift enter", "to selection"]]
+                : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["Ctrl+L", "lock"], ["Alt enter", "as plain text"], ["Alt updown", "move pin"], ["Ctrl shift enter", "paste in order from here"], ["Ctrl+R", "regex"], ["shift enter", "to selection"], ["Esc", "close"]]
+                : [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Ctrl+L", "lock"], ["Ctrl+I", "don't save next copy"], ["Alt enter", "as plain text"], ["Ctrl+1–9", panel.pastes ? "quick paste" : "quick copy"], ["shift enter", "to selection"]]
         }
     }
 }

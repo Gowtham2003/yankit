@@ -6,7 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
-    CompareLine, CompareParams, CompareResult, CompareRow, FileFormat, RowKind, SkipNextParams,
+    LockParams, LockedContent, LocksOpenParams, LocksPasswordParams, LocksSetupParams, LocksSetupResult, LocksStatus, CompareLine, CompareParams, CompareResult, CompareRow, FileFormat, RowKind, SkipNextParams,
     JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, SequenceParams, SequenceStatus, EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
     AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, FillParams, OcrState, OcrStatus, TemplateFields, UndoResult, PasteResult, RpcError, ShortcutResult, ShortcutSetParams, ShortcutGetParams, PressParams, PressResult,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
@@ -257,6 +257,23 @@ enum Cmd {
     Actions {
         id: i64,
     },
+    /// Encrypt an entry with your password for locked entries. Scripts, search
+    /// and exports then only see its name.
+    Lock {
+        id: i64,
+        /// Shown instead of the content.
+        #[arg(short, long, default_value = "")]
+        name: String,
+    },
+    /// Make a locked entry a normal one again.
+    Unlock {
+        id: i64,
+    },
+    /// The password for locked entries.
+    Locks {
+        #[command(subcommand)]
+        cmd: Option<LocksCmd>,
+    },
     /// Compare the texts of two entries, as `diff -u` does (status 1 if they differ).
     Diff {
         old: i64,
@@ -440,6 +457,26 @@ enum EncryptionCmd {
 }
 
 #[derive(Subcommand)]
+enum LocksCmd {
+    /// Show how many entries are locked, and whether they can be used (default).
+    Status,
+    /// Choose the password, or change it.
+    Password {
+        /// Use the recovery key instead of the present password.
+        #[arg(long)]
+        recovery: bool,
+    },
+    /// Give the password, so that locked entries can be used for a while.
+    Open {
+        /// Use the recovery key instead.
+        #[arg(long)]
+        recovery: bool,
+    },
+    /// Ask for the password again from now on.
+    Close,
+}
+
+#[derive(Subcommand)]
 enum ConfigCmd {
     /// Print the effective settings as JSON (the default).
     Show,
@@ -504,6 +541,9 @@ fn export(c: &mut Client, file: &std::path::Path, mut p: ExportParams) -> Result
         })?
     };
     eprintln!("exported {} entries", r.entries);
+    if r.locked > 0 {
+        eprintln!("{} locked entries were left out", r.locked);
+    }
     if r.encrypted {
         eprintln!("Your history is encrypted, but this export is not: anyone who has it can read it.");
     } else if file.as_os_str() != "-" {
@@ -639,7 +679,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 let now = now_ms();
                 let mut out = std::io::stdout().lock();
                 for e in &res.items {
-                    writeln!(out, "{}\t{}\t{}\t{}{}", e.id, e.kind.as_str(), age(now, e.last_used_at), star(e), e.snippet.as_ref().map_or(&e.preview, |s| &s.text))?;
+                    writeln!(out, "{}\t{}\t{}\t{}{}", e.id, if e.locked { "locked" } else { e.kind.as_str() }, age(now, e.last_used_at), star(e), e.snippet.as_ref().map_or(&e.preview, |s| &s.text))?;
                 }
                 if std::io::stdout().is_terminal() && res.total > res.items.len() as u64 + offset as u64 {
                     eprintln!("({} of {} shown; use -n/--offset for more)", res.items.len(), res.total);
@@ -669,7 +709,11 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 };
                 std::io::stdout().lock().write_all(&data)?;
             } else {
-                let e: Entry = c.call(method::GET, IdParams { id })?;
+                let mut e: Entry = c.call(method::GET, IdParams { id })?;
+                if e.summary.locked && !json {
+                    let r: LockedContent = opened(&mut c, method::LOCKS_READ, IdParams { id })?;
+                    e.text = Some(r.text.ok_or_else(|| format!("this entry has no text ({})", r.mimes.join(", ")))?);
+                }
                 if json {
                     println!("{}", serde_json::to_string_pretty(&e)?);
                 } else if let Some(text) = &e.text {
@@ -697,7 +741,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 }
                 r.entry.id
             };
-            let _: EntrySummary = c.call(method::ACTIVATE, ActivateParams { id, target: target.target(), plain, file })?;
+            let _: EntrySummary = opened(&mut c, method::ACTIVATE, ActivateParams { id, target: target.target(), plain, file })?;
         }
         Cmd::Once { clear, cancel } => {
             let _: serde_json::Value = c.call(method::SKIP_NEXT, SkipNextParams { clear_after_secs: clear, cancel })?;
@@ -707,7 +751,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             qlip_proto::save_as(&mut c, id, &path, force)?;
         }
         Cmd::Paste { id, plain, file } => {
-            let r: PasteResult = c.call(method::PASTE, PasteParams { id, plain, file })?;
+            let r: PasteResult = opened(&mut c, method::PASTE, PasteParams { id, plain, file })?;
             if let Some(why) = r.reason {
                 return Err(format!("copied, but not pasted: {why}").into());
             }
@@ -856,6 +900,37 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             };
             let e: EntrySummary = c.call(method::EDIT, EditParams { id, text })?;
             println!("{}", e.id);
+        }
+        Cmd::Lock { id, name } => {
+            let s: LocksStatus = c.call(method::LOCKS_STATUS, json!({}))?;
+            if !s.password {
+                eprintln!("Choose a password for locked entries first. One password is for all of them.");
+                locks_password(&mut c, false)?;
+            }
+            let e: EntrySummary = opened(&mut c, method::LOCK, LockParams { id, name })?;
+            eprintln!("locked as {:?}; older backups may still have its content", e.preview);
+        }
+        Cmd::Unlock { id } => {
+            let _: EntrySummary = opened(&mut c, method::UNLOCK, IdParams { id })?;
+        }
+        Cmd::Locks { cmd } => {
+            match cmd.unwrap_or(LocksCmd::Status) {
+                LocksCmd::Status => {}
+                LocksCmd::Password { recovery } => locks_password(&mut c, recovery)?,
+                LocksCmd::Open { recovery } => {
+                    let _: LocksStatus = c.call(method::LOCKS_OPEN, credentials(recovery)?)?;
+                }
+                LocksCmd::Close => {
+                    let _: LocksStatus = c.call(method::LOCKS_CLOSE, json!({}))?;
+                }
+            }
+            let s: LocksStatus = c.call(method::LOCKS_STATUS, json!({}))?;
+            let state = match (s.password, s.open) {
+                (false, _) => "no password chosen yet",
+                (_, true) => "open",
+                (_, false) => "closed: the password is needed to use them",
+            };
+            println!("{} locked {}, {state}", s.entries, if s.entries == 1 { "entry" } else { "entries" });
         }
         Cmd::Diff { old, new, ignore_spaces } => {
             let r: CompareResult = c.call(method::COMPARE, CompareParams { a: old, b: new, oldest_first: false, ignore_spaces })?;
@@ -1201,6 +1276,58 @@ fn ask(question: &str) -> Result<String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     Ok(line.trim().to_owned())
+}
+
+/// A password from the terminal, unseen, or a line from a pipe.
+fn ask_password(question: &str) -> Result<String> {
+    if std::io::stdin().is_terminal() {
+        return Ok(rpassword::prompt_password(format!("{question} "))?);
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\n', '\r']).to_owned())
+}
+
+/// The password or the recovery key, to open the locked entries.
+fn credentials(recovery: bool) -> Result<LocksOpenParams> {
+    Ok(if recovery {
+        LocksOpenParams { password: None, recovery_key: Some(ask("Recovery key:")?) }
+    } else {
+        LocksOpenParams { password: Some(ask_password("Password for locked entries:")?), recovery_key: None }
+    })
+}
+
+/// Call, and ask for the password if it is needed.
+fn opened<T: serde::de::DeserializeOwned>(c: &mut Client, method: &str, params: impl serde::Serialize) -> Result<T> {
+    let params = serde_json::to_value(params)?;
+    match c.call(method, &params) {
+        Err(ClientError::Rpc(e)) if e.code == RpcError::LOCKS_CLOSED && std::io::stdin().is_terminal() => {
+            let _: LocksStatus = c.call(method::LOCKS_OPEN, credentials(false)?)?;
+            Ok(c.call(method, &params)?)
+        }
+        Err(ClientError::Rpc(e)) if e.code == RpcError::LOCKS_CLOSED => Err("this entry is locked; run `qlip locks open` first".into()),
+        r => Ok(r?),
+    }
+}
+
+fn locks_password(c: &mut Client, recovery: bool) -> Result<()> {
+    let s: LocksStatus = c.call(method::LOCKS_STATUS, json!({}))?;
+    let old = if s.password { Some(credentials(recovery)?) } else { None };
+    let new = ask_password("New password:")?;
+    if std::io::stdin().is_terminal() && ask_password("The same again:")? != new {
+        return Err("these are not the same; nothing was changed".into());
+    }
+    if let Some(LocksOpenParams { password, recovery_key }) = old {
+        let _: LocksStatus = c.call(method::LOCKS_PASSWORD, LocksPasswordParams { password, recovery_key, new })?;
+        eprintln!("the password was changed");
+        return Ok(());
+    }
+    let r: LocksSetupResult = c.call(method::LOCKS_SETUP, LocksSetupParams { password: new, recovery: true })?;
+    if let Some(key) = r.recovery_key {
+        eprintln!("\nYour recovery key, in case you forget the password:\n\n    {key}\n");
+        eprintln!("It is not shown again. Without the password and this key, locked entries are lost.\n");
+    }
+    Ok(())
 }
 
 fn encryption(c: &mut Client, cmd: EncryptionCmd) -> Result<()> {

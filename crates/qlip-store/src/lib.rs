@@ -10,9 +10,11 @@ mod crypt;
 pub mod near;
 mod pattern;
 mod trash;
+mod vault;
 
 pub use active::Active;
 pub use crypt::{Key, random_id};
+pub use vault::{Cost, SEALED, Vault};
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -31,13 +33,14 @@ pub const SEARCH_TEXT_LIMIT: usize = 64 * 1024;
 /// Stays 1 until the first release: `schema.sql` is changed in place.
 const SCHEMA_VERSION: i64 = 1;
 
-/// Entries that limits and `clear` may delete: not pinned, and without a key, a note
+/// Entries that limits and `clear` may delete: not pinned or locked, and without a key, a note
 /// or tags from the user. Tags from capture hooks (`auto`) do not protect an entry, or
 /// a hook that tags every link would let the history grow without limit.
 const UNPROTECTED: &str =
     "pinned = 0 AND NOT EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = entries.id AND t.auto = 0)
      AND NOT EXISTS (SELECT 1 FROM entry_notes n WHERE n.entry_id = entries.id)
-     AND NOT EXISTS (SELECT 1 FROM entry_keys k WHERE k.entry_id = entries.id)";
+     AND NOT EXISTS (SELECT 1 FROM entry_keys k WHERE k.entry_id = entries.id)
+     AND id NOT IN (SELECT entry_id FROM entry_locks)";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -57,6 +60,11 @@ pub enum Error {
     BadRecoveryKey,
     #[error("{0}")]
     Damaged(String),
+    #[error("the password is not right")]
+    WrongPassword,
+    /// About locked entries.
+    #[error("{0}")]
+    Vault(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -146,6 +154,9 @@ pub struct StoreStats {
     pub blob_bytes: u64,
 }
 
+/// Type, data if small, and otherwise the name of its file.
+type PlacedRep = (String, Option<Vec<u8>>, Option<String>);
+
 pub struct Store {
     conn: Connection,
     blob_dir: PathBuf,
@@ -162,7 +173,8 @@ const SUMMARY_COLUMNS: &str =
     "e.id, e.kind, e.preview, e.source_url, e.created_at, e.last_used_at, e.use_count, e.pinned, e.size_bytes, e.origin,
      (SELECT group_concat(t.tag, ' ') FROM entry_tags t WHERE t.entry_id = e.id),
      (SELECT note FROM entry_notes n WHERE n.entry_id = e.id),
-     (SELECT key FROM entry_keys k WHERE k.entry_id = e.id)";
+     (SELECT key FROM entry_keys k WHERE k.entry_id = e.id),
+     e.id IN (SELECT entry_id FROM entry_locks)";
 
 fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
     let kind: String = row.get(1)?;
@@ -185,6 +197,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         key: row.get(12)?,
         snippet: None,
         similar: false,
+        locked: row.get(13)?,
     })
 }
 
@@ -280,17 +293,8 @@ impl Store {
         }
 
         // Write blobs first; an aborted insert only leaves orphans for GC.
-        let mut rows: Vec<(String, Option<Vec<u8>>, Option<String>)> = Vec::new();
-        let mut size: i64 = 0;
-        for (mime, data) in entry.reps {
-            size += data.len() as i64;
-            if data.len() > INLINE_LIMIT {
-                let hash = self.write_blob(&data)?;
-                rows.push((mime, None, Some(hash)));
-            } else {
-                rows.push((mime, Some(data), None));
-            }
-        }
+        let size: i64 = entry.reps.iter().map(|(_, d)| d.len() as i64).sum();
+        let rows = self.place(entry.reps)?;
 
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -506,7 +510,7 @@ impl Store {
     pub fn keyed(&self) -> Result<Vec<(String, EntrySummary)>> {
         let sql = format!("SELECT {SUMMARY_COLUMNS}, k.slot FROM entry_keys k JOIN entries e ON e.id = k.entry_id ORDER BY k.key");
         let mut q = self.conn.prepare(&sql)?;
-        Ok(q.query_map([], |r| Ok((r.get(13)?, summary_from_row(r)?)))?.collect::<rusqlite::Result<_>>()?)
+        Ok(q.query_map([], |r| Ok((r.get(14)?, summary_from_row(r)?)))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Slots in use, and those that `undelete` may bring back.
@@ -550,6 +554,9 @@ impl Store {
     /// Remember the text in an image, or (`None`) that it could not be read.
     /// It is searched like the text of an entry. `None` if there is no such entry.
     pub fn set_image_text(&mut self, id: i64, engine: &str, text: Option<&str>, now: i64) -> Result<Option<EntrySummary>> {
+        if self.is_locked(id)? {
+            return Ok(None); // while it was being read
+        }
         let old = self.read_text(id)?;
         let text = text.map(|t| truncate_bytes(t, SEARCH_TEXT_LIMIT));
         let new = join_read(&self.codes(id)?, text.unwrap_or_default());
@@ -589,6 +596,9 @@ impl Store {
 
     /// Remember what the QR codes in an image say. `None` if there is no such entry.
     pub fn set_codes(&mut self, id: i64, codes: &[String], version: i64, now: i64) -> Result<Option<EntrySummary>> {
+        if self.is_locked(id)? {
+            return Ok(None);
+        }
         let old = self.read_text(id)?;
         let new = join_read(codes, &self.image_text(id)?.unwrap_or_default());
         let tx = self.conn.transaction()?;
@@ -675,6 +685,20 @@ impl Store {
             let gone: HashSet<i64> = deleted.iter().copied().collect();
             found.1.retain(|id| !gone.contains(id));
         }
+        self.drop_unused(blobs)?;
+        Ok(deleted)
+    }
+
+    /// The rows of an entry's formats, with large ones written to files.
+    fn place(&self, reps: Vec<(String, Vec<u8>)>) -> Result<Vec<PlacedRep>> {
+        let place = |(mime, data): (String, Vec<u8>)| {
+            Ok(if data.len() > INLINE_LIMIT { (mime, None, Some(self.write_blob(&data)?)) } else { (mime, Some(data), None) })
+        };
+        reps.into_iter().map(place).collect()
+    }
+
+    /// Remove files that no entry needs anymore.
+    fn drop_unused(&self, blobs: impl IntoIterator<Item = String>) -> Result<()> {
         for hash in blobs {
             let still_used: bool = self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM representations WHERE blob_hash = ?1)",
@@ -685,18 +709,18 @@ impl Store {
                 let _ = std::fs::remove_file(self.blob_path(&hash));
             }
         }
-        Ok(deleted)
+        Ok(())
     }
 
-    /// Delete everything (optionally keeping entries that are pinned or were
-    /// tagged by the user).
+    /// Delete everything but locked entries (optionally also keeping those that
+    /// are pinned or were tagged by the user).
     pub fn clear(&mut self, keep_pinned: bool) -> Result<Vec<i64>> {
         let ids = self.clearable(keep_pinned)?;
         self.delete(&ids)
     }
 
     fn clearable(&self, keep_pinned: bool) -> Result<Vec<i64>> {
-        let cond = if keep_pinned { UNPROTECTED } else { "1" };
+        let cond = if keep_pinned { UNPROTECTED } else { "id NOT IN (SELECT entry_id FROM entry_locks)" };
         self.ids(&format!("SELECT id FROM entries WHERE {cond}"), [])
     }
 
@@ -772,7 +796,7 @@ impl Store {
     pub fn export_ids(&self, tag: Option<&str>, pinned: bool) -> Result<Vec<i64>> {
         self.ids(
             "SELECT id FROM entries e WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id AND t.tag = ?1))
-             AND (NOT ?2 OR pinned = 1) ORDER BY last_used_at, id",
+             AND (NOT ?2 OR pinned = 1) AND id NOT IN (SELECT entry_id FROM entry_locks) ORDER BY last_used_at, id",
             params![tag, pinned],
         )
     }
@@ -789,11 +813,11 @@ impl Store {
         Ok(Some(Exported { summary, pin, tags, auto_tags, reps: self.load_all(id)? }))
     }
 
-    /// The most recently used entry, if any.
+    /// The most recently used entry that is not locked, if any.
     pub fn newest(&self) -> Result<Option<i64>> {
         Ok(self
             .conn
-            .query_row("SELECT id FROM entries ORDER BY last_used_at DESC, id DESC LIMIT 1", [], |r| r.get(0))
+            .query_row("SELECT id FROM entries WHERE id NOT IN (SELECT entry_id FROM entry_locks) ORDER BY last_used_at DESC, id DESC LIMIT 1", [], |r| r.get(0))
             .optional()?)
     }
 

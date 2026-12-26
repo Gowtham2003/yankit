@@ -147,6 +147,9 @@ pub mod qobject {
         fn toggle_pin(self: Pin<&mut ClipModel>, row: i32);
         #[qinvokable]
         fn remove(self: Pin<&mut ClipModel>, row: i32);
+        /// Whether the entry at `row` needs the password.
+        #[qinvokable]
+        fn is_locked(self: &ClipModel, row: i32) -> bool;
         /// Full text of the entry at `row` (empty if it has none).
         #[qinvokable]
         fn full_text(self: &ClipModel, row: i32) -> QString;
@@ -253,7 +256,7 @@ pub mod qobject {
         /// Do not save the next copy, or do so after all. False on failure (`op_error`).
         #[qinvokable]
         fn skip_next(self: Pin<&mut ClipModel>, on: bool) -> bool;
-        /// Call `what` (`export`, `import` or `import.klipper`) with the JSON
+        /// Call `what` (`export`, `import`, `locks.open`…) with the JSON
         /// object `params`; a `path` may start with `~/`. The answer comes as
         /// `transfer_reply`, since it can take a while.
         #[qinvokable]
@@ -335,6 +338,9 @@ pub mod qobject {
         /// The answer to `transfer(what, …)`: the daemon's, or `{"error", "exists"?}`.
         #[qsignal]
         fn transfer_reply(self: Pin<&mut ClipModel>, what: QString, reply: QString);
+        /// Locked entries need the password again.
+        #[qsignal]
+        fn locks_closed(self: Pin<&mut ClipModel>);
         /// qlipd's settings changed (`config_changed`, from any client).
         #[qsignal]
         fn config_changed(self: Pin<&mut ClipModel>);
@@ -633,7 +639,7 @@ impl qobject::ClipModel {
         };
         match role {
             role::ID => QVariant::from(&e.id),
-            role::KIND => qs(e.kind.as_str()),
+            role::KIND => qs(if e.locked { "locked" } else { e.kind.as_str() }),
             role::PREVIEW => qs(&e.preview),
             role::MARKUP => qs(&e.snippet.as_ref().map(markup).unwrap_or_default()),
             role::AGE => qs(&age(e.last_used_at)),
@@ -906,6 +912,10 @@ impl qobject::ClipModel {
             }
             Err(e) => self.as_mut().set_failure(&e),
         }
+    }
+
+    fn is_locked(&self, row: i32) -> bool {
+        usize::try_from(row).ok().and_then(|r| self.items.get(r)).is_some_and(|e| e.locked)
     }
 
     fn full_text(&self, row: i32) -> QString {
@@ -1216,6 +1226,7 @@ impl qobject::ClipModel {
                 self.history_touched();
             }
             "skip_next_changed" => self.set_skipping(n.params["active"].as_bool().unwrap_or(false)),
+            "locks_changed" if n.params["open"] == false => self.locks_closed(),
             "config_changed" => self.config_changed(),
             "scripts_changed" => self.scripts_changed(),
             "ui_toggle" => self.toggle_requested(),
@@ -1228,6 +1239,9 @@ impl qobject::ClipModel {
     /// Apply a new or changed entry: rows that became most recent move to the
     /// top (below the pins), pins keep their place.
     fn upsert(mut self: Pin<&mut Self>, mut entry: EntrySummary, is_new: bool) {
+        if entry.locked {
+            self.images.borrow_mut().remove(&entry.id);
+        }
         let belongs = self.matches_view(&entry);
         let grouped = self.grouped();
         let top = if grouped { self.pin_rows as usize } else { 0 };
@@ -1235,7 +1249,9 @@ impl qobject::ClipModel {
         match self.row_of(entry.id) {
             Some(row) => {
                 let old = &self.items[row];
-                entry.snippet = old.snippet.clone(); // events do not know the search
+                if entry.locked == old.locked {
+                    entry.snippet = old.snippet.clone(); // events do not know the search
+                }
                 entry.similar = old.similar;
                 let moved_up = entry.last_used_at > old.last_used_at;
                 if !belongs && self.left_view(&entry) {
