@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use qlip_store::near::is_mark;
 use qlip_proto::{CompareLine, CompareRow, RowKind, TextPart};
 use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 
@@ -136,11 +137,6 @@ fn tokens(line: &str) -> Vec<&str> {
         out.push(&line[start..]);
     }
     out
-}
-
-/// Combining marks of the scripts used most (accents, Indic, Arabic, Hebrew).
-fn is_mark(c: char) -> bool {
-    matches!(c as u32, 0x300..=0x36F | 0x591..=0x5C7 | 0x610..=0x61A | 0x64B..=0x65F | 0x900..=0xDFF | 0xE31..=0xE4E | 0x200C..=0x200D | 0xFE00..=0xFE0F)
 }
 
 fn words(a: &str, b: &str, loose: bool, deadline: Instant) -> (Vec<TextPart>, Vec<TextPart>) {

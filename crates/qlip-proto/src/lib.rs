@@ -235,9 +235,12 @@ pub struct EntrySummary {
     /// The global shortcut that pastes it, such as `Meta+1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// Where a regex search matched.
+    /// Where a regex search or a near match was found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<Snippet>,
+    /// It only nearly matches, see [`ListParams::similar`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub similar: bool,
 }
 
 /// A line of an entry's text, to show instead of its preview.
@@ -289,6 +292,10 @@ pub struct ListParams {
     /// against the text and the note.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub regex: bool,
+    /// If a search finds little, also return entries with words that are almost
+    /// those in `query`: after the exact ones, on the first page, marked `similar`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub similar: bool,
     /// Restrict to these kinds (empty = all).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<Kind>,

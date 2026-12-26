@@ -7,6 +7,7 @@
 
 mod active;
 mod crypt;
+pub mod near;
 mod pattern;
 mod trash;
 
@@ -183,6 +184,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         note: row.get(11)?,
         key: row.get(12)?,
         snippet: None,
+        similar: false,
     })
 }
 
@@ -863,11 +865,18 @@ impl Store {
     pub fn list(&self, p: &ListParams) -> Result<ListResult> {
         let mut conds: Vec<String> = Vec::new();
         let mut args: Vec<Value> = Vec::new();
+        // Of the words; apart, as near matches do without them.
+        let (mut word_conds, mut word_args): (Vec<String>, Vec<Value>) = Default::default();
+        let mut near = None;
 
         if let Some(q) = p.query.as_deref().filter(|_| !p.regex) {
             let is_tag = |t: &&str| t.len() > 1 && t.starts_with('#');
             let (tags, words): (Vec<&str>, Vec<&str>) = q.split_whitespace().partition(is_tag);
             let (long, short): (Vec<&str>, Vec<&str>) = words.into_iter().partition(|t| t.chars().count() >= 3);
+            if p.similar && p.offset == 0 {
+                let words: Vec<&str> = long.iter().chain(&short).copied().collect();
+                near = near::Near::new(&words)?;
+            }
             // Each word may be in the content or in the note.
             let notes = self.notes()?;
             let or_noted = |cond: &str, word: &str| {
@@ -895,18 +904,18 @@ impl Store {
                 if cond == MATCH {
                     unnoted.push(phrase(t));
                 } else {
-                    conds.push(cond);
-                    args.push(Value::Text(phrase(t)));
+                    word_conds.push(cond);
+                    word_args.push(Value::Text(phrase(t)));
                 }
             }
             if !unnoted.is_empty() {
-                conds.push(MATCH.into());
-                args.push(Value::Text(unnoted.join(" ")));
+                word_conds.push(MATCH.into());
+                word_args.push(Value::Text(unnoted.join(" ")));
             }
             for t in short {
                 // Too short for the trigram index: LIKE scan over the FTS content.
-                conds.push(or_noted("e.id IN (SELECT rowid FROM entries_fts WHERE content LIKE ? ESCAPE '\\')", t));
-                args.push(Value::Text(format!("%{}%", like_escape(t))));
+                word_conds.push(or_noted("e.id IN (SELECT rowid FROM entries_fts WHERE content LIKE ? ESCAPE '\\')", t));
+                word_args.push(Value::Text(format!("%{}%", like_escape(t))));
             }
         }
         if !p.kinds.is_empty() {
@@ -936,6 +945,9 @@ impl Store {
             args.push(Value::Integer(pinned as i64));
         }
 
+        let others = near.is_some().then(|| (conds.clone(), args.clone()));
+        conds.extend(word_conds);
+        args.extend(word_args);
         let where_sql = if conds.is_empty() {
             String::new()
         } else {
@@ -973,7 +985,60 @@ impl Store {
                 e.snippet = pattern::image_snippet(&re, &self.read_text(e.id)?);
             }
         }
-        Ok(ListResult { total: total as u64, items, incomplete: false })
+        let mut total = total as u64;
+        if let (Some(near), Some((conds, args))) = (near, others)
+            && near.wanted(total as usize)
+        {
+            let room = (p.limit as usize).saturating_sub(items.len()).min(near::MAX);
+            let similar = self.list_near(&near, conds, args, &items, room)?;
+            total += similar.len() as u64;
+            items.extend(similar);
+        }
+        Ok(ListResult { total, items, incomplete: false })
+    }
+
+    /// Entries that nearly match and are not in `exact`: those with the fewest
+    /// typos first, then the most recent.
+    fn list_near(&self, near: &near::Near, mut conds: Vec<String>, mut args: Vec<Value>, exact: &[EntrySummary], max: usize) -> Result<Vec<EntrySummary>> {
+        let deadline = pattern::Deadline::new(near::TIME_LIMIT);
+        if let Some(q) = near.candidates() {
+            conds.push("(e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?) OR n.note IS NOT NULL)".into());
+            args.push(Value::Text(q));
+        }
+        let where_sql = if conds.is_empty() { String::new() } else { format!("WHERE {}", conds.join(" AND ")) };
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT e.id, c.c0, n.note FROM entries e CROSS JOIN entries_fts_content c ON c.id = e.id
+             LEFT JOIN entry_notes n ON n.entry_id = e.id
+             {where_sql} ORDER BY e.last_used_at DESC, e.id DESC"
+        ))?;
+        let mut rows = stmt.query(params_from_iter(args.iter()))?;
+        let mut found: Vec<(near::Match, i64)> = Vec::new();
+        let mut best = 0; // matches that no later one can beat
+        while let Some(r) = rows.next()? {
+            if best >= max || deadline.is_over() {
+                break;
+            }
+            let id: i64 = r.get(0)?;
+            if exact.iter().any(|e| e.id == id) {
+                continue;
+            }
+            let content = r.get_ref(1)?.as_str().unwrap_or_default();
+            let m = match r.get_ref(2)?.as_str() {
+                Ok(note) => near.check(&format!("{note}\n{content}")),
+                Err(_) => near.check(content),
+            };
+            best += m.as_ref().is_some_and(|m| m.errors <= 1) as usize;
+            found.extend(m.map(|m| (m, id)));
+        }
+        found.sort_by_key(|(m, _)| m.errors); // keeps the order within
+        let mut items = Vec::new();
+        for (m, id) in found.into_iter().take(max) {
+            let Some(mut e) = self.summary(id)? else { continue };
+            e.snippet = self.search_text(id, |t| m.snippet(t, e.kind == Kind::Image))?.flatten();
+            e.similar = true;
+            items.push(e);
+        }
+        Ok(items)
     }
 
     fn list_regex(&self, p: &ListParams, pattern: &str, where_sql: &str, args: Vec<Value>) -> Result<ListResult> {

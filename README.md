@@ -48,6 +48,7 @@ qlip manager         # history manager window: multi-select, bulk pin/delete, st
 qlip settings        # settings window
 qlip list            # recent history: ID, kind, age, preview
 qlip list -q ssh     # substring search
+qlip list --similar -q clipbord   # if little is found, also what matches but for a typo
 qlip list --pins-first   # in the order the popup shows them
 qlip list -q '@yesterday ssh'   # copied or used then (see below); or --when yesterday
 qlip list -s         # only mouse selections, if you enabled them (-c: only copies)
@@ -128,6 +129,10 @@ which some terminals would run. While pasting is on, any program running as you 
 | Ctrl+I | do not save the next copy, or do so after all (see [Temporary copies](#temporary-copies)) |
 | Ctrl+, | open the settings |
 | Esc | clear the search, then close |
+
+If a search finds little or nothing, entries with almost the same words follow under *Similar*: "clipbord" finds
+"clipboard". One wrong, missing, extra or swapped letter is forgiven in words of 4 to 7 letters, two in longer
+ones. Numbers, words with other signs, and shorter words must match exactly.
 
 The manager has the same keys for pins and plain text (also Ctrl+Shift+C). With several entries
 selected, *Copy as one* or Ctrl+C joins their texts, one per line and oldest first, into a new entry.

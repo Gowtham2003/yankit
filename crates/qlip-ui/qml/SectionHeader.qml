@@ -1,6 +1,7 @@
 import QtQuick
 
-// "Pinned" / "Recent" above the two groups of a history list.
+// "Pinned" / "Recent" above the two groups of a history list, and "Similar"
+// above what a search found only nearly.
 Item {
     id: header
     required property string section
@@ -14,7 +15,7 @@ Item {
         anchors.left: parent.left
         anchors.leftMargin: 18
         anchors.verticalCenter: parent.verticalCenter
-        text: header.section === "pinned" ? "Pinned" : "Recent"
+        text: ({ pinned: "Pinned", similar: "Similar" })[header.section] || "Recent"
         color: Theme.fgSurfaceVariant
         font.pixelSize: 12
         font.weight: Font.Medium

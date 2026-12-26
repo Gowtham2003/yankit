@@ -40,6 +40,9 @@ enum Cmd {
         /// The query is a regular expression. Case is ignored; (?-i) turns that off.
         #[arg(short, long, requires = "query")]
         regex: bool,
+        /// If little is found, also list entries that match but for a typo.
+        #[arg(long, requires = "query", conflicts_with = "regex")]
+        similar: bool,
         #[arg(short = 'n', long, default_value_t = 50)]
         limit: u32,
         #[arg(long, default_value_t = 0)]
@@ -611,12 +614,13 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
     }
     let mut c = Client::connect()?;
     match cmd {
-        Cmd::List { query, regex, limit, offset, kind, pinned, pins_first, tag, origin, when, json } => {
+        Cmd::List { query, regex, similar, limit, offset, kind, pinned, pins_first, tag, origin, when, json } => {
             let params = ListParams {
                 offset,
                 limit,
                 query,
                 regex,
+                similar,
                 kinds: kind,
                 pinned: pinned.then_some(true),
                 pins_first,
@@ -1239,4 +1243,13 @@ fn encryption(c: &mut Client, cmd: EncryptionCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Options that clash stop only builds with debug assertions.
+    #[test]
+    fn options_do_not_clash() {
+        <super::Cli as clap::CommandFactory>::command().debug_assert();
+    }
 }

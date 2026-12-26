@@ -605,3 +605,60 @@ fn keys_of_entries() {
     s.expire(Duration::ZERO);
     assert!(s.slots().unwrap().is_empty());
 }
+
+#[test]
+fn near_matches_come_after_exact_ones() {
+    let (_d, mut s) = store();
+    let mut add = |t: &str, at| s.insert(text_entry(t), at).unwrap().summary().id;
+    let (typo2, board, exact, other) = (add("clapboards", 1), add("the clipboard", 2), add("clipbord", 3), add("something else", 4));
+    s.set_note(other, "about the Clipboard", 5).unwrap();
+    let list = |q: &str, p: ListParams| s.list(&ListParams { query: Some(q.into()), limit: 50, similar: true, ..p }).unwrap();
+    let ids = |r: &ListResult| r.items.iter().map(|e| (e.id, e.similar)).collect::<Vec<_>>();
+    let r = list("clipbord", Default::default());
+    assert_eq!(ids(&r), [(exact, false), (other, true), (board, true), (typo2, true)]);
+    assert_eq!(r.total, 4);
+    assert_eq!(r.items[2].snippet.as_ref().unwrap().ranges, [(4, 9)]);
+    // Only if asked for, on the first page, and within the other filters
+    let plain = s.list(&ListParams { query: Some("clipbord".into()), limit: 50, ..Default::default() }).unwrap();
+    assert_eq!(ids(&plain), [(exact, false)]);
+    assert!(list("clipbord", ListParams { kinds: vec![Kind::Image], ..Default::default() }).items.is_empty());
+    assert!(list("clipbord #tag", Default::default()).items.is_empty());
+    assert_eq!(ids(&list("clipbord els", Default::default())), [(other, true)], "one word in the note, one in the text");
+    assert_eq!(ids(&list("esle", Default::default())), [(other, true)], "without the index");
+    // Enough exact ones: no others
+    for i in 0..5 {
+        s.insert(text_entry(&format!("clipbord {i}")), 10 + i).unwrap();
+    }
+    assert!(list_all(&s, "clipbord").iter().all(|e| !e.similar));
+}
+
+fn list_all(s: &Store, q: &str) -> Vec<EntrySummary> {
+    s.list(&ListParams { query: Some(q.into()), limit: 50, similar: true, ..Default::default() }).unwrap().items
+}
+
+/// `cargo test --release -p qlip-store near_speed -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn near_speed() {
+    let (_d, mut s) = store();
+    // Pseudo-random words of common syllables, so that trigrams repeat.
+    let syllables = ["con", "ter", "in", "ment", "pro", "cli", "tion", "re", "board", "ing", "data", "ver", "al", "com", "est", "ur"];
+    let mut x = 1u64;
+    let mut next = |n: usize| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (x >> 33) as usize % n };
+    for i in 0..25_000 {
+        let words = if i % 50 == 0 { 2000 } else { 60 };
+        let text: Vec<String> = (0..words).map(|_| (0..1 + next(3)).map(|_| syllables[next(16)]).collect()).collect();
+        s.insert(text_entry(&format!("{i} {}", text.join(" "))), i).unwrap();
+    }
+    s.insert(text_entry("the clipboard manager"), -1).unwrap(); // the oldest
+    for q in ["clipbord", "hepl", "contermant", "clipbord mangaer", "zzzzzzzz"] {
+        let p = |similar| ListParams { query: Some(q.into()), similar, limit: 100, ..Default::default() };
+        let time = |p: &ListParams| {
+            let mut t: Vec<_> = (0..5).map(|_| { let t = std::time::Instant::now(); let r = s.list(p).unwrap(); (t.elapsed(), r.total) }).collect();
+            t.sort();
+            t[2]
+        };
+        let oldest = s.list(&p(true)).unwrap().items.iter().any(|e| e.preview.starts_with("the clip"));
+        eprintln!("{q:20} exact {:?}, near {:?}, oldest found: {oldest}", time(&p(false)), time(&p(true)));
+    }
+}

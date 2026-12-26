@@ -501,6 +501,7 @@ impl ClipModelRust {
             limit: PAGE,
             query: (!query.trim().is_empty()).then_some(query),
             regex: self.regex,
+            similar: !self.regex,
             kinds: Kind::parse(&filter).into_iter().collect(),
             pinned: (filter == "pinned").then_some(true),
             origin: self.origin(),
@@ -648,7 +649,7 @@ impl qobject::ClipModel {
             role::CREATED => QVariant::from(&(e.created_at as f64)),
             role::TAGS => qs(&e.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ")),
             // The unnamed group only gets a heading if it follows the pins.
-            role::SECTION => qs(if self.grouped() && e.pinned { "pinned" } else { "" }),
+            role::SECTION => qs(if e.similar { "similar" } else if self.grouped() && e.pinned { "pinned" } else { "" }),
             role::NOTE => qs(e.note.as_deref().unwrap_or("")),
             role::KEY => qs(e.key.as_deref().unwrap_or("")),
             role::LAST_USED => QVariant::from(&(e.last_used_at as f64)),
@@ -740,7 +741,14 @@ impl qobject::ClipModel {
             return;
         }
         let incomplete = result.as_ref().is_ok_and(|r| r.incomplete);
-        self.as_mut().set_search_hint(QString::from(if incomplete { "older entries not searched" } else { "" }));
+        let similar = result.as_ref().map_or(0, |r| r.items.iter().filter(|e| e.similar).count());
+        let hint = match &result {
+            Ok(_) if incomplete => "older entries not searched".into(),
+            Ok(r) if similar > 0 && similar == r.items.len() => "no exact match".into(),
+            Ok(r) if similar > 0 => format!("{} exact", r.items.len() - similar),
+            _ => String::new(),
+        };
+        self.as_mut().set_search_hint(QString::from(hint.as_str()));
         unsafe { self.as_mut().begin_reset_model() };
         match result {
             Ok(page) => {
@@ -1228,6 +1236,7 @@ impl qobject::ClipModel {
             Some(row) => {
                 let old = &self.items[row];
                 entry.snippet = old.snippet.clone(); // events do not know the search
+                entry.similar = old.similar;
                 let moved_up = entry.last_used_at > old.last_used_at;
                 if !belongs && self.left_view(&entry) {
                     self.as_mut().remove_ids(&HashSet::from([entry.id]));
