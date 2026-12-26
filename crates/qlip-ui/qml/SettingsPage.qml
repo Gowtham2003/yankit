@@ -85,7 +85,7 @@ Item {
                     return (v / n) + unit;
             return v;
         }
-        if (key === "max_age") {
+        if (key === "max_age" || key === "clear_after") {
             if (v <= 0)
                 return 0;
             if (v % 86400 === 0)
@@ -970,6 +970,31 @@ Item {
                     ToggleSwitch {
                         checked: page.priv.respect_secret_hint !== false
                         onToggled: on => page.set("privacy", "respect_secret_hint", on)
+                    }
+                }
+                SettingRow {
+                    label: "Empty the clipboard after a copy"
+                    description: page.priv.clear_after > 0 ? "This long after each copy. Entries stay in the history." : "Off: a copy stays on the clipboard until the next one."
+                    Row {
+                        spacing: 12
+                        NumberField {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 130
+                            visible: page.priv.clear_after > 0
+                            suffix: "minutes"
+                            decimals: true
+                            unitScale: 60
+                            value: page.priv.clear_after
+                            generation: page.generation
+                            onEdited: v => page.set("privacy", "clear_after", v)
+                            onValidChanged: page.setInvalid("privacy.clear_after", !valid && visible)
+                            onVisibleChanged: page.setInvalid("privacy.clear_after", !valid && visible)
+                        }
+                        ToggleSwitch {
+                            anchors.verticalCenter: parent.verticalCenter
+                            checked: page.priv.clear_after > 0
+                            onToggled: on => page.set("privacy", "clear_after", on ? 300 : 0)
+                        }
                     }
                 }
                 SettingRow {

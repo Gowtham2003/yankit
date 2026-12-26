@@ -48,6 +48,13 @@ Window {
         Qt.quit();
     }
 
+    signal saveRequested(var id)
+    EntryDrag {
+        id: drag
+        clips: win.clips
+        onFailed: win.report(false)
+    }
+
     // ------------------------------------------------------------ pages
     // "history" (the table) or "settings" (`--settings` opens on it).
     property string page: "history"
@@ -434,6 +441,8 @@ Window {
         } catch (e) {
             actionList = [];
         }
+        if (list.currentItem && list.currentItem.kind !== "files")
+            actionList = actionList.concat([{ id: "save", name: "Save as…" }]);
         if (actionList.length === 0 && clips.opError !== "")
             report(false);
         menuOpen = true;
@@ -448,6 +457,10 @@ Window {
         if (!a)
             return;
         menuOpen = false;
+        if (a.id === "save") {
+            saveRequested(idAt(list.currentIndex));
+            return;
+        }
         report(clips.runAction(list.currentIndex, a.id), a.name + ": done");
         list.forceActiveFocus();
     }
@@ -1151,6 +1164,10 @@ Window {
                         win.copyCurrent();
                     }
                     onPinClicked: win.clips.togglePin(index)
+                    onDragStarted: area => {
+                        const ids = selected ? win.selectedIds() : [entryId];
+                        drag.start(area, ids, preview, thumb ?? "");
+                    }
                 }
 
                 Keys.onPressed: event => {

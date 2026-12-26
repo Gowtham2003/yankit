@@ -56,6 +56,9 @@ qlip copy 42         # put entry 42 back on the clipboard
 qlip copy 42 --plain   # only the text, without formatting
 qlip copy 42 43 44   # join them in this order into a new entry (--separator ', ')
 qlip sequence --last 3 # paste the last 3 copies one after another (or give ids)
+qlip copy 42 --as md   # as a file to paste into a folder, mail or chat: txt, html, md or png
+qlip save 42 notes.md   # save it as a file; the ending says as what
+qlip once            # the next copy is not saved (--clear 30s also empties the clipboard after it)
 qlip get 42          # print it
 qlip pin 42 43 / qlip unpin 42   # pinned entries survive `clear` and history limits
 qlip move-pin 42 up    # or down, top, bottom
@@ -126,6 +129,15 @@ which some terminals would run. While pasting is on, any program running as you 
 
 The manager has the same keys for pins and plain text (also Ctrl+Shift+C). With several entries
 selected, *Copy as one* or Ctrl+C joins their texts, one per line and oldest first, into a new entry.
+
+**Dragging** an entry out of the popup or the manager drops it into another window: text as text, images and
+files as files. In the manager, several selected entries go together. If the window does not take it, the popup
+comes back.
+
+**Other forms:** *Actions* (Ctrl+O) also copies formatted text as Markdown, a table (CSV or from a spreadsheet),
+XML or INI as JSON, or an entry as a `.md`, `.html`, `.txt` or `.png` file; *Save as…* saves it where you want.
+The files that qlip makes to be pasted or dropped are in memory, readable only by you, and gone after a day,
+after 19 newer ones, when you delete the entry, or when you log out. So paste them soon.
 
 **Deleting** can be undone for a minute with *Undo* or Ctrl+Z in the manager, also after clearing the
 history. Until then the entries are only in qlipd's memory, so a restart ends it.
@@ -362,6 +374,15 @@ command = "kate --stdin"
 Data lives in `~/.local/share/qlip/` (`qlip.db`, plus `blobs/` for large items).
 Clipboard content that a password manager marks as secret (`x-kde-passwordManagerHint`)
 is never stored.
+
+### Temporary copies
+
+`qlip once`, or *Don't save the next copy* in the tray menu, keeps the next copy (within a minute) out of the
+history. You can paste it as usual. Give it a key in your desktop's shortcut settings if you need it often.
+
+*Settings → Privacy → Empty the clipboard after a copy* (`qlip config set privacy.clear_after 5m`) removes each
+copy from the clipboard after that time, unless you copied something else meanwhile. The history keeps the
+entry, and the mouse selection is left alone.
 
 ### Text that is never saved
 

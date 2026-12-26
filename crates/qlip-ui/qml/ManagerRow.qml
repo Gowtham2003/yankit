@@ -28,6 +28,7 @@ Item {
     readonly property bool current: ListView.isCurrentItem
 
     signal clicked(int modifiers)
+    signal dragStarted(var area)
     signal doubleClicked
     signal pinClicked
 
@@ -177,10 +178,10 @@ Item {
         }
     }
 
-    MouseArea {
+    RowMouse {
         id: area
         anchors.fill: parent
-        hoverEnabled: true
+        onDragStarted: row.dragStarted(area)
         onClicked: mouse => row.clicked(mouse.modifiers)
         onDoubleClicked: row.doubleClicked()
     }

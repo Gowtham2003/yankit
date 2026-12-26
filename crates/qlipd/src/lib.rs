@@ -20,5 +20,6 @@ mod template;
 mod transfer;
 pub mod tray;
 pub mod watch;
+mod convert;
 mod when;
 pub mod wayland;

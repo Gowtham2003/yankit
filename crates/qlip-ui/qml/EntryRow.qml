@@ -21,6 +21,7 @@ Item {
     readonly property bool current: ListView.isCurrentItem
     signal hovered(point globalPos)
     signal activated
+    signal dragStarted(var area)
 
     implicitHeight: Theme.rowHeight
 
@@ -95,11 +96,12 @@ Item {
         }
     }
 
-    MouseArea {
+    RowMouse {
+        id: area
         anchors.fill: parent
-        hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onPositionChanged: mouse => row.hovered(mapToGlobal(mouse.x, mouse.y))
         onClicked: row.activated()
+        onDragStarted: row.dragStarted(area)
     }
 }

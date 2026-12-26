@@ -112,6 +112,7 @@ async fn icon_follows_recording_and_settings() {
     };
     assert_eq!(name().await, "edit-paste");
     let items = menu(&conn, &icon).await;
+    assert!(items.iter().any(|m| m.1 == "Don't save the next copy"));
     let id = items.iter().find(|m| m.1 == "Pause for 10 minutes").unwrap().0;
     conn.call_method(Some(icon.as_str()), "/MenuBar", Some("com.canonical.dbusmenu"), "Event", &(id, "clicked", Value::from(0i32), 0u32))
         .await

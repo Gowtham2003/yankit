@@ -40,6 +40,16 @@ QtObject {
         onPaletteChanged: Qt.callLater(root.refreshTheme)
     }
 
+    property var saveDialog: null
+    function saveEntry(id) {
+        if (!saveDialog)
+            saveDialog = Qt.createComponent(Qt.resolvedUrl("SaveDialog.qml")).createObject(null, { clips: clips });
+        const path = clips.savePath(id);
+        saveDialog.ask(id, path);
+        if (path === "")
+            saveDialog.error = clips.opError;
+    }
+
     function refreshTheme() {
         Theme.apply(clips.loadTheme(systemPalette.window.hslLightness < 0.5));
     }
@@ -55,6 +65,7 @@ QtObject {
                 Qt.exit(1);
                 return;
             }
+            window.saveRequested.connect(saveEntry);
             clips.start();
             window.visible = true;
             return;
@@ -70,6 +81,7 @@ QtObject {
             Qt.exit(1);
             return;
         }
+        window.saveRequested.connect(saveEntry);
         clips.start();
         if (clips.startVisible)
             window.showPanel();

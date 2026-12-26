@@ -7,15 +7,16 @@ import dev.qlip
 Window {
     id: win
     required property ClipModel clips
+    signal saveRequested(var id)
 
     title: "qlip"
     width: Math.round(panel.cardWidth)
     height: 600
-    flags: Qt.FramelessWindowHint | Qt.Dialog
+    flags: Qt.FramelessWindowHint | Qt.Dialog | (panel.dragging ? Qt.WindowTransparentForInput : 0)
     color: "transparent"
     visible: false
 
-    onActiveChanged: if (!active && visible) hidePanel()
+    onActiveChanged: if (!active && visible && !panel.dragging) hidePanel()
     onClosing: close => {
         close.accepted = false;
         hidePanel();
@@ -50,5 +51,6 @@ Window {
         clips: win.clips
         overlay: false
         onCloseRequested: win.hidePanel()
+        onSaveRequested: id => win.saveRequested(id)
     }
 }

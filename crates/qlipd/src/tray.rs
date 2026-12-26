@@ -71,6 +71,9 @@ impl ksni::Tray for Icon {
                 t.daemon.set_paused(Some(Pause { until: Some(now_ms() + SHORT_PAUSE_MS) }));
             }));
         }
+        if self.paused.is_none() {
+            items.push(item("Don't save the next copy", |t| t.daemon.skip_next(None)));
+        }
         items.push(MenuItem::Separator);
         items.push(item("Settings", |_| launch_ui("--settings")));
         items

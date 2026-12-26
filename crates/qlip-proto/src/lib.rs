@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 pub mod keys;
 mod client;
-pub use client::{Client, ClientError};
+pub use client::{Client, ClientError, save_as};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -373,6 +373,58 @@ pub struct ActivateParams {
     /// Only the text, without formatting.
     #[serde(default)]
     pub plain: bool,
+    /// As a file that other programs can paste.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileFormat>,
+}
+
+/// A kind of file that an entry can become.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileFormat {
+    Txt,
+    Html,
+    Md,
+    Png,
+}
+
+impl FileFormat {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "txt" => Some(Self::Txt),
+            "html" | "htm" => Some(Self::Html),
+            "md" | "markdown" => Some(Self::Md),
+            "png" => Some(Self::Png),
+            _ => None,
+        }
+    }
+}
+
+/// `file`: make a file of an entry. It is private and does not stay for long.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileParams {
+    pub id: i64,
+    /// Absent: an image as it is, other entries as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<FileFormat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileResult {
+    pub path: String,
+    /// The same as a `file://` address.
+    pub uri: String,
+}
+
+/// `skip_next`: do not save what is copied next.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SkipNextParams {
+    /// Also empty the clipboard this long after that copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_after_secs: Option<u64>,
+    /// Save it after all.
+    #[serde(default)]
+    pub cancel: bool,
 }
 
 /// `paste`.
@@ -381,6 +433,8 @@ pub struct PasteParams {
     pub id: i64,
     #[serde(default)]
     pub plain: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileFormat>,
 }
 
 /// `pin.move`: put the pin `id` in the place of the pin `to`.
@@ -687,6 +741,9 @@ pub struct RunActionResult {
     /// The entry the action produced and copied, if it produces one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<EntrySummary>,
+    /// It copied the entry as such a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileFormat>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -927,6 +984,8 @@ pub mod method {
     pub const JOIN: &str = "join";
     /// Bring back what the last `delete` or `clear` deleted.
     pub const UNDO: &str = "undo";
+    pub const FILE: &str = "file";
+    pub const SKIP_NEXT: &str = "skip_next";
     pub const TEMPLATE_FIELDS: &str = "template.fields";
     pub const TEMPLATE_FILL: &str = "template.fill";
     pub const SEQUENCE_START: &str = "sequence.start";

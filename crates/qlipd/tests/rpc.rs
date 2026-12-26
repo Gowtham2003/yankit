@@ -26,6 +26,7 @@ impl Harness {
         let store = qlip_store::Store::open(&dir.path().join("data")).unwrap();
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let daemon = Daemon::new(store, cfg, None);
+        daemon.set_files_dir(dir.path().join("files"));
         let listener = rt.block_on(async { server::bind(&socket).unwrap() });
         rt.spawn(server::serve(listener, Arc::clone(&daemon)));
         Self { _dir: dir, socket, daemon, rt }
@@ -422,7 +423,7 @@ fn actions_list_and_run() {
         let r: qlip_proto::ActionsResult = h.client().call(method::ACTIONS, IdParams { id }).unwrap();
         r.actions.into_iter().map(|a| a.id).collect()
     };
-    assert_eq!(names(issue), ["config:0"]);
+    assert_eq!(names(issue), ["builtin:file-txt", "config:0"]);
     assert!(names(padded).contains(&"builtin:trim".to_string()));
 
     let r: qlip_proto::RunActionResult = c.call(method::RUN_ACTION, json!({ "id": issue, "action": "config:0" })).unwrap();
@@ -1151,4 +1152,64 @@ fn reads_qr_codes_in_images() {
     std::thread::sleep(Duration::from_millis(400));
     assert!(find(&mut c, "tok_").is_empty(), "matches a rule");
     assert_eq!(find(&mut c, "").len(), 3, "the image is kept");
+}
+
+#[test]
+fn entries_in_other_forms() {
+    let h = Harness::new(Config::default());
+    let mut c = h.client();
+    h.capture(Selection::Clipboard, &[("text/plain", b"Hi there"), ("text/html", b"<p>Hi <b>there</b></p>")]);
+    h.text("name,age\nAnn,30");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(4, 4).write_to(&mut png, image::ImageFormat::Bmp).unwrap();
+    h.capture(Selection::Clipboard, &[("image/bmp", png.get_ref())]);
+    let items = all(&mut c);
+    let (image, table, rich) = (items[0].id, items[1].id, items[2].id);
+    let mut names = |id| {
+        let r: qlip_proto::ActionsResult = c.call(method::ACTIONS, IdParams { id }).unwrap();
+        r.actions.into_iter().map(|a| a.id).filter(|a| a.contains("file") || a.contains("json") || a.contains("markdown")).collect::<Vec<_>>()
+    };
+    assert_eq!(names(rich), ["builtin:markdown", "builtin:file-md", "builtin:file-html", "builtin:file-txt"]);
+    assert_eq!(names(table), ["builtin:json", "builtin:file-txt"]);
+    assert_eq!(names(image), ["builtin:file-png"]);
+
+    let mut file = |id: i64, format: Option<&str>| {
+        let r: Result<serde_json::Value, _> = c.call(method::FILE, json!({ "id": id, "format": format }));
+        r.map(|r| std::path::PathBuf::from(r["path"].as_str().unwrap()))
+    };
+    let path = file(rich, Some("md")).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hi **there**");
+    assert!(path.file_name().unwrap().to_str().unwrap().starts_with("Text 20"), "{path:?}");
+    assert_eq!(std::fs::read_to_string(file(rich, None).unwrap()).unwrap(), "Hi there");
+    assert!(file(table, Some("html")).is_err() && file(table, Some("png")).is_err() && file(image, Some("txt")).is_err() && file(999, None).is_err());
+    assert_eq!(file(image, None).unwrap().extension().unwrap(), "bmp");
+    assert!(std::fs::read(file(image, Some("png")).unwrap()).unwrap().starts_with(b"\x89PNG"));
+    let _: serde_json::Value = c.call(method::DELETE, json!({ "ids": [rich] })).unwrap();
+    assert!(!path.exists(), "the file of a deleted entry goes too");
+}
+
+#[test]
+fn next_copy_is_not_saved() {
+    let h = Harness::new(Config::default());
+    let mut c = h.client();
+    let mut skip = |p: serde_json::Value| drop(c.call::<serde_json::Value>(method::SKIP_NEXT, p).unwrap());
+    h.text("one");
+    skip(json!({}));
+    h.text("hidden");
+    h.text("two");
+    skip(json!({}));
+    skip(json!({ "cancel": true }));
+    h.text("three");
+    assert_eq!(all(&mut h.client()).iter().map(|e| e.preview.as_str()).collect::<Vec<_>>(), ["three", "two", "one"]);
+
+    // Highlighting the text does not save it either.
+    let h = Harness::new(Config::parse("[history]\nignore_primary = false").unwrap());
+    let mut c = h.client();
+    let _: serde_json::Value = c.call(method::SKIP_NEXT, json!({})).unwrap();
+    let primary = |t: &str| h.capture(Selection::Primary, &[("text/plain;charset=utf-8", t.as_bytes())]);
+    primary("hidden");
+    h.text("hidden");
+    primary("hidden");
+    primary("shown");
+    assert_eq!(all(&mut c).iter().map(|e| e.preview.as_str()).collect::<Vec<_>>(), ["shown"]);
 }

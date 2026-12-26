@@ -278,6 +278,19 @@ pub fn human_size(n: u64) -> String {
     }
 }
 
+/// A path for a `file://` URI.
+pub(crate) fn percent_encode(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 pub(crate) fn percent_decode(s: &str) -> String {
     fn hex(b: u8) -> Option<u8> {
         (b as char).to_digit(16).map(|d| d as u8)
@@ -446,6 +459,7 @@ mod tests {
     fn percent_decoding() {
         assert_eq!(percent_decode("/a%20b/%E2%9C%93"), "/a b/✓");
         assert_eq!(percent_decode("/100%"), "/100%");
+        assert_eq!(percent_encode("/a b/✓%"), "/a%20b/%E2%9C%93%25");
         assert_eq!(percent_decode("/x%2"), "/x%2");
         assert_eq!(percent_decode("/%✓"), "/%✓");
     }

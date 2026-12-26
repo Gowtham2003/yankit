@@ -7,10 +7,13 @@ import dev.qlip
 Window {
     id: win
     required property ClipModel clips
+    signal saveRequested(var id)
 
     title: "qlip"
     color: "transparent"
     visible: false
+    // While dragging, the drop goes to the window below.
+    flags: Qt.Window | (panel.dragging ? Qt.WindowTransparentForInput : 0)
 
     LayerShell.Window.scope: "qlip"
     LayerShell.Window.layer: LayerShell.Window.LayerOverlay
@@ -46,5 +49,6 @@ Window {
         clips: win.clips
         overlay: true
         onCloseRequested: win.hidePanel()
+        onSaveRequested: id => win.saveRequested(id)
     }
 }

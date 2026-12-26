@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
+    FileFormat, SkipNextParams,
     JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, SequenceParams, SequenceStatus, EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
     AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, FillParams, OcrState, OcrStatus, TemplateFields, UndoResult, PasteResult, RpcError, ShortcutResult, ShortcutSetParams, ShortcutGetParams, PressParams, PressResult,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
@@ -87,6 +88,9 @@ enum Cmd {
         /// Only the text, without formatting.
         #[arg(long)]
         plain: bool,
+        /// As a file that other programs can paste: txt, html, md or png.
+        #[arg(long = "as", value_name = "FORMAT", value_parser = parse_format, conflicts_with = "plain")]
+        file: Option<FileFormat>,
         /// Put this between joined entries instead of a line break.
         #[arg(long)]
         separator: Option<String>,
@@ -99,6 +103,27 @@ enum Cmd {
         /// Only the text, without formatting.
         #[arg(long)]
         plain: bool,
+        /// As a file: txt, html, md or png.
+        #[arg(long = "as", value_name = "FORMAT", value_parser = parse_format, conflicts_with = "plain")]
+        file: Option<FileFormat>,
+    },
+    /// Do not save what is copied next (within a minute).
+    Once {
+        /// Also empty the clipboard this long after that copy, such as 30s or 5m.
+        #[arg(long, value_name = "TIME", value_parser = parse_pause)]
+        clear: Option<u64>,
+        /// Save the next copy after all.
+        #[arg(long, conflicts_with = "clear")]
+        cancel: bool,
+    },
+    /// Save an entry as a file: an image as it is, other entries as text.
+    Save {
+        id: i64,
+        /// The extension says what it becomes: .txt, .html, .md or .png.
+        path: std::path::PathBuf,
+        /// Replace the file if there is one.
+        #[arg(long)]
+        force: bool,
     },
     /// Fill in a template (an entry with the tag `template`) and copy the result.
     ///
@@ -650,7 +675,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 }
             }
         }
-        Cmd::Copy { ids, plain, separator, target } => {
+        Cmd::Copy { ids, plain, file, separator, target } => {
             let id = if let [id] = ids[..] {
                 id
             } else {
@@ -660,10 +685,17 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 }
                 r.entry.id
             };
-            let _: EntrySummary = c.call(method::ACTIVATE, ActivateParams { id, target: target.target(), plain })?;
+            let _: EntrySummary = c.call(method::ACTIVATE, ActivateParams { id, target: target.target(), plain, file })?;
         }
-        Cmd::Paste { id, plain } => {
-            let r: PasteResult = c.call(method::PASTE, PasteParams { id, plain })?;
+        Cmd::Once { clear, cancel } => {
+            let _: serde_json::Value = c.call(method::SKIP_NEXT, SkipNextParams { clear_after_secs: clear, cancel })?;
+            eprintln!("{}", if cancel { "the next copy is saved" } else { "the next copy within a minute is not saved" });
+        }
+        Cmd::Save { id, path, force } => {
+            qlip_proto::save_as(&mut c, id, &path, force)?;
+        }
+        Cmd::Paste { id, plain, file } => {
+            let r: PasteResult = c.call(method::PASTE, PasteParams { id, plain, file })?;
             if let Some(why) = r.reason {
                 return Err(format!("copied, but not pasted: {why}").into());
             }
@@ -692,7 +724,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             let target = (!paste).then(|| target.target());
             let e: EntrySummary = c.call(method::TEMPLATE_FILL, FillParams { id, values, target })?;
             if paste {
-                let r: PasteResult = c.call(method::PASTE, PasteParams { id: e.id, plain: false })?;
+                let r: PasteResult = c.call(method::PASTE, PasteParams { id: e.id, plain: false, file: None })?;
                 if let Some(why) = r.reason {
                     return Err(format!("copied, but not pasted: {why}").into());
                 }
@@ -1048,7 +1080,7 @@ fn pick(c: &mut Client, query: Option<String>, limit: u32, origin: Option<Origin
     let Some(id) = chosen.split('\t').next().and_then(|s| s.trim().parse::<i64>().ok()) else {
         return Ok(ExitCode::from(130)); // cancelled
     };
-    match c.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target, plain: false }) {
+    match c.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target, plain: false, file: None }) {
         Ok(_) => Ok(ExitCode::SUCCESS),
         Err(ClientError::Rpc(e)) => Err(e.message.into()),
         Err(e) => Err(e.into()),
@@ -1064,6 +1096,10 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn parse_format(s: &str) -> std::result::Result<FileFormat, String> {
+    FileFormat::parse(s).ok_or_else(|| "use txt, html, md or png".into())
 }
 
 fn parse_pause(s: &str) -> std::result::Result<u64, String> {

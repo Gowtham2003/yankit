@@ -9,6 +9,8 @@ Item {
     required property ClipModel clips
     property bool overlay: true
     signal closeRequested
+    signal saveRequested(var id)
+    readonly property bool dragging: drag.active
 
     // The preview pane is hidden by default; the choice lasts for the process.
     property bool previewShown: false
@@ -61,6 +63,8 @@ Item {
         } catch (e) {
             actionList = [];
         }
+        if (list.currentItem.kind !== "files")
+            actionList = actionList.concat([{ id: "save", name: "Save as…" }]);
         if (actionList.length === 0 && clips.opError !== "")
             errorText = clips.opError;
         place(menu, menu.wantedHeight);
@@ -110,6 +114,12 @@ Item {
         if (!a)
             return;
         menuOpen = false;
+        if (a.id === "save") {
+            const id = JSON.parse(clips.idsBetween(list.currentIndex, list.currentIndex))[0];
+            closeRequested();
+            saveRequested(id);
+            return;
+        }
         if (clips.runAction(list.currentIndex, a.id)) {
             closeRequested();
         } else {
@@ -432,9 +442,21 @@ Item {
         }
     }
 
+    EntryDrag {
+        id: drag
+        clips: panel.clips
+        onFailed: panel.errorText = panel.clips.opError
+        onFinished: dropped => {
+            if (dropped)
+                panel.closeRequested();
+            else
+                panel.focusSearch();
+        }
+    }
+
     Rectangle {
         anchors.fill: parent
-        visible: panel.overlay
+        visible: panel.overlay && !panel.dragging
         color: Theme.scrim
         opacity: Theme.scrimOpacity * card.opacity
         MouseArea {
@@ -448,6 +470,7 @@ Item {
 
     Rectangle {
         id: card
+        visible: !panel.dragging // or it would cover the window to drop on
         width: panel.overlay ? Math.min(panel.cardWidth, panel.width - 48) : panel.width
         height: panel.overlay ? Math.min(600, panel.height - 48) : panel.height
         anchors.centerIn: parent
@@ -734,6 +757,11 @@ Item {
             delegate: EntryRow {
                 width: ListView.view.width
                 onHovered: pos => panel.hoverRow(index, pos)
+                onDragStarted: area => {
+                    list.currentIndex = index;
+                    panel.menuOpen = panel.tagsOpen = false;
+                    drag.start(area, [entryId], preview, thumb ?? "");
+                }
                 onActivated: {
                     list.currentIndex = index;
                     panel.choose();

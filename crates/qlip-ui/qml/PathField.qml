@@ -7,6 +7,8 @@ Item {
     property alias text: input.text
     property alias input: input.input
     property bool save // a new file, not one that exists
+    property string suffix: "qlip"
+    property var filters: null // those of the file dialog, if not for histories
     signal accepted
     signal rejected
 
@@ -19,7 +21,9 @@ Item {
             if (!picker.item)
                 return;
             picker.item.fileMode = save ? 1 /* SaveFile */ : 0 /* OpenFile */;
-            picker.item.defaultSuffix = save ? "qlip" : "";
+            picker.item.defaultSuffix = save ? suffix : "";
+            if (filters)
+                picker.item.nameFilters = filters;
         }
         picker.item.open();
     }

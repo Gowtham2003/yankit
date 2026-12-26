@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
-use qlip_proto::{ExportParams, ExportResult, FillParams, ImportFileParams, PressParams, PressResult, ShortcutGetParams, ShortcutResult, ShortcutSetParams, UndoResult};
+use qlip_proto::{ExportParams, ExportResult, FillParams, ImportFileParams, PressParams, PressResult, FileFormat, FileParams, FileResult, SkipNextParams, ShortcutGetParams, ShortcutResult, ShortcutSetParams, UndoResult};
+use crate::convert;
 use crate::shortcut::EntryKeys;
 use qlip_proto::{
     AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus,
@@ -52,6 +53,9 @@ struct Runtime {
     clipboard_entry: Option<i64>,
     /// What the clipboard has now.
     clip: Clip,
+    skip_next: Option<SkipNext>,
+    /// The text of the copy that was not saved, while it is on the clipboard.
+    skipped: Option<Vec<u8>>,
     /// The last stored mouse selection, for merging adjusted selections.
     last_selection: Option<LastSelection>,
     /// What sync last copied, and when: the same content coming back soon
@@ -71,6 +75,12 @@ enum Clip {
     Entry(i64),
 }
 
+/// The next copy is not saved.
+struct SkipNext {
+    until: Instant,
+    clear_after: Option<Duration>,
+}
+
 struct Sequence {
     /// After the one on the clipboard.
     rest: VecDeque<i64>,
@@ -81,6 +91,8 @@ struct Sequence {
     next_at: Option<Instant>,
 }
 
+/// `skip_next` is about a copy within this time.
+const SKIP_WITHIN: Duration = Duration::from_secs(60);
 /// How long a deletion can be undone.
 const UNDO_TIME: Duration = Duration::from_secs(60);
 /// How long the key of an entry may be held; after that it is only copied.
@@ -122,6 +134,10 @@ pub struct Daemon {
     trash_wake: tokio::sync::Notify,
     /// Deleted entries are gone for good, and with them their keys.
     keys_wake: tokio::sync::Notify,
+    /// For the files made of entries.
+    files_dir: Mutex<Option<std::path::PathBuf>>,
+    /// Counts the changes of the clipboard.
+    clip_turn: Arc<std::sync::atomic::AtomicU64>,
     keys_lock: tokio::sync::Mutex<()>,
     press_lock: tokio::sync::Mutex<()>,
     /// Look again whether images can be read.
@@ -142,7 +158,7 @@ pub struct Daemon {
     script_requests_rx: Mutex<Option<mpsc::UnboundedReceiver<Request>>>,
     wl: Option<WaylandHandle>,
     events: broadcast::Sender<DaemonEvent>,
-    rt: Mutex<Runtime>,
+    rt: Arc<Mutex<Runtime>>,
     /// Where the paused state is saved.
     pause_file: Mutex<Option<std::path::PathBuf>>,
     pause_changed: tokio::sync::Notify,
@@ -250,12 +266,14 @@ impl Daemon {
             script_requests_rx: Mutex::new(Some(script_requests_rx)),
             wl,
             events,
-            rt: Mutex::new(Runtime::default()),
+            rt: Default::default(),
             pause_file: Mutex::new(None),
             pause_changed: tokio::sync::Notify::new(),
             ocr_wake: tokio::sync::Notify::new(),
             trash_wake: tokio::sync::Notify::new(),
             keys_wake: tokio::sync::Notify::new(),
+            files_dir: Default::default(),
+            clip_turn: Default::default(),
             keys_lock: Default::default(),
             press_lock: Default::default(),
         })
@@ -531,7 +549,12 @@ impl Daemon {
         if let Event::Ignored { selection: Selection::Clipboard, reason, .. } = &e
             && !matches!(reason, IgnoreReason::OwnSource)
         {
-            self.rt.lock().unwrap().clip = Clip::NotStored;
+            let after = {
+                let mut rt = self.rt.lock().unwrap();
+                (rt.clip, rt.skipped) = (Clip::NotStored, None);
+                rt.skip_next.take().and_then(|s| s.clear_after)
+            };
+            self.clear_later(after);
         }
         match e {
             Event::Read { .. } => {} // see `run_ingest`
@@ -561,7 +584,7 @@ impl Daemon {
             self.rt.lock().unwrap().clip = Clip::NotStored; // until it is
         }
         // Paused (e.g. while copying something sensitive) also stops syncing.
-        if self.paused().is_some() {
+        if self.skips(&c) || self.paused().is_some() {
             return;
         }
         let st = self.settings();
@@ -778,7 +801,10 @@ impl Daemon {
                 json(result)
             }
             method::ACTIVATE => {
-                let ActivateParams { id, target, plain } = params(p)?;
+                let ActivateParams { id, target, plain, file } = params(p)?;
+                if let Some(format) = file {
+                    return json(self.activate_file(id, format, target).await?);
+                }
                 self.activate(id, target, plain).await
             }
             method::PIN | method::UNPIN if p.get("ids").is_some() => {
@@ -903,7 +929,7 @@ impl Daemon {
                     .settings()
                     .actions
                     .iter()
-                    .filter(|a| a.applies(e.summary.kind, e.text.as_deref()))
+                    .filter(|a| a.applies(e.summary.kind, e.text.as_deref(), has_html(&e)))
                     .map(Action::info)
                     .collect();
                 if let Some(scripts) = self.scripts() {
@@ -935,8 +961,22 @@ impl Daemon {
                 self.config_result()
             }
             method::PASTE => {
-                let PasteParams { id, plain } = params(p)?;
-                json(self.paste(id, plain).await?)
+                let PasteParams { id, plain, file } = params(p)?;
+                json(self.paste(id, plain, file).await?)
+            }
+            method::FILE => {
+                let FileParams { id, format } = params(p)?;
+                let path = self.make_file(id, format).await?;
+                json(FileResult { uri: file_uri(&path), path: path.to_string_lossy().into_owned() })
+            }
+            method::SKIP_NEXT => {
+                let p: SkipNextParams = params(p)?;
+                if p.cancel {
+                    self.rt.lock().unwrap().skip_next = None;
+                } else {
+                    self.skip_next(p.clear_after_secs.map(Duration::from_secs));
+                }
+                json(serde_json::json!({}))
             }
             method::PASTE_STATUS => json(PasteStatus {
                 enabled: self.settings().cfg.paste.enabled,
@@ -1195,8 +1235,9 @@ impl Daemon {
                 Some(clip) => Some(self.add_reps(clip.0, true).await?),
                 None => None,
             };
-            return json(RunActionResult { entry });
+            return json(RunActionResult { entry, file: None });
         }
+        let formatted = has_html(&e);
         let (kind, text) = (e.summary.kind, e.text);
         let st = self.settings();
         let action = st
@@ -1204,22 +1245,30 @@ impl Daemon {
             .iter()
             .find(|a| a.id == action_id)
             .ok_or_else(|| RpcError::new(RpcError::NOT_FOUND, format!("no action {action_id:?}")))?;
-        if !action.applies(kind, text.as_deref()) {
+        if !action.applies(kind, text.as_deref(), formatted) {
             return Err(RpcError::new(
                 RpcError::INVALID_PARAMS,
                 format!("action {:?} does not apply to entry {id}", action.name),
             ));
         }
         tracing::info!(id, action = %action.id, "running action");
+        let html = match action.run {
+            crate::actions::Run::Markdown => self.db(move |s| s.load(id, "text/html")).await?.map(|d| convert::decode(&d)),
+            _ => None,
+        };
         let outcome = action
-            .run(id, text.as_deref().unwrap_or(""), st.cfg.history.max_text_size as usize)
+            .run(id, text.as_deref().unwrap_or(""), html, st.cfg.history.max_text_size as usize)
             .await
             .map_err(|e| RpcError::new(RpcError::ACTION_FAILED, format!("{}: {e}", action.name)))?;
         let entry = match outcome {
             Outcome::Nothing => None,
+            Outcome::File(format) => {
+                self.activate_file(id, format, Target::Clipboard).await?;
+                return json(RunActionResult { entry: None, file: Some(format) });
+            }
             Outcome::Copy(text) => Some(self.add_text(text, true).await?),
         };
-        json(RunActionResult { entry })
+        json(RunActionResult { entry, file: None })
     }
 
     async fn import_klipper(&self, path: Option<String>) -> RpcResult {
@@ -1282,6 +1331,8 @@ impl Daemon {
         let mut rt = self.rt.lock().unwrap();
         (rt.clipboard_entry, rt.clip) = (Some(id), Clip::Entry(id));
         rt.sequence = None;
+        drop(rt);
+        self.clear_later(None);
     }
 
     /// Next to the database, for what is not part of the history.
@@ -1384,7 +1435,7 @@ impl Daemon {
         }
         let released = tokio::task::spawn_blocking(|| qlip_wayland::wait_released(KEYS_HELD)).await.map_err(internal)?;
         if matches!(released, Ok(true)) {
-            self.paste(paste, false).await?;
+            self.paste(paste, false, None).await?;
         } else {
             tracing::info!(id, ?released, "only copied: the keys were not released");
             self.activate(paste, Target::Clipboard, false).await?;
@@ -1421,6 +1472,9 @@ impl Daemon {
             }
         }
         if !ids.is_empty() {
+            if let Some(files) = self.files() {
+                files.remove(&ids);
+            }
             self.emit(DaemonEvent::EntriesRemoved { ids });
         }
         json(CountResult { count, undo: false })
@@ -1546,6 +1600,103 @@ impl Daemon {
         self.wl.as_ref().ok_or_else(|| RpcError::new(RpcError::NO_CLIPBOARD, "qlipd is running without Wayland"))
     }
 
+    pub fn set_files_dir(&self, dir: std::path::PathBuf) {
+        *self.files_dir.lock().unwrap() = Some(dir);
+    }
+
+    fn files(&self) -> Option<convert::Files> {
+        self.files_dir.lock().unwrap().clone().map(convert::Files::new)
+    }
+
+    /// Make a file of an entry, for programs that want one.
+    async fn make_file(&self, id: i64, format: Option<FileFormat>) -> Result<std::path::PathBuf, RpcError> {
+        let made = self
+            .db(move |s| {
+                let Some((e, text)) = text_of(s, id)? else { return Ok(None) };
+                Ok(Some((e, text, s.load_all(id)?)))
+            })
+            .await?;
+        let (e, text, reps) = made.ok_or_else(|| not_found(id))?;
+        if e.kind == Kind::Files {
+            return Err(RpcError::new(RpcError::INVALID_PARAMS, "this entry is about files already"));
+        }
+        let files = self.files().ok_or_else(|| RpcError::new(RpcError::INTERNAL, "no directory for files"))?;
+        tokio::task::spawn_blocking(move || {
+            let (data, extension) =
+                convert::file(&reps, text.as_deref(), format).map_err(|m| RpcError::new(RpcError::INVALID_PARAMS, m))?;
+            let copied = chrono::DateTime::from_timestamp_millis(e.last_used_at).unwrap_or_default().with_timezone(&chrono::Local);
+            let name = format!("{} {}.{extension}", if e.kind == Kind::Image { "Image" } else { "Text" }, copied.format("%Y-%m-%d %H-%M-%S"));
+            files.write(id, &name, &data).map_err(|e| RpcError::new(RpcError::INTERNAL, format!("cannot write the file: {e}")))
+        })
+        .await
+        .map_err(internal)?
+    }
+
+    /// Copy an entry as a file. That is not stored: the file does not stay.
+    async fn activate_file(&self, id: i64, format: FileFormat, target: Target) -> Result<EntrySummary, RpcError> {
+        let wl = self.wayland()?;
+        let path = self.make_file(id, Some(format)).await?;
+        let reps = to_reps(vec![("text/uri-list".into(), format!("{}\r\n", file_uri(&path)).into_bytes())]);
+        let now = self.tick();
+        let summary = self.db(move |s| s.touch(id, now)).await?.ok_or_else(|| not_found(id))?;
+        if target != Target::Clipboard && wl.supports_primary {
+            wl.send(Command::Set(Selection::Primary, reps.clone()));
+        }
+        if target != Target::Primary {
+            wl.send(Command::Set(Selection::Clipboard, reps));
+            let mut rt = self.rt.lock().unwrap();
+            (rt.clipboard_entry, rt.clip, rt.sequence) = (Some(id), Clip::NotStored, None);
+            drop(rt);
+            self.clear_later(None);
+        }
+        self.emit(DaemonEvent::EntryUpdated { entry: summary.clone() });
+        Ok(summary)
+    }
+
+    /// The clipboard has changed: start the time after which it is emptied.
+    fn clear_later(&self, after: Option<Duration>) {
+        let turn = self.clip_turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let setting = self.settings().cfg.privacy.clear_after;
+        let setting = (setting > 0).then(|| Duration::from_millis(setting as u64));
+        let Some(after) = after.into_iter().chain(setting).min() else { return };
+        let (Some(wl), current) = (self.wl.clone(), Arc::clone(&self.clip_turn)) else { return };
+        let rt = Arc::clone(&self.rt);
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            if current.load(std::sync::atomic::Ordering::SeqCst) != turn {
+                return; // something else was copied since
+            }
+            wl.send(Command::Clear);
+            let mut rt = rt.lock().unwrap();
+            (rt.clipboard_entry, rt.clip, rt.sequence) = (None, Clip::Empty, None);
+        });
+    }
+
+    /// Do not save what is copied next; `clear_after` that, empty the clipboard.
+    pub(crate) fn skip_next(&self, clear_after: Option<Duration>) {
+        self.rt.lock().unwrap().skip_next = Some(SkipNext { until: Instant::now() + SKIP_WITHIN, clear_after });
+    }
+
+    /// Whether this capture is the one that `skip_next` is about.
+    fn skips(&self, c: &Capture) -> bool {
+        let text = |c: &Capture| c.reps.iter().find(|r| r.mime.starts_with("text/plain")).map(|r| r.data.clone());
+        let mut rt = self.rt.lock().unwrap();
+        let armed = rt.skip_next.as_ref().is_some_and(|s| Instant::now() < s.until);
+        if c.selection == Selection::Primary {
+            // Highlighted to be copied, or a moment ago.
+            return armed || rt.skipped.is_some() && rt.skipped == text(c);
+        }
+        let skip = rt.skip_next.take().filter(|_| armed);
+        rt.skipped = skip.as_ref().and_then(|_| text(c));
+        drop(rt);
+        let after = skip.as_ref().and_then(|s| s.clear_after);
+        self.clear_later(after);
+        if skip.is_some() {
+            tracing::info!("this copy is not saved, as asked");
+        }
+        skip.is_some()
+    }
+
     async fn activate(&self, id: i64, target: Target, plain: bool) -> RpcResult {
         let wl = self.wayland()?;
         if target != Target::Clipboard && !wl.supports_primary {
@@ -1585,6 +1736,8 @@ impl Daemon {
                 let mut rt = self.rt.lock().unwrap();
                 (rt.clipboard_entry, rt.clip) = (Some(id), Clip::Entry(id));
                 rt.sequence = None;
+                drop(rt);
+                self.clear_later(None);
             }
         }
         self.emit(DaemonEvent::EntryUpdated { entry: summary.clone() });
@@ -1598,7 +1751,7 @@ impl Daemon {
 
     /// Copy an entry and send the paste keys to the focused window. The
     /// caller has closed its own window by now.
-    async fn paste(&self, id: i64, plain: bool) -> Result<PasteResult, RpcError> {
+    async fn paste(&self, id: i64, plain: bool, file: Option<FileFormat>) -> Result<PasteResult, RpcError> {
         let cfg = self.settings().cfg.paste.clone();
         // Only when the user turned it on: any program can ask.
         if !cfg.enabled {
@@ -1607,9 +1760,13 @@ impl Daemon {
         }
         // GNOME-style terminals paste the mouse selection with Shift+Insert.
         let primary = cfg.keys == crate::config::PasteKeys::ShiftInsert && self.wl.as_ref().is_some_and(|w| w.supports_primary);
-        self.activate(id, if primary { Target::Both } else { Target::Clipboard }, plain).await?;
+        let target = if primary { Target::Both } else { Target::Clipboard };
+        match file {
+            Some(format) => drop(self.activate_file(id, format, target).await?),
+            None => drop(self.activate(id, target, plain).await?),
+        }
         let only_copied = |reason: String| Ok(PasteResult { pasted: false, reason: Some(reason) });
-        if !cfg.multiline && self.entry(id).await?.text.is_some_and(|t| t.trim_end().contains('\n')) {
+        if !cfg.multiline && file.is_none() && self.entry(id).await?.text.is_some_and(|t| t.trim_end().contains('\n')) {
             return only_copied("it has several lines".into());
         }
         let mut keyboard = match keyboard().await {
@@ -1694,6 +1851,14 @@ pub(crate) fn synthetic_capture(reps: Vec<(String, Vec<u8>)>) -> Capture {
         skipped: Vec::new(),
         read_time: Duration::ZERO,
     }
+}
+
+fn file_uri(path: &std::path::Path) -> String {
+    format!("file://{}", ingest::percent_encode(&path.to_string_lossy()))
+}
+
+fn has_html(e: &Entry) -> bool {
+    e.mimes.iter().any(|m| m == "text/html")
 }
 
 fn unique(ids: Vec<i64>) -> Vec<i64> {

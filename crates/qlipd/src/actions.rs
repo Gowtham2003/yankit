@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use qlip_proto::{ActionInfo, Kind};
+use qlip_proto::{ActionInfo, FileFormat, Kind};
 use regex::Regex;
 use tokio::io::AsyncWriteExt;
 
@@ -30,6 +30,12 @@ pub enum Run {
     /// `changes` is a cheap test for whether `apply` would change anything.
     Transform { apply: fn(&str) -> String, changes: fn(&str) -> bool },
     Command { command: String, output: ActionOutput },
+    /// The entry's HTML as Markdown.
+    Markdown,
+    /// Tables, XML and INI as JSON; or JSON itself, indented.
+    Json,
+    /// Copy the entry as such a file.
+    File(FileFormat),
 }
 
 /// What running an action asks the daemon to do next.
@@ -38,6 +44,8 @@ pub enum Outcome {
     Nothing,
     /// Store this text as a new entry and copy it.
     Copy(String),
+    /// Copy the entry as a file.
+    File(FileFormat),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -104,9 +112,15 @@ pub fn build(configured: &[ActionConfig]) -> Result<Vec<Action>, String> {
         builtin(
             "lower",
             "lower case",
-            text_kinds,
+            text_kinds.clone(),
             Run::Transform { apply: str::to_lowercase, changes: |t| t.chars().any(char::is_uppercase) },
         ),
+        builtin("markdown", "As Markdown", text_kinds.clone(), Run::Markdown),
+        builtin("json", "As JSON", text_kinds.clone(), Run::Json),
+        builtin("file-md", "As a Markdown file", text_kinds.clone(), Run::File(FileFormat::Md)),
+        builtin("file-html", "As an HTML file", text_kinds.clone(), Run::File(FileFormat::Html)),
+        builtin("file-txt", "As a text file", text_kinds, Run::File(FileFormat::Txt)),
+        builtin("file-png", "As a PNG file", vec![Kind::Image], Run::File(FileFormat::Png)),
     ];
     for (i, a) in configured.iter().enumerate() {
         let regex = a
@@ -131,14 +145,19 @@ impl Action {
         ActionInfo { id: self.id.clone(), name: self.name.clone() }
     }
 
-    /// Whether this action is offered for an entry of `kind` with `text`.
-    pub fn applies(&self, kind: Kind, text: Option<&str>) -> bool {
+    /// Whether this action is offered for an entry of `kind` with `text`,
+    /// and with `html` if it is formatted.
+    pub fn applies(&self, kind: Kind, text: Option<&str>, html: bool) -> bool {
         if !self.kinds.is_empty() && !self.kinds.contains(&kind) {
             return false;
         }
         match (&self.run, text) {
             (Run::Open, Some(_)) => true,
             (Run::Transform { changes, .. }, Some(t)) => changes(t),
+            (Run::Markdown | Run::File(FileFormat::Md | FileFormat::Html), _) => html,
+            (Run::Json, Some(t)) => crate::convert::json(t).is_some_and(|j| j != t),
+            (Run::File(FileFormat::Txt), text) => html || text.is_some(),
+            (Run::File(FileFormat::Png), _) => true,
             (Run::Command { .. }, Some(t)) => self.regex.as_ref().is_none_or(|r| r.is_match(t)),
             // Without text only kind-filtered commands without a regex apply (images).
             (Run::Command { .. }, None) => self.regex.is_none() && !self.kinds.is_empty(),
@@ -149,8 +168,18 @@ impl Action {
     /// Run for entry `id` (exported to commands as `$QLIP_ID`, so they can
     /// fetch other representations with `qlip get`). `max_output` caps what
     /// an `output = "copy"` command may print.
-    pub async fn run(&self, id: i64, text: &str, max_output: usize) -> Result<Outcome, ActionError> {
+    pub async fn run(&self, id: i64, text: &str, html: Option<String>, max_output: usize) -> Result<Outcome, ActionError> {
         match &self.run {
+            Run::Markdown => {
+                let html = html.unwrap_or_default();
+                let md = tokio::task::spawn_blocking(move || crate::convert::markdown(&html)).await;
+                match md.unwrap_or_else(|e| Err(e.to_string())).map_err(ActionError::Failed)? {
+                    t if t.is_empty() => Err(ActionError::NoOutput),
+                    t => Ok(Outcome::Copy(t)),
+                }
+            }
+            Run::Json => crate::convert::json(text).map(Outcome::Copy).ok_or(ActionError::NoOutput),
+            Run::File(format) => Ok(Outcome::File(*format)),
             Run::Transform { apply, .. } => Ok(Outcome::Copy(apply(text))),
             Run::Open => {
                 let target = open_target(text).ok_or_else(|| ActionError::Spawn("nothing to open".into()))?;
@@ -365,7 +394,7 @@ mod tests {
     }
 
     fn ids(actions: &[Action], kind: Kind, text: Option<&str>) -> Vec<String> {
-        actions.iter().filter(|a| a.applies(kind, text)).map(|a| a.id.clone()).collect()
+        actions.iter().filter(|a| a.applies(kind, text, false)).map(|a| a.id.clone()).collect()
     }
 
     #[test]
@@ -375,10 +404,10 @@ mod tests {
             cfg("img", None, vec![Kind::Image], "true", ActionOutput::Ignore),
         ])
         .unwrap();
-        assert_eq!(ids(&a, Kind::Text, Some("#42")), ["config:0"]);
-        assert_eq!(ids(&a, Kind::Text, Some(" Hi\nthere ")), ["builtin:trim", "builtin:join-lines", "builtin:upper", "builtin:lower"]);
-        assert_eq!(ids(&a, Kind::Url, Some("https://kde.org")), ["builtin:open", "builtin:upper"]);
-        assert_eq!(ids(&a, Kind::Image, None), ["config:1"]);
+        assert_eq!(ids(&a, Kind::Text, Some("#42")), ["builtin:file-txt", "config:0"]);
+        assert_eq!(ids(&a, Kind::Text, Some(" Hi\nthere ")), ["builtin:trim", "builtin:join-lines", "builtin:upper", "builtin:lower", "builtin:file-txt"]);
+        assert_eq!(ids(&a, Kind::Url, Some("https://kde.org")), ["builtin:open", "builtin:upper", "builtin:file-txt"]);
+        assert_eq!(ids(&a, Kind::Image, None), ["builtin:file-png", "config:1"]);
         assert!(build(&[cfg("bad", Some("("), vec![], "true", ActionOutput::Ignore)]).is_err());
     }
 
@@ -402,11 +431,11 @@ mod tests {
         ])
         .unwrap();
         let by = |id: &str| a.iter().find(|x| x.id == id).unwrap();
-        assert_eq!(by("builtin:join-lines").run(1, " a\n b ", 100).await.unwrap(), Outcome::Copy("a b".into()));
-        assert_eq!(by("config:0").run(1, "abc", 100).await.unwrap(), Outcome::Copy("cba".into()));
-        assert_eq!(by("config:1").run(1, "it's $HOME", 100).await.unwrap(), Outcome::Copy("[it's $HOME]".into()));
-        assert_eq!(by("config:2").run(1, "abc", 100).await.unwrap(), Outcome::Copy("ABC".into()));
-        let e = by("config:3").run(1, "x", 100).await.unwrap_err();
+        assert_eq!(by("builtin:join-lines").run(1, " a\n b ", None, 100).await.unwrap(), Outcome::Copy("a b".into()));
+        assert_eq!(by("config:0").run(1, "abc", None, 100).await.unwrap(), Outcome::Copy("cba".into()));
+        assert_eq!(by("config:1").run(1, "it's $HOME", None, 100).await.unwrap(), Outcome::Copy("[it's $HOME]".into()));
+        assert_eq!(by("config:2").run(1, "abc", None, 100).await.unwrap(), Outcome::Copy("ABC".into()));
+        let e = by("config:3").run(1, "x", None, 100).await.unwrap_err();
         assert_eq!(e.to_string(), "the command failed: nope");
     }
 
@@ -417,7 +446,7 @@ mod tests {
         let evil = format!("$(touch {m}) `touch {m}` '; touch {m}; '\" ; touch {m}; \"", m = marker.display());
         for command in ["printf '%%s' %s", "printf '%%s' '%s'", "printf '%%s' \"%s\""] {
             let a = build(&[cfg("x", None, vec![], command, ActionOutput::Copy)]).unwrap();
-            let out = a.last().unwrap().run(1, &evil, 1 << 20).await;
+            let out = a.last().unwrap().run(1, &evil, None, 1 << 20).await;
             assert!(!marker.exists(), "{command} ran code from the text");
             assert_eq!(out.unwrap(), Outcome::Copy(evil.clone()), "{command}");
         }
@@ -433,18 +462,18 @@ mod tests {
         ])
         .unwrap();
         let by = |id: &str| a.iter().find(|x| x.id == id).unwrap();
-        let e = by("config:0").run(1, "", 1000).await.unwrap_err();
+        let e = by("config:0").run(1, "", None, 1000).await.unwrap_err();
         assert!(matches!(e, ActionError::TooMuchOutput(1000)), "{e}");
 
         // A background grandchild holding stdout must not turn success into a timeout.
         let t = std::time::Instant::now();
-        assert_eq!(by("config:1").run(1, "", 100).await.unwrap(), Outcome::Copy("done".into()));
+        assert_eq!(by("config:1").run(1, "", None, 100).await.unwrap(), Outcome::Copy("done".into()));
         assert!(t.elapsed() < Duration::from_secs(5));
 
         // Text over the environment limit still reaches stdin...
         let big = "x".repeat(ENV_TEXT_LIMIT * 3);
-        assert_eq!(by("config:2").run(1, &big, 100).await.unwrap(), Outcome::Copy(big.len().to_string()));
+        assert_eq!(by("config:2").run(1, &big, None, 100).await.unwrap(), Outcome::Copy(big.len().to_string()));
         // ...but cannot be used through %s.
-        assert!(matches!(by("config:3").run(1, &big, 1 << 20).await, Err(ActionError::TextTooLarge)));
+        assert!(matches!(by("config:3").run(1, &big, None, 1 << 20).await, Err(ActionError::TextTooLarge)));
     }
 }

@@ -15,16 +15,20 @@ const MAX_SIDE: u32 = 16_384;
 /// More are not useful, and a made-up image could have thousands.
 const MAX_CODES: usize = 20;
 
-/// The texts of the QR codes in an image, each once.
-fn read(data: &[u8]) -> Result<Vec<String>, String> {
+pub(crate) fn decode_image(data: &[u8]) -> Result<image::DynamicImage, String> {
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(256 << 20);
     reader.limits(limits);
+    reader.decode().map_err(|e| e.to_string())
+}
+
+/// The texts of the QR codes in an image, each once.
+fn read(data: &[u8]) -> Result<Vec<String>, String> {
     // On white, or transparent parts would be black.
-    let mut image = reader.decode().map_err(|e| e.to_string())?.into_luma_alpha8();
+    let mut image = decode_image(data)?.into_luma_alpha8();
     for p in image.pixels_mut() {
         let (l, a) = (u16::from(p.0[0]), u16::from(p.0[1]));
         p.0[0] = ((l * a + 255 * (255 - a)) / 255) as u8;

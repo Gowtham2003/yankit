@@ -11,6 +11,8 @@ pub enum Command {
     Set(Selection, Vec<Representation>),
     /// Prevent-empty refill: set only if the selection is still empty.
     Refill(Selection, Vec<Representation>),
+    /// Replace the clipboard with nothing, unless something was just copied.
+    Clear,
     /// New settings: what to read from now on.
     Options(ReadOptions),
 }
@@ -77,6 +79,11 @@ pub fn spawn(mut opts: ReadOptions) -> Result<(WaylandHandle, tmpsc::UnboundedRe
                             Ok(true) => {}
                             Ok(false) => tracing::debug!(?sel, "refill skipped: something new was copied"),
                             Err(e) => tracing::warn!(?sel, "cannot refill selection: {e}"),
+                        },
+                        Command::Clear => match cb.clear() {
+                            Ok(true) => tracing::info!("emptied the clipboard"),
+                            Ok(false) => tracing::debug!("not emptied: something new was copied"),
+                            Err(e) => tracing::warn!("cannot empty the clipboard: {e}"),
                         },
                         Command::Options(o) => opts = o,
                     }

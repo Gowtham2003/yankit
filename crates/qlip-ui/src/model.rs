@@ -164,6 +164,16 @@ pub mod qobject {
         /// Image URL (file:// or data:) for image entries, else empty.
         #[qinvokable]
         fn image_source(self: &ClipModel, row: i32) -> QString;
+        /// What a drag of the entries in the JSON array `ids` offers, as a JSON
+        /// object from MIME type to content; empty on failure (`op_error`).
+        #[qinvokable]
+        fn drag_data(self: Pin<&mut ClipModel>, ids: &QString) -> QString;
+        /// Where to save entry `id`, as a proposal; empty on failure (`op_error`).
+        #[qinvokable]
+        fn save_path(self: Pin<&mut ClipModel>, id: i64) -> QString;
+        /// Save entry `id`. Returns "", "exists" (unless `replace`) or the error.
+        #[qinvokable]
+        fn save_as(self: &ClipModel, id: i64, path: &QString, replace: bool) -> QString;
         /// Stored MIME types, comma-separated.
         #[qinvokable]
         fn mime_list(self: &ClipModel, row: i32) -> QString;
@@ -347,7 +357,7 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    AddParams, AddRep, AddResult, JoinParams, JoinResult, MovePinParams, NoteParams, PasteParams, PasteResult, PinOrder, SequenceParams, SequenceStatus, PasteStatus, ShortcutResult, Snippet, ShortcutGetParams, ShortcutSetParams,
+    AddParams, AddRep, AddResult, FileFormat, FileParams, FileResult, JoinParams, JoinResult, MovePinParams, NoteParams, PasteParams, PasteResult, PinOrder, SequenceParams, SequenceStatus, PasteStatus, ShortcutResult, Snippet, ShortcutGetParams, ShortcutSetParams,
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, Kind, ListParams, ListResult, Notification, Origin,
     PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, TagParams, TagsResult, Target,
@@ -784,7 +794,7 @@ impl qobject::ClipModel {
     fn activate(self: Pin<&mut Self>, row: i32, primary: bool) -> bool {
         let Some(id) = self.id_at(row) else { return false };
         let target = if primary { Target::Primary } else { Target::Clipboard };
-        match self.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target, plain: false }) {
+        match self.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target, plain: false, file: None }) {
             Ok(_) => true,
             Err(e) => {
                 self.set_failure(&e);
@@ -795,7 +805,7 @@ impl qobject::ClipModel {
 
     fn activate_plain(self: Pin<&mut Self>, row: i32) -> bool {
         let Some(id) = self.id_at(row) else { return false };
-        let r = self.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target: Target::Clipboard, plain: true });
+        let r = self.call::<EntrySummary>(method::ACTIVATE, ActivateParams { id, target: Target::Clipboard, plain: true, file: None });
         self.op_result(r).is_some()
     }
 
@@ -930,6 +940,85 @@ impl qobject::ClipModel {
             Some(e) if e.kind == Kind::Image => QString::from(self.image_for(e.id).as_str()),
             _ => QString::default(),
         }
+    }
+
+    fn drag_data(mut self: Pin<&mut Self>, ids: &QString) -> QString {
+        let ids: Vec<i64> = serde_json::from_str(&ids.to_string()).unwrap_or_default();
+        let r = self.offered(&ids);
+        self.as_mut().op_result(r).map(|d| json_qs(&d)).unwrap_or_default()
+    }
+
+    fn save_path(mut self: Pin<&mut Self>, id: i64) -> QString {
+        let r = self.call::<FileResult>(method::FILE, FileParams { id, format: None });
+        let Some(r) = self.as_mut().op_result(r) else { return QString::default() };
+        let name = r.path.rsplit('/').next().unwrap_or_default();
+        QString::from(format!("{}/{name}", downloads()).as_str())
+    }
+
+    fn save_as(&self, id: i64, path: &QString, replace: bool) -> QString {
+        let path = untilde(&path.to_string());
+        if !path.is_absolute() {
+            return QString::from("Give the whole path, from / or ~/");
+        }
+        if !replace && path.exists() {
+            return QString::from("exists");
+        }
+        let r = Client::connect().map_err(|e| e.to_string()).and_then(|mut c| qlip_proto::save_as(&mut c, id, &path, replace));
+        QString::from(r.err().unwrap_or_default().as_str())
+    }
+
+    /// Text and formatting as they are; images, and what file entries name, as files.
+    fn offered(&self, ids: &[i64]) -> Result<std::collections::BTreeMap<&'static str, String>, ClientError> {
+        let (mut texts, mut files, mut html) = (Vec::new(), Vec::new(), None);
+        for &id in ids {
+            let e: Entry = self.call(method::GET, IdParams { id })?;
+            match e.summary.kind {
+                Kind::Image => {
+                    let r: FileResult = self.call(method::FILE, FileParams { id, format: None })?;
+                    files.push(r.uri);
+                }
+                Kind::Files => {
+                    if let Some(list) = self.content_of(id, "text/uri-list")? {
+                        let list = String::from_utf8_lossy(&list).into_owned();
+                        files.extend(list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned));
+                    }
+                }
+                _ => {
+                    if ids.len() == 1 && e.mimes.iter().any(|m| m == "text/html") {
+                        html = self.content_of(id, "text/html")?.map(|d| crate::rich::decode(&d));
+                    }
+                    texts.push(match e.text {
+                        Some(text) => text,
+                        None => {
+                            let format = Some(FileFormat::Txt);
+                            let r: FileResult = self.call(method::FILE, FileParams { id, format })?;
+                            String::from_utf8_lossy(&std::fs::read(r.path)?).into_owned()
+                        }
+                    });
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        if !files.is_empty() {
+            out.insert("text/uri-list", files.join("\r\n") + "\r\n");
+        }
+        if !texts.is_empty() {
+            out.insert("text/plain", texts.join("\n"));
+        }
+        if let Some(html) = html {
+            out.insert("text/html", html);
+        }
+        Ok(out)
+    }
+
+    /// One representation of an entry.
+    fn content_of(&self, id: i64, mime: &str) -> Result<Option<Vec<u8>>, ClientError> {
+        let r: ReadResult = self.call(method::READ, ReadParams { id, mime: mime.into() })?;
+        Ok(match (r.path, r.base64) {
+            (Some(path), _) => Some(std::fs::read(path)?),
+            (None, Some(b64)) => base64::engine::general_purpose::STANDARD.decode(b64).ok(),
+            _ => None,
+        })
     }
 
     fn mime_list(&self, row: i32) -> QString {
@@ -1380,10 +1469,8 @@ impl qobject::ClipModel {
         let (qt, what, params) = (self.qt_thread(), what.to_string(), params.to_string());
         std::thread::spawn(move || {
             let mut params: serde_json::Value = serde_json::from_str(&params).unwrap_or_default();
-            if let Some(rest) = params["path"].as_str().and_then(|p| p.strip_prefix("~/"))
-                && let Some(home) = std::env::var_os("HOME")
-            {
-                params["path"] = std::path::Path::new(&home).join(rest).to_string_lossy().into();
+            if let Some(path) = params["path"].as_str() {
+                params["path"] = untilde(path).to_string_lossy().into();
             }
             let reply = match Client::connect().and_then(|mut c| c.call::<serde_json::Value>(&what, params)) {
                 Ok(v) => v,
@@ -1454,7 +1541,7 @@ impl qobject::ClipModel {
     }
 
     fn paste(&self, id: i64, plain: bool) -> QString {
-        let why = match self.call::<PasteResult>(method::PASTE, PasteParams { id, plain }) {
+        let why = match self.call::<PasteResult>(method::PASTE, PasteParams { id, plain, file: None }) {
             Ok(r) => r.reason.unwrap_or_default(),
             Err(e) => e.to_string(),
         };
@@ -1541,6 +1628,22 @@ impl qobject::ClipModel {
 unsafe extern "C" {
     /// In blur.cpp.
     safe fn qlip_set_blur(on: bool, x: i32, y: i32, w: i32, h: i32, radius: i32) -> bool;
+}
+
+fn untilde(path: &str) -> std::path::PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => std::path::Path::new(&home).join(rest),
+        _ => path.into(),
+    }
+}
+
+/// The user's folder for downloads, in their language, or their home.
+fn downloads() -> String {
+    let config = std::env::var("XDG_CONFIG_HOME").map_or_else(|_| untilde("~/.config"), Into::into);
+    let dirs = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    let set = dirs.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR=")).map(|v| v.trim_matches('"').replace("$HOME/", "~/"));
+    let dir = set.unwrap_or_else(|| "~/Downloads".into());
+    if untilde(&dir).is_dir() { dir.trim_end_matches('/').to_owned() } else { "~".into() }
 }
 
 /// A snippet as Qt "styled text" with the matches marked. The text itself is

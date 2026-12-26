@@ -107,3 +107,19 @@ impl Client {
         serde_json::from_str(&line).map_err(|e| ClientError::Protocol(e.to_string()))
     }
 }
+
+/// Save entry `id` at `path`; its extension says as what. Refuses to replace a
+/// file unless `replace`.
+pub fn save_as(c: &mut Client, id: i64, path: &Path, replace: bool) -> Result<(), String> {
+    let extension = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase().replace("jpeg", "jpg"));
+    let format = extension.as_deref().and_then(crate::FileFormat::parse);
+    let made: crate::FileResult = c.call(crate::method::FILE, crate::FileParams { id, format }).map_err(|e| e.to_string())?;
+    let is = made.path.rsplit('.').next().unwrap_or_default();
+    if format.is_none() && is != "txt" && extension.is_some_and(|e| e != is) {
+        return Err(format!("this image is a .{is} file; it can be saved as that or as .png"));
+    }
+    let error = |e: std::io::Error| format!("{}: {e}", path.display());
+    let data = std::fs::read(&made.path).map_err(|e| format!("{}: {e}", made.path))?;
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(replace).create_new(!replace).open(path).map_err(error)?;
+    file.write_all(&data).map_err(error)
+}

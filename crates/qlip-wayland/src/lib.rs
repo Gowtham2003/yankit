@@ -381,6 +381,19 @@ impl Clipboard {
         Ok(true)
     }
 
+    /// Replace the clipboard with an empty text, unless something new was
+    /// copied. Truly empty, clipboard managers would put the old content back;
+    /// marked as a secret, they do not store it either.
+    pub fn clear(&mut self) -> Result<bool> {
+        self.queue.roundtrip(&mut self.state)?;
+        if self.state.pending.iter().any(|(s, _)| *s == Selection::Clipboard) {
+            return Ok(false);
+        }
+        let rep = |mime: &str, data: &[u8]| Representation { mime: mime.into(), data: data.into() };
+        self.set(Selection::Clipboard, vec![rep("text/plain;charset=utf-8", b""), rep(mime::SECRET_HINT_MIME, b"secret")])?;
+        Ok(true)
+    }
+
     /// Number of sources qlip currently serves (for diagnostics).
     pub fn live_sources(&self) -> usize {
         self.state.sources.len()

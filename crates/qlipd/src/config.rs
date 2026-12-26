@@ -304,11 +304,15 @@ pub struct Privacy {
     /// Copies whose text matches one of these are not saved (Rust regex
     /// syntax; see `rules::Rules`).
     pub ignore_text: Vec<String>,
+    /// Empty the clipboard this long after each copy; 0 = never. The history
+    /// keeps the entry.
+    #[serde(deserialize_with = "duration_ms", serialize_with = "ms_as_secs")]
+    pub clear_after: i64,
 }
 
 impl Default for Privacy {
     fn default() -> Self {
-        Self { respect_secret_hint: true, ignore_text: Vec::new() }
+        Self { respect_secret_hint: true, ignore_text: Vec::new(), clear_after: 0 }
     }
 }
 
