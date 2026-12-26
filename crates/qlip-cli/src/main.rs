@@ -6,7 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
-    FileFormat, SkipNextParams,
+    CompareLine, CompareParams, CompareResult, CompareRow, FileFormat, RowKind, SkipNextParams,
     JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, SequenceParams, SequenceStatus, EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
     AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, FillParams, OcrState, OcrStatus, TemplateFields, UndoResult, PasteResult, RpcError, ShortcutResult, ShortcutSetParams, ShortcutGetParams, PressParams, PressResult,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
@@ -253,6 +253,14 @@ enum Cmd {
     /// List the actions that apply to an entry (ID and name).
     Actions {
         id: i64,
+    },
+    /// Compare the texts of two entries, as `diff -u` does (status 1 if they differ).
+    Diff {
+        old: i64,
+        new: i64,
+        /// Lines that differ only in spaces are the same.
+        #[arg(short = 'w', long)]
+        ignore_spaces: bool,
     },
     /// Run an action (by ID or name) on an entry.
     Run {
@@ -845,6 +853,17 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             let e: EntrySummary = c.call(method::EDIT, EditParams { id, text })?;
             println!("{}", e.id);
         }
+        Cmd::Diff { old, new, ignore_spaces } => {
+            let r: CompareResult = c.call(method::COMPARE, CompareParams { a: old, b: new, oldest_first: false, ignore_spaces })?;
+            let text = unified(&r, std::io::stdout().is_terminal());
+            print!("{text}");
+            if !text.is_empty() {
+                return Ok(ExitCode::from(1));
+            }
+            if !r.identical {
+                eprintln!("qlip: only spaces or line ends differ");
+            }
+        }
         Cmd::Actions { id } => {
             let r: ActionsResult = c.call(method::ACTIONS, IdParams { id })?;
             for a in r.actions {
@@ -1096,6 +1115,48 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// A unified diff with three lines around each change; empty if there is none.
+fn unified(r: &CompareResult, colors: bool) -> String {
+    const AROUND: usize = 3;
+    let changes: Vec<usize> = (0..r.rows.len()).filter(|&i| r.rows[i].kind != RowKind::Same).collect();
+    let Some(&first) = changes.first() else { return String::new() };
+    let mut hunks = vec![(first, first)];
+    for &i in &changes[1..] {
+        match hunks.last_mut() {
+            Some(h) if i - h.1 <= 2 * AROUND => h.1 = i,
+            _ => hunks.push((i, i)),
+        }
+    }
+    let text = |l: &CompareLine| l.parts.iter().map(|p| p.text.as_str()).collect::<String>();
+    let mut out = String::new();
+    let mut line = |color: &str, s: String| {
+        let (on, off) = if colors { (format!("\x1b[{color}m"), "\x1b[0m") } else { Default::default() };
+        out.push_str(&format!("{on}{s}{off}\n"));
+    };
+    line("1", format!("--- {}", r.left.id));
+    line("1", format!("+++ {}", r.right.id));
+    for (from, to) in hunks {
+        let (from, to) = (from.saturating_sub(AROUND), (to + AROUND + 1).min(r.rows.len()));
+        // Of an empty range diff names the line before.
+        let range = |side: fn(&CompareRow) -> Option<&CompareLine>| {
+            let count = r.rows[from..to].iter().filter_map(side).count();
+            let before = r.rows[..from].iter().filter_map(side).count();
+            let start = if count == 0 { before } else { before + 1 };
+            if count == 1 { start.to_string() } else { format!("{start},{count}") }
+        };
+        line("36", format!("@@ -{} +{} @@", range(|r| r.left.as_ref()), range(|r| r.right.as_ref())));
+        for block in r.rows[from..to].chunk_by(|a, b| (a.kind == RowKind::Same) == (b.kind == RowKind::Same)) {
+            if block[0].kind == RowKind::Same {
+                block.iter().filter_map(|r| r.left.as_ref()).for_each(|l| line("0", format!(" {}", text(l))));
+            } else {
+                block.iter().filter_map(|r| r.left.as_ref()).for_each(|l| line("31", format!("-{}", text(l))));
+                block.iter().filter_map(|r| r.right.as_ref()).for_each(|l| line("32", format!("+{}", text(l))));
+            }
+        }
+    }
+    out
 }
 
 fn parse_format(s: &str) -> std::result::Result<FileFormat, String> {

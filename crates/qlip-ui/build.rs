@@ -33,6 +33,8 @@ fn main() {
         QmlFile::from("qml/PathField.qml"),
         QmlFile::from("qml/FilePicker.qml"),
         QmlFile::from("qml/SettingsPage.qml"),
+        QmlFile::from("qml/CompareView.qml"),
+        QmlFile::from("qml/CompareSide.qml"),
         QmlFile::from("qml/SettingsCard.qml"),
         QmlFile::from("qml/SettingRow.qml"),
         QmlFile::from("qml/ShortcutField.qml"),

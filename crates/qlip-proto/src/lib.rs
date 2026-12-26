@@ -465,6 +465,60 @@ pub struct JoinParams {
     pub copy: bool,
 }
 
+/// `compare`: the differences between the texts of two entries.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CompareParams {
+    pub a: i64,
+    pub b: i64,
+    /// Put the one used less recently on the left, whatever the order.
+    #[serde(default)]
+    pub oldest_first: bool,
+    /// Lines that differ only in spaces are the same.
+    #[serde(default)]
+    pub ignore_spaces: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompareResult {
+    pub left: EntrySummary,
+    pub right: EntrySummary,
+    /// Exactly the same text, also in spaces and line ends.
+    pub identical: bool,
+    pub rows: Vec<CompareRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowKind {
+    Same,
+    Changed,
+    Removed,
+    Added,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareRow {
+    pub kind: RowKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<CompareLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<CompareLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareLine {
+    /// Counted from 1.
+    pub line: u32,
+    pub parts: Vec<TextPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextPart {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+}
+
 /// A question a template asks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateAsk {
@@ -990,6 +1044,7 @@ pub mod method {
     /// Bring back what the last `delete` or `clear` deleted.
     pub const UNDO: &str = "undo";
     pub const FILE: &str = "file";
+    pub const COMPARE: &str = "compare";
     pub const SKIP_NEXT: &str = "skip_next";
     pub const TEMPLATE_FIELDS: &str = "template.fields";
     pub const TEMPLATE_FILL: &str = "template.fill";

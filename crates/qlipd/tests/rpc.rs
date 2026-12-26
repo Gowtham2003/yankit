@@ -1222,3 +1222,28 @@ fn next_copy_is_not_saved() {
     primary("shown");
     assert_eq!(all(&mut c).iter().map(|e| e.preview.as_str()).collect::<Vec<_>>(), ["shown"]);
 }
+
+#[test]
+fn compare_two_entries() {
+    let h = Harness::new(Config::default());
+    let mut c = h.client();
+    h.text("one\ntwo\nthree");
+    h.capture(Selection::Clipboard, &[("text/html", b"<p>one</p><p>2</p>")]);
+    h.text("one\ntwo  \nthree");
+    h.capture(Selection::Clipboard, &[("image/png", b"\x89PNG\r\n\x1a\n")]);
+    let e = all(&mut c);
+    let id = |i: usize| e[e.len() - 1 - i].id;
+    let (first, html, spaces) = (id(0), id(1), id(2));
+    let mut compare = |p: serde_json::Value| c.call::<qlip_proto::CompareResult>(method::COMPARE, p);
+    let r = compare(json!({ "a": spaces, "b": first, "oldest_first": true })).unwrap();
+    assert_eq!((r.left.id, r.right.id, r.identical), (first, spaces, false));
+    assert_eq!(r.rows.iter().filter(|r| r.kind != qlip_proto::RowKind::Same).count(), 1);
+    let r = compare(json!({ "a": spaces, "b": first, "ignore_spaces": true })).unwrap();
+    assert!(r.left.id == spaces && !r.identical && r.rows.iter().all(|r| r.kind == qlip_proto::RowKind::Same));
+    assert!(compare(json!({ "a": first, "b": first })).unwrap().identical);
+    assert!(compare(json!({ "a": first, "b": html })).unwrap().rows.len() > 2, "formatted text as plain text");
+    assert!(compare(json!({ "a": first, "b": 999 })).is_err());
+    if e.len() == 4 {
+        assert!(compare(json!({ "a": first, "b": id(3) })).is_err(), "an image has no text");
+    }
+}

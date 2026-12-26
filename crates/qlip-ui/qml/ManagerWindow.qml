@@ -71,9 +71,13 @@ Window {
         if (p === "history") {
             statsTimer.restart();
             list.forceActiveFocus();
+        } else if (p === "compare") {
+            compareView.forceActiveFocus();
         } else {
             settingsPage.forceActiveFocus();
         }
+        if (p !== "compare")
+            compareView.clear();
     }
     function askLeave(then) {
         afterLeave = then;
@@ -359,6 +363,11 @@ Window {
         report(done !== "", done);
     }
 
+    function compareSelection() {
+        if (selectedCount === 2)
+            compareView.open(selectedIds());
+    }
+
     function pasteInOrder() {
         const ids = selectedIds();
         report(clips.startSequence(JSON.stringify(ids)), "Paste " + ids.length + " times: the entries come one after another, oldest first");
@@ -539,6 +548,8 @@ Window {
     Connections {
         target: win.clips
         function onTransferReply(what, reply) {
+            if (what === "compare")
+                return; // see CompareView
             const r = JSON.parse(reply);
             const dialog = what === "export" ? exportDialog : importDialog;
             dialog.busy = false;
@@ -609,6 +620,11 @@ Window {
         onActivated: win.pasteInOrder()
     }
     Shortcut {
+        sequence: "Ctrl+D"
+        enabled: win.listKeys && win.selectedCount === 2
+        onActivated: win.compareSelection()
+    }
+    Shortcut {
         sequence: "Ctrl+Shift+C"
         enabled: win.listKeys && win.selectedCount < 2
         onActivated: win.copyPlain()
@@ -666,10 +682,10 @@ Window {
     Shortcut {
         sequence: "Ctrl+,"
         enabled: !win.modal && !preview.editing
-        onActivated: win.showPage(win.onHistory ? "settings" : "history")
+        onActivated: win.showPage(win.page === "settings" ? "history" : "settings")
     }
     Shortcut {
-        // Esc on the Settings page goes back to the history.
+        // Esc on the other pages goes back to the history.
         sequences: ["Esc", "Alt+Left", StandardKey.Back]
         enabled: !win.onHistory && !win.modal
         onActivated: win.showPage("history")
@@ -872,7 +888,7 @@ Window {
             }
         }
 
-        // Settings page header: back to the history.
+        // Header of the other pages: back to the history.
         Item {
             id: settingsHeader
             anchors.top: parent.top
@@ -907,7 +923,7 @@ Window {
                 anchors.left: backButton.right
                 anchors.leftMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
-                text: "Settings"
+                text: win.page === "compare" ? "Compare" : "Settings"
                 color: Theme.fgSurface
                 font.pixelSize: Theme.titleSize
             }
@@ -915,7 +931,7 @@ Window {
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                text: "Esc: back to history  ·  Ctrl+S: apply"
+                text: "Esc: back to history  ·  " + (win.page === "compare" ? "Alt+↓ / Alt+↑: next / previous difference" : "Ctrl+S: apply")
                 color: Theme.fgSurfaceVariant
                 font.pixelSize: 12
             }
@@ -925,13 +941,28 @@ Window {
             id: settingsPage
             clips: win.clips
             dialogHost: content
-            active: !win.onHistory
+            active: win.page === "settings"
             visible: active
             anchors.top: settingsHeader.bottom
             anchors.topMargin: 8
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
+        }
+
+        CompareView {
+            id: compareView
+            clips: win.clips
+            visible: win.page === "compare"
+            anchors.fill: settingsPage
+            onReady: {
+                if (win.onHistory)
+                    win.showPage("compare");
+            }
+            onFailed: message => {
+                win.statusText = "";
+                win.errorText = message;
+            }
         }
 
         Row {
@@ -1100,8 +1131,14 @@ Window {
                             onClicked: win.copySelection()
                         }
                         TonalButton {
+                            text: "Compare"
+                            visible: win.selectedCount === 2 && listCard.width > 580
+                            color: Theme.surfaceContainerHighest
+                            onClicked: win.compareSelection()
+                        }
+                        TonalButton {
                             text: "Paste in order"
-                            visible: win.selectedCount > 1 && listCard.width > 640
+                            visible: win.selectedCount > 1 && listCard.width > 700
                             color: Theme.surfaceContainerHighest
                             onClicked: win.pasteInOrder()
                         }

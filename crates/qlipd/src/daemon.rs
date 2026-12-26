@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
-use qlip_proto::{ExportParams, ExportResult, FillParams, ImportFileParams, PressParams, PressResult, FileFormat, FileParams, FileResult, SkipNextParams, ShortcutGetParams, ShortcutResult, ShortcutSetParams, UndoResult};
-use crate::convert;
+use qlip_proto::{ExportParams, ExportResult, FillParams, ImportFileParams, PressParams, PressResult, CompareParams, CompareResult, FileFormat, FileParams, FileResult, SkipNextParams, ShortcutGetParams, ShortcutResult, ShortcutSetParams, UndoResult};
+use crate::{compare, convert};
 use crate::shortcut::EntryKeys;
 use qlip_proto::{
     AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus,
@@ -844,6 +844,7 @@ impl Daemon {
                 json(PinOrder { ids })
             }
             method::JOIN => json(self.join(params(p)?).await?),
+            method::COMPARE => json(self.compare(params(p)?).await?),
             method::TEMPLATE_FIELDS => {
                 let IdParams { id } = params(p)?;
                 let (text, cx) = self.template(id).await?;
@@ -1508,6 +1509,25 @@ impl Daemon {
             self.activate(entry.id, Target::Clipboard, false).await?;
         }
         Ok(JoinResult { entry, joined, skipped: asked - joined })
+    }
+
+    async fn compare(&self, p: CompareParams) -> Result<CompareResult, RpcError> {
+        let invalid = |m: String| RpcError::new(RpcError::INVALID_PARAMS, m);
+        let (a, b) = self.db(move |s| Ok((text_of(s, p.a)?, text_of(s, p.b)?))).await?;
+        let (mut a, mut b) = (a.ok_or_else(|| not_found(p.a))?, b.ok_or_else(|| not_found(p.b))?);
+        if p.oldest_first && (a.0.last_used_at, a.0.id) > (b.0.last_used_at, b.0.id) {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let ((left, old), (right, new)) = (a, b);
+        let text = |e: &EntrySummary, t: Option<String>| match t {
+            None => Err(invalid(format!("entry {} has no text to compare", e.id))),
+            Some(t) if t.len() > compare::MAX_TEXT => Err(invalid(format!("entry {} is too large to compare", e.id))),
+            Some(t) => Ok(t),
+        };
+        let (old, new) = (text(&left, old)?, text(&right, new)?);
+        let identical = old == new;
+        let rows = tokio::task::spawn_blocking(move || compare::rows(&old, &new, p.ignore_spaces)).await.map_err(internal)?;
+        Ok(CompareResult { left, right, identical, rows })
     }
 
     /// The text of a template, and what its fields are filled with.

@@ -68,6 +68,7 @@ qlip delete 42 / qlip clear   # clear keeps entries you pinned, tagged or noted 
 qlip undo            # bring back what was deleted last, within a minute
 qlip edit 42         # change the text in $VISUAL/$EDITOR
 qlip edit 42 --text 'new text'   # or set it directly; `--text -` reads stdin
+qlip diff 42 43      # what differs between the texts of two entries (-w: ignore spaces)
 qlip actions 42      # actions that apply to entry 42 (ID and name)
 qlip run 42 'Join lines'         # run one, by ID or name
 qlip import-klipper  # import Klipper's history (see below)
@@ -130,6 +131,9 @@ which some terminals would run. While pasting is on, any program running as you 
 
 The manager has the same keys for pins and plain text (also Ctrl+Shift+C). With several entries
 selected, *Copy as one* or Ctrl+C joins their texts, one per line and oldest first, into a new entry.
+
+With two entries selected, *Compare* or Ctrl+D shows their texts side by side, the older one on the left, with
+the words that differ highlighted. Alt+↓ and Alt+↑ jump between the differences.
 
 **Dragging** an entry out of the popup or the manager drops it into another window: text as text, images and
 files as files. In the manager, several selected entries go together. If the window does not take it, the popup
