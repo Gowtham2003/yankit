@@ -307,32 +307,23 @@ fn user_tags_protect_entries_and_script_tags_do_not() {
 }
 
 #[test]
-fn upgrades_version_1_without_changing_entries() {
+fn a_database_of_another_version_is_left_alone() {
     let (d, mut s) = store();
-    s.insert(text_entry("old"), 1).unwrap();
-    let id = s.insert(text_entry("old pinned"), 2).unwrap().summary().id;
-    s.set_pinned(id, true).unwrap();
-    // What version 1 looked like: the same without the tags table.
-    s.conn.execute_batch("DROP TABLE entry_codes; DROP TABLE entry_keys; DROP TABLE entry_image_text; DROP TABLE entry_tags; DROP TABLE entry_notes; DROP INDEX entries_pinned;
-         ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 1;",
-    ).unwrap();
+    s.insert(text_entry("kept"), 1).unwrap();
+    s.conn.execute_batch("PRAGMA user_version = 4;").unwrap();
     drop(s);
-    let mut s = Store::open(d.path()).unwrap();
-    assert_eq!(list(&s, None), ["old pinned", "old"]);
-    assert!(s.summary(id).unwrap().unwrap().pinned);
-    assert_eq!(s.set_tag(&[id], "x", true).unwrap()[0].tags, ["x"]);
-    drop(s);
-    assert_eq!(Store::open(d.path()).unwrap().tags().unwrap().len(), 1);
-    // The old database was kept, and still opens as version 1.
-    let old = Connection::open(d.path().join("qlip.db.v1-backup")).unwrap();
-    let n: i64 = old.query_row("SELECT count(*) FROM entries", [], |r| r.get(0)).unwrap();
-    assert_eq!((n, old.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap()), (2, 1));
-    assert!(!d.path().join("qlip.db.v3-backup").exists());
+    let e = Store::open(d.path()).err().unwrap();
+    assert!(matches!(e, Error::OtherSchema(4)), "{e}");
+    let c = Connection::open(d.path().join("qlip.db")).unwrap();
+    assert_eq!(c.query_row("SELECT preview FROM entries", [], |r| r.get::<_, String>(0)).unwrap(), "kept");
+    c.execute_batch("PRAGMA user_version = 1;").unwrap();
+    drop(c);
+    assert_eq!(list(&Store::open(d.path()).unwrap(), None), ["kept"]);
 }
 
 #[test]
 fn pins_keep_their_order() {
-    let (d, mut s) = store();
+    let (_d, mut s) = store();
     let ids: Vec<i64> = ["a", "b", "c", "d"].iter().zip(1..).map(|(t, now)| s.insert(text_entry(t), now).unwrap().summary().id).collect();
     let first = |s: &Store, pinned| -> Vec<String> {
         let p = ListParams { pins_first: true, limit: 10, pinned, ..Default::default() };
@@ -366,14 +357,6 @@ fn pins_keep_their_order() {
     s.set_pinned(ids[1], false).unwrap();
     assert_eq!(s.place_pin(ids[1], ids[0]).unwrap(), None, "not pinned");
     assert_eq!(first(&s, None), ["a", "d", "b"]);
-
-    // Upgraded from version 2: the last used pin comes first.
-    s.touch(ids[3], 20).unwrap();
-    s.conn.execute_batch("DROP TABLE entry_codes; DROP TABLE entry_keys; DROP TABLE entry_image_text; DROP TABLE entry_notes; DROP INDEX entries_pinned; ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 2;").unwrap();
-    drop(s);
-    let s = Store::open(d.path()).unwrap();
-    assert_eq!(first(&s, None), ["d", "a", "b"]);
-    assert!(d.path().join("qlip.db.v2-backup").exists());
 }
 
 #[test]
@@ -522,18 +505,6 @@ fn text_in_images_is_searched() {
     s.delete(&[b]).unwrap();
     assert_eq!(s.set_image_text(b, "t tam", Some("x"), 9).unwrap(), None);
     assert_eq!(s.image_text_counts("t tam").unwrap(), (0, 0, 1));
-}
-
-#[test]
-fn upgrade_from_version_3() {
-    let (d, mut s) = store();
-    s.insert(text_entry("kept"), 1).unwrap();
-    s.conn.execute_batch("DROP TABLE entry_codes; DROP TABLE entry_keys; DROP TABLE entry_image_text; PRAGMA user_version = 3;").unwrap();
-    drop(s);
-    let s = Store::open(d.path()).unwrap();
-    assert_eq!(list(&s, None), ["kept"]);
-    assert_eq!(s.image_text_counts("x").unwrap(), (0, 0, 0));
-    assert!(d.path().join("qlip.db.v3-backup").exists());
 }
 
 #[test]

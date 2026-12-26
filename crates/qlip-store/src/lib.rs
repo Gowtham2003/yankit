@@ -27,7 +27,8 @@ pub const INLINE_LIMIT: usize = 64 * 1024;
 /// At most this much text is indexed for search per entry.
 pub const SEARCH_TEXT_LIMIT: usize = 64 * 1024;
 
-const SCHEMA_VERSION: i64 = 5;
+/// Stays 1 until the first release: `schema.sql` is changed in place.
+const SCHEMA_VERSION: i64 = 1;
 
 /// Entries that limits and `clear` may delete: not pinned, and without a key, a note
 /// or tags from the user. Tags from capture hooks (`auto`) do not protect an entry, or
@@ -43,8 +44,8 @@ pub enum Error {
     Sql(#[from] rusqlite::Error),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("database schema version {0} is newer than this qlip supports ({SCHEMA_VERSION})")]
-    FutureSchema(i64),
+    #[error("the database has version {0}, but this qlip needs version {SCHEMA_VERSION}; it was not changed")]
+    OtherSchema(i64),
     #[error("{0}")]
     Pattern(String),
     #[error("the history is encrypted and needs its key")]
@@ -247,135 +248,16 @@ impl Store {
         conn.pragma_update(None, "temp_store", "MEMORY")?; // no readable text in temporary files
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let store = Self { conn, blob_dir, key, found: RefCell::new(None), trash: Vec::new() };
-        store.migrate()?;
+        store.create_tables()?;
         Ok(store)
     }
 
-    fn migrate(&self) -> Result<()> {
-        let version: i64 = self.conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > SCHEMA_VERSION {
-            return Err(Error::FutureSchema(version));
+    fn create_tables(&self) -> Result<()> {
+        match self.conn.pragma_query_value(None, "user_version", |r| r.get(0))? {
+            0 => Ok(self.conn.execute_batch(include_str!("schema.sql"))?),
+            SCHEMA_VERSION => Ok(()),
+            other => Err(Error::OtherSchema(other)),
         }
-        if version > 0 {
-            if version < SCHEMA_VERSION {
-                self.backup(version)?; // older versions of qlip cannot open the new one
-            }
-        } else {
-            self.conn.execute_batch(
-                "BEGIN;
-                CREATE TABLE entries (
-                  id            INTEGER PRIMARY KEY,
-                  hash          BLOB    NOT NULL UNIQUE,
-                  kind          TEXT    NOT NULL,
-                  preview       TEXT    NOT NULL,
-                  source_url    TEXT,
-                  origin        INTEGER NOT NULL,
-                  size_bytes    INTEGER NOT NULL,
-                  created_at    INTEGER NOT NULL,
-                  last_used_at  INTEGER NOT NULL,
-                  use_count     INTEGER NOT NULL DEFAULT 0,
-                  pinned        INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE INDEX entries_recent ON entries(last_used_at DESC, id DESC);
-                CREATE INDEX entries_kind   ON entries(kind, last_used_at DESC);
-                CREATE TABLE representations (
-                  entry_id   INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
-                  mime       TEXT    NOT NULL,
-                  data       BLOB,
-                  blob_hash  TEXT,
-                  PRIMARY KEY (entry_id, mime)
-                );
-                CREATE INDEX representations_blob ON representations(blob_hash) WHERE blob_hash IS NOT NULL;
-                CREATE VIRTUAL TABLE entries_fts USING fts5(content, tokenize = 'trigram');
-                PRAGMA user_version = 1;
-                COMMIT;",
-            )?;
-        }
-        if version < 2 {
-            self.conn.execute_batch(
-                "BEGIN;
-                CREATE TABLE entry_tags (
-                  entry_id   INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
-                  tag        TEXT    NOT NULL,
-                  auto       INTEGER NOT NULL DEFAULT 0,
-                  PRIMARY KEY (entry_id, tag)
-                ) WITHOUT ROWID;
-                CREATE INDEX entry_tags_tag ON entry_tags(tag, entry_id);
-                PRAGMA user_version = 2;
-                COMMIT;",
-            )?;
-        }
-        if version < 3 {
-            // `pin_pos` orders the pinned entries (NULL if not pinned).
-            self.conn.execute_batch(
-                "BEGIN;
-                ALTER TABLE entries ADD COLUMN pin_pos INTEGER;
-                UPDATE entries SET pin_pos = (
-                  SELECT count(*) FROM entries o
-                  WHERE o.pinned = 1 AND (o.last_used_at, o.id) >= (entries.last_used_at, entries.id)
-                ) WHERE pinned = 1;
-                CREATE INDEX entries_pinned ON entries(pinned, last_used_at DESC, id DESC);
-                CREATE TABLE entry_notes (
-                  entry_id    INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
-                  note        TEXT    NOT NULL,
-                  updated_at  INTEGER NOT NULL
-                );
-                PRAGMA user_version = 3;
-                COMMIT;",
-            )?;
-        }
-        if version < 4 {
-            // Text read in images; NULL if that failed. `engine` is the command.
-            self.conn.execute_batch(
-                "BEGIN;
-                CREATE TABLE entry_image_text (
-                  entry_id    INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
-                  text        TEXT,
-                  engine      TEXT    NOT NULL,
-                  updated_at  INTEGER NOT NULL
-                );
-                PRAGMA user_version = 4;
-                COMMIT;",
-            )?;
-        }
-        if version < 5 {
-            // QR codes in images, as a JSON list; `version` is the reader's.
-            // `entry_keys`: keys that paste an entry. `slot` is what KDE knows.
-            self.conn.execute_batch(
-                "BEGIN;
-                CREATE TABLE entry_codes (
-                  entry_id    INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
-                  codes       TEXT    NOT NULL,
-                  version     INTEGER NOT NULL,
-                  updated_at  INTEGER NOT NULL
-                );
-                CREATE TABLE entry_keys (
-                  entry_id    INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
-                  slot        TEXT    NOT NULL UNIQUE,
-                  key         TEXT    NOT NULL
-                );
-                PRAGMA user_version = 5;
-                COMMIT;",
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Copy the database to `qlip.db.v<version>-backup` next to it, once.
-    fn backup(&self, version: i64) -> Result<()> {
-        let Some(db) = self.conn.path().filter(|p| !p.is_empty()) else { return Ok(()) };
-        let target = PathBuf::from(format!("{db}.v{version}-backup"));
-        if target.exists() {
-            return Ok(());
-        }
-        let tmp = PathBuf::from(format!("{db}.v{version}-backup.tmp"));
-        match std::fs::remove_file(&tmp) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
-        self.conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
-        std::fs::rename(&tmp, &target)?;
-        Ok(())
     }
 
     // ------------------------------------------------------------ writes

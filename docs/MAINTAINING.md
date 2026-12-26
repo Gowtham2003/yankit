@@ -59,7 +59,12 @@ Keyring would open your real passwords:
 ## Things that must stay as they are
 
 - **The history belongs to the user.** Nothing deletes entries except the user and the limits they set.
-  A schema change raises `SCHEMA_VERSION`, migrates, and keeps a backup, with a test from the old version.
+  - **Until the first release** the database stays version 1. A change goes into
+    `crates/qlip-store/src/schema.sql`; there are no upgrade steps. qlip cannot tell an older layout from the
+    new one then, so upgrade your own database by hand *before* installing: stop `qlipd`, copy `qlip.db`, and
+    run the same change with `sqlite3`.
+  - **From the first release on** a change raises `SCHEMA_VERSION`, upgrades older databases, and keeps a
+    backup, with a test from the old version. Commit `0ccadd5` has the code that did this.
 - **What `ingest::prepare` hashes** decides what counts as the same entry. Changing it makes
   duplicates of what users already have. That is why `strip_tags` stays although `html.rs` is better.
 - **Copied content is untrusted.** Show it as `Text.PlainText`, or escape it. The UI never loads
