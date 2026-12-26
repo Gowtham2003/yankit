@@ -69,6 +69,7 @@ Item {
             ui: cfg.ui || {},
             paste: cfg.paste || {},
             ocr: cfg.ocr || {},
+            qr: cfg.qr || {},
             scripts: cfg.scripts || {},
             actions: (cfg.actions || []).map(normalizeAction)
         };
@@ -150,7 +151,7 @@ Item {
             return false;
         }
         const values = {};
-        for (const section of ["history", "privacy", "ui", "paste", "ocr", "scripts"]) {
+        for (const section of ["history", "privacy", "ui", "paste", "ocr", "qr", "scripts"]) {
             for (const key of Object.keys(draft[section])) {
                 if (JSON.stringify(draft[section][key]) === JSON.stringify(original[section][key]))
                     continue;
@@ -920,6 +921,14 @@ Item {
                         enabled: imagesCard.on || imagesCard.status.state !== "no_program"
                         checked: imagesCard.on
                         onToggled: v => page.set("ocr", "enabled", v)
+                    }
+                }
+                SettingRow {
+                    label: "Read QR codes"
+                    description: "The link or text in a QR code is shown below the image and found by the search."
+                    ToggleSwitch {
+                        checked: page.draft?.qr.enabled ?? false
+                        onToggled: v => page.set("qr", "enabled", v)
                     }
                 }
                 SettingRow {

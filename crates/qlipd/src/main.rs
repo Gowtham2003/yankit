@@ -84,6 +84,9 @@ fn run(args: Args) -> Result<(), String> {
         daemon.set_data_dir(data_dir.clone());
         tokio::spawn(Arc::clone(&daemon).run_unlock());
         tokio::spawn(Arc::clone(&daemon).run_ocr());
+        tokio::spawn(Arc::clone(&daemon).run_undo());
+        tokio::spawn(Arc::clone(&daemon).run_qr());
+        tokio::spawn(Arc::clone(&daemon).run_keys());
         daemon.set_pause_file(data_dir.join("paused.json"));
         tokio::spawn(Arc::clone(&daemon).run_pause_timer());
         daemon.set_script_data(data_dir.join("scripts"));

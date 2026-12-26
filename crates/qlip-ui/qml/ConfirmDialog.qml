@@ -26,6 +26,9 @@ Item {
         visible = true;
         keyCatcher.forceActiveFocus();
     }
+    function takeKeys() {
+        keyCatcher.forceActiveFocus();
+    }
     function close() {
         visible = false;
         busy = false;
@@ -102,7 +105,7 @@ Item {
                 }
                 TonalButton {
                     text: dlg.cancelText
-                    visible: !dlg.busy
+                    visible: !dlg.busy && dlg.cancelText !== ""
                     onClicked: dlg.rejected()
                 }
                 TonalButton {

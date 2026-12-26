@@ -7,7 +7,7 @@ use base64::Engine;
 use clap::{Parser, Subcommand};
 use qlip_proto::{
     JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, SequenceParams, SequenceStatus, EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
-    AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, FillParams, OcrState, OcrStatus, TemplateFields, PasteResult, RpcError, ShortcutResult, ShortcutSetParams,
+    AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, FillParams, OcrState, OcrStatus, TemplateFields, UndoResult, PasteResult, RpcError, ShortcutResult, ShortcutSetParams, ShortcutGetParams, PressParams, PressResult,
     ActionsResult, ActivateParams, Client, ClientError, ConfigResult, CountResult, EditParams, Entry, EntrySummary, IdParams,
     IdsParams, ImportParams, ImportResult, Kind, ListParams, ListResult, Origin, PauseParams, PausedResult, ReadParams, ReadResult,
     RunActionParams, RunActionResult, ScriptsResult, Stats, TagParams, TagsResult, Target, UiResult, method,
@@ -57,6 +57,10 @@ enum Cmd {
         tag: Option<String>,
         #[command(flatten)]
         origin: OriginArgs,
+        /// Copied or used then: today, yesterday, week, month, mon, 3h, 3d, 2026-12,
+        /// 2026-12-24, or a range such as mon..wed. `@today` in the query does the same.
+        #[arg(short, long)]
+        when: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -71,6 +75,9 @@ enum Cmd {
         /// Print the text that was read in an image.
         #[arg(long, conflicts_with_all = ["mime", "json"])]
         image_text: bool,
+        /// Print what the QR codes in an image say, one per line.
+        #[arg(long, conflicts_with_all = ["mime", "json", "image_text"])]
+        qr: bool,
     },
     /// Put an entry back on the clipboard; several are joined into a new one.
     Copy {
@@ -181,6 +188,8 @@ enum Cmd {
         #[arg(required = true)]
         ids: Vec<i64>,
     },
+    /// Bring back what was deleted last (`delete`, `clear`, or in a window), within a minute.
+    Undo,
     /// Delete history (entries you pinned, tagged or noted are kept unless --all).
     Clear {
         #[arg(long)]
@@ -266,7 +275,8 @@ enum Cmd {
     Manager,
     /// Open the settings window (`qlip config` changes settings from the shell).
     Settings,
-    /// Show or set the key that opens the popup (KDE), such as Meta+V.
+    /// Show or set the key that opens the popup (KDE), such as Meta+V. With --entry: a
+    /// key that pastes this entry, or only copies it if pasting is off.
     Shortcut {
         key: Option<String>,
         /// Take the key from the program that uses it now. It gets it back
@@ -276,6 +286,13 @@ enum Cmd {
         /// Remove the shortcut.
         #[arg(long, conflicts_with = "key")]
         clear: bool,
+        #[arg(short, long, value_name = "ID")]
+        entry: Option<i64>,
+        /// Show all entries that have a key.
+        #[arg(short, long, conflicts_with_all = ["key", "clear", "entry"])]
+        list: bool,
+        #[arg(long, hide = true, conflicts_with_all = ["key", "clear", "entry", "list"])]
+        press: Option<String>,
     },
     /// Show or change qlipd's settings (config.toml; comments are kept).
     Config {
@@ -561,7 +578,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
     }
     let mut c = Client::connect()?;
     match cmd {
-        Cmd::List { query, regex, limit, offset, kind, pinned, pins_first, tag, origin, json } => {
+        Cmd::List { query, regex, limit, offset, kind, pinned, pins_first, tag, origin, when, json } => {
             let params = ListParams {
                 offset,
                 limit,
@@ -572,6 +589,8 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 pins_first,
                 origin: origin.origin(),
                 tag: tag.map(|t| qlip_proto::normalize_tag(&t).ok_or("not a valid tag")).transpose()?,
+                when,
+                ..Default::default()
             };
             let res: ListResult = c.call(method::LIST, &params)?;
             if res.incomplete {
@@ -588,6 +607,15 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 if std::io::stdout().is_terminal() && res.total > res.items.len() as u64 + offset as u64 {
                     eprintln!("({} of {} shown; use -n/--offset for more)", res.items.len(), res.total);
                 }
+            }
+        }
+        Cmd::Get { id, qr: true, .. } => {
+            let e: Entry = c.call(method::GET, IdParams { id })?;
+            if e.codes.is_empty() {
+                return Err("no QR code was found in this entry".into());
+            }
+            for code in e.codes {
+                println!("{code}");
             }
         }
         Cmd::Get { id, image_text: true, .. } => {
@@ -739,11 +767,15 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
         }
         Cmd::Delete { ids } => {
             let r: CountResult = c.call(method::DELETE, IdsParams { ids })?;
-            eprintln!("deleted {}", r.count);
+            eprintln!("deleted {}{}", r.count, if r.undo { " (`qlip undo` brings them back within a minute)" } else { "" });
         }
         Cmd::Clear { all } => {
             let r: CountResult = c.call(method::CLEAR, json!({ "keep_pinned": !all }))?;
-            eprintln!("deleted {}", r.count);
+            eprintln!("deleted {}{}", r.count, if r.undo { " (`qlip undo` brings them back within a minute)" } else { "" });
+        }
+        Cmd::Undo => {
+            let r: UndoResult = c.call(method::UNDO, json!({}))?;
+            eprintln!("brought back {}", r.ids.len());
         }
         Cmd::Add { text, file, mime, tag, pin, copy } => {
             let Some(rep) = new_rep(text, file, mime)? else {
@@ -850,11 +882,22 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             drop(spool);
             print_import(&r?, dry_run);
         }
-        Cmd::Shortcut { key, replace, clear } => {
+        Cmd::Shortcut { press: Some(slot), .. } => {
+            let r: PressResult = c.call(method::SHORTCUT_PRESS, PressParams { slot })?;
+            if r.form {
+                launch_ui(&format!("--fill={}", r.id))?;
+            }
+        }
+        Cmd::Shortcut { list: true, .. } => {
+            for e in c.call::<Vec<EntrySummary>>(method::SHORTCUT_LIST, json!({}))? {
+                println!("{}\t{}\t{}", e.key.as_deref().unwrap_or_default(), e.id, e.preview);
+            }
+        }
+        Cmd::Shortcut { key, replace, clear, entry, .. } => {
             let r: ShortcutResult = match key {
-                None if !clear => c.call(method::SHORTCUT_GET, json!({}))?,
+                None if !clear => c.call(method::SHORTCUT_GET, ShortcutGetParams { id: entry })?,
                 key => {
-                    let p = ShortcutSetParams { key: key.unwrap_or_default(), replace };
+                    let p = ShortcutSetParams { key: key.unwrap_or_default(), replace, id: entry };
                     match c.call(method::SHORTCUT_SET, p) {
                         Err(ClientError::Rpc(e)) if e.code == RpcError::SHORTCUT_TAKEN => {
                             return Err(format!("{}; add --replace to take it", e.message).into());

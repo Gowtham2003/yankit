@@ -19,6 +19,7 @@ Item {
     required property var lastUsedMs
     required property string tagText
     required property string noteText
+    required property string keyText
     required property string markup // a regex match, escaped by the model
 
     // Column widths: {origin, size, uses, created, lastUsed, pin}.

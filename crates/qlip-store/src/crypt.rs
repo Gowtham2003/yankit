@@ -31,8 +31,8 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     Ok(b)
 }
 
-/// A random name part for a new history directory.
-pub(crate) fn random_id() -> Result<String> {
+/// A random name part.
+pub fn random_id() -> Result<String> {
     Ok(random::<8>()?.iter().map(|b| format!("{b:02x}")).collect())
 }
 

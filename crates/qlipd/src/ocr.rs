@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use qlip_proto::{DaemonEvent, Kind, OcrState, OcrStatus, RpcError};
 use tokio::process::Command;
+use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::actions::{collect, feed_stdin};
@@ -174,8 +175,25 @@ fn tidy(text: &str) -> String {
 
 /// A rule for a whole text also counts for a single line or word of an image,
 /// where a token is rarely alone.
-fn is_ignored(rules: &Rules, text: &str) -> bool {
+pub(crate) fn is_ignored(rules: &Rules, text: &str) -> bool {
     rules.matches(text) || text.lines().any(|l| rules.matches(l) || l.split_whitespace().any(|w| rules.matches(w)))
+}
+
+/// Wait until there may be images to read. False if qlipd ends.
+pub(crate) async fn new_images(events: &mut Receiver<DaemonEvent>, wake: &tokio::sync::Notify) -> bool {
+    loop {
+        let event = tokio::select! {
+            e = events.recv() => e,
+            _ = wake.notified() => return true,
+        };
+        match event {
+            Ok(DaemonEvent::EntryAdded { entry }) if entry.kind == Kind::Image => return true,
+            Ok(DaemonEvent::HistoryChanged | DaemonEvent::ConfigChanged | DaemonEvent::EncryptionChanged) => return true,
+            Ok(_) => {}
+            Err(RecvError::Lagged(_)) => return true,
+            Err(RecvError::Closed) => return false,
+        }
+    }
 }
 
 impl Daemon {
@@ -196,18 +214,8 @@ impl Daemon {
         let mut events = self.subscribe();
         loop {
             self.read_images().await;
-            loop {
-                let event = tokio::select! {
-                    e = events.recv() => e,
-                    _ = self.ocr_wake.notified() => break,
-                };
-                match event {
-                    Ok(DaemonEvent::EntryAdded { entry }) if entry.kind == Kind::Image => break,
-                    Ok(DaemonEvent::HistoryChanged | DaemonEvent::ConfigChanged | DaemonEvent::EncryptionChanged) => break,
-                    Ok(_) => {}
-                    Err(RecvError::Lagged(_)) => break,
-                    Err(RecvError::Closed) => return,
-                }
+            if !new_images(&mut events, &self.ocr_wake).await {
+                return;
             }
         }
     }

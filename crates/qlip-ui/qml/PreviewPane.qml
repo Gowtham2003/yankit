@@ -14,6 +14,8 @@ Rectangle {
     signal pinRequested
     signal deleteRequested
     signal actionsRequested
+    signal keyRequested
+    property bool offersKey // show a button for the entry's shortcut
     signal focusRequested // give keyboard focus back to the search field
     signal created(int newRow, bool copied) // a new entry was added
     signal filled(var id, string target, int scanCode) // a template became entry `id`
@@ -32,7 +34,17 @@ Rectangle {
     }
 
     // What was read in an image; only looked for while the pane is open.
-    readonly property string imageText: kind === "image" && visible ? clips.imageText(row) : ""
+    readonly property string imageText: kind === "image" && visible && changes >= 0 ? clips.imageText(row) : ""
+    readonly property var imageCodes: kind === "image" && visible && changes >= 0 ? JSON.parse(clips.imageCodes(row)) : []
+    readonly property bool showCodes: imageCodes.length > 0 && !composing && !showQr
+    property int changes: 0 // an image may be read while it is shown
+    Connections {
+        target: pane.clips
+        function onDataChanged(first, last) {
+            if (pane.kind === "image" && first.row <= pane.row && pane.row <= last.row)
+                pane.changes++;
+        }
+    }
     readonly property bool showImageText: imageText !== "" && !composing && !showQr
 
     // The entry's HTML, cleaned; only looked for while the pane is open.
@@ -138,8 +150,8 @@ Rectangle {
     }
 
     // As a new entry, like the results of actions.
-    function copyImageText() {
-        const newRow = clips.addText(imageText, true, false);
+    function copyImageText(text) {
+        const newRow = clips.addText(text, true, false);
         if (newRow === -2) {
             errorText = clips.opError || "Could not copy the text";
             return;
@@ -261,7 +273,7 @@ Rectangle {
         Text {
             width: parent.width
             visible: !pane.creating
-            text: pane.item ? [pane.item.sizeText, (pane.item.age === "now" ? "just now" : pane.item.age + " ago"), pane.item.uses > 0 ? "copied " + (pane.item.uses + 1) + "×" : ""].filter(s => s).join("  ·  ") : ""
+            text: pane.item ? [pane.item.sizeText, (pane.item.age === "now" ? "just now" : pane.item.age + " ago"), pane.item.uses > 0 ? "copied " + (pane.item.uses + 1) + "×" : "", pane.item.keyText].filter(s => s).join("  ·  ") : ""
             color: Theme.fgSurfaceVariant
             font.pixelSize: 12
             elide: Text.ElideRight
@@ -322,7 +334,7 @@ Rectangle {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.bottom: pane.showImageText ? imageTextBox.top : parent.bottom
+            anchors.bottom: pane.showCodes ? codesBox.top : pane.showImageText ? imageTextBox.top : parent.bottom
             anchors.margins: 8
             visible: pane.kind === "image" && !pane.showQr && !pane.composing
             source: pane.kind === "image" ? pane.clips.imageSource(pane.row) : ""
@@ -330,6 +342,66 @@ Rectangle {
             asynchronous: true
             smooth: true
             mipmap: true
+        }
+
+        // What the QR codes in an image say.
+        Column {
+            id: codesBox
+            visible: pane.showCodes
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: pane.showImageText ? imageTextBox.top : parent.bottom
+            anchors.margins: 12
+            spacing: 6
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: Theme.outlineVariant
+            }
+            Repeater {
+                model: pane.imageCodes.slice(0, 3)
+                Column {
+                    id: code
+                    required property string modelData
+                    width: codesBox.width
+                    spacing: 2
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "QR code"
+                            color: Theme.fgSurfaceVariant
+                            font.pixelSize: 12
+                        }
+                        Row {
+                            anchors.right: parent.right
+                            spacing: 8
+                            TonalButton {
+                                height: 28
+                                visible: /^https?:\/\/\S+$/i.test(code.modelData)
+                                text: "Open"
+                                onClicked: Qt.openUrlExternally(code.modelData)
+                            }
+                            TonalButton {
+                                height: 28
+                                text: "Copy"
+                                onClicked: pane.copyImageText(code.modelData)
+                            }
+                        }
+                    }
+                    Text {
+                        width: parent.width
+                        textFormat: Text.PlainText
+                        text: code.modelData
+                        color: Theme.fgSurface
+                        font.pixelSize: 13
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 4
+                        elide: Text.ElideRight
+                    }
+                }
+            }
         }
 
         Item {
@@ -359,7 +431,7 @@ Rectangle {
                 anchors.right: parent.right
                 height: 28
                 text: "Copy text"
-                onClicked: pane.copyImageText()
+                onClicked: pane.copyImageText(pane.imageText)
             }
             Flickable {
                 anchors.top: copyImageText.bottom
@@ -588,6 +660,11 @@ Rectangle {
             anchors.right: parent.right
             spacing: 8
             visible: !pane.editing
+            TonalButton {
+                text: "Shortcut"
+                visible: pane.offersKey
+                onClicked: pane.keyRequested()
+            }
             TonalButton {
                 text: "Delete"
                 danger: true

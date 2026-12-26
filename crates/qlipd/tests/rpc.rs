@@ -1087,3 +1087,68 @@ fn templates() {
     assert!(error.is_err());
     assert_eq!(c.call::<Stats>(method::STATS, json!({})).unwrap().entries, before);
 }
+
+#[test]
+fn undo_and_times() {
+    let h = Harness::new(Config::default());
+    h.rt.spawn(Arc::clone(&h.daemon).run_undo());
+    let mut c = h.client();
+    let count = |c: &mut Client, p: serde_json::Value| c.call::<ListResult>(method::LIST, p).unwrap().total;
+    assert!(c.call::<serde_json::Value>(method::UNDO, json!({})).unwrap_err().to_string().contains("nothing to undo"));
+    h.capture(Selection::Clipboard, &[("text/plain", b"one")]);
+    h.capture(Selection::Clipboard, &[("text/plain", b"two @today")]);
+    let r: CountResult = c.call(method::CLEAR, json!({ "keep_pinned": true })).unwrap();
+    assert_eq!((r.count, r.undo, count(&mut c, json!({}))), (2, true, 0));
+    let r: qlip_proto::UndoResult = c.call(method::UNDO, json!({})).unwrap();
+    assert_eq!((r.ids.len(), count(&mut c, json!({}))), (2, 2));
+
+    assert_eq!(count(&mut c, json!({ "query": "@today" })), 2);
+    assert_eq!(count(&mut c, json!({ "query": "@1h one" })), 1);
+    assert_eq!(count(&mut c, json!({ "query": "@yesterday" })), 0);
+    assert_eq!(count(&mut c, json!({ "query": "^one$", "regex": true, "when": "today" })), 1);
+    assert_eq!(count(&mut c, json!({ "query": "^one$", "regex": true, "when": "..2020" })), 0);
+    assert!(c.call::<ListResult>(method::LIST, json!({ "when": "soon" })).is_err());
+}
+
+#[test]
+fn reads_qr_codes_in_images() {
+    let png = |text: &str| {
+        let code = qrcode::QrCode::new(text).unwrap();
+        let (n, colors) = (code.width() as u32, code.to_colors());
+        let image = image::GrayImage::from_fn((n + 8) * 4, (n + 8) * 4, |x, y| {
+            let (x, y) = ((x / 4).wrapping_sub(4), (y / 4).wrapping_sub(4));
+            let dark = x < n && y < n && colors[(y * n + x) as usize] == qrcode::Color::Dark;
+            image::Luma([if dark { 0 } else { 255 }])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let h = Harness::new(Config::parse("[privacy]\nignore_text = ['^tok_']").unwrap());
+    let mut c = h.client();
+    h.capture(Selection::Clipboard, &[("image/png", &png("tok_abc"))]);
+    h.capture(Selection::Clipboard, &[("image/png", &png("https://qr.example/1"))]);
+    h.rt.spawn(Arc::clone(&h.daemon).run_qr()); // also images from before
+    let find = |c: &mut Client, q: &str| c.call::<ListResult>(method::LIST, json!({ "query": q })).unwrap().items;
+    for _ in 0..200 {
+        if !find(&mut c, "qr.example").is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    h.capture(Selection::Clipboard, &[("image/png", &png("https://qr.example/2"))]);
+    for _ in 0..200 {
+        if find(&mut c, "qr.example").len() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let hits = find(&mut c, "qr.example/2");
+    assert_eq!(hits.len(), 1);
+    let e: Entry = c.call(method::GET, json!({ "id": hits[0].id })).unwrap();
+    assert_eq!(e.codes, ["https://qr.example/2"]);
+    // The images are read newest first, so the one with the token was read, too, or is now.
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(find(&mut c, "tok_").is_empty(), "matches a rule");
+    assert_eq!(find(&mut c, "").len(), 3, "the image is kept");
+}

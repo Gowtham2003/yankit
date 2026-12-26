@@ -177,7 +177,8 @@ impl Daemon {
         let (dir, store) = (self.data_dir()?, Arc::clone(&self.store));
         tokio::task::spawn_blocking(move || {
             let mut slot = store.lock().unwrap_or_else(|p| p.into_inner());
-            let Slot::Open(old) = &*slot else { return Err(locked()) };
+            let Slot::Open(old) = &mut *slot else { return Err(locked()) };
+            old.expire(Duration::ZERO); // the old history is not opened again
             let new = old.convert(&dir, key.as_ref());
             match new {
                 Ok(new) => *slot = Slot::Open(Box::new(new)),

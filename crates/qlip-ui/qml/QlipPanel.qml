@@ -161,6 +161,7 @@ Item {
         pastes = paste.enabled === true && !paste.unsupported;
         held = {};
         pasteId = null;
+        undoShown = false;
         hoverArmed = false;
         hoverOrigin = Qt.point(-1, -1);
         armHover.restart();
@@ -170,6 +171,7 @@ Item {
         errorText = "";
         search.text = "";
         clips.query = "";
+        clips.onlyId = -1;
         clips.regex = false;
         clips.tagFilter = "";
         clips.pinsExpanded = false;
@@ -284,6 +286,17 @@ Item {
         return true;
     }
 
+    // The shortcut of a template that asks something was pressed.
+    function fillEntry(id) {
+        clips.kindFilter = "";
+        clips.onlyId = id;
+        clips.reload();
+        list.currentIndex = 0;
+        list.forceLayout(); // the preview needs the row
+        if (!useTemplate(pastes ? "paste" : "copy"))
+            focusSearch();
+    }
+
     function copyCurrent(primary) {
         if (list.currentIndex < 0 || useTemplate(primary ? "primary" : "copy"))
             return;
@@ -328,6 +341,28 @@ Item {
             closeRequested();
         else
             errorText = clips.opError;
+    }
+
+    // Del. For a while the hints then offer to undo it.
+    property bool undoShown
+    Timer {
+        id: undoTimer
+        interval: 10000
+        onTriggered: panel.undoShown = false
+    }
+    function deleteCurrent() {
+        clips.canUndo = false;
+        clips.remove(list.currentIndex);
+        undoShown = clips.canUndo;
+        undoTimer.restart();
+    }
+    function undoDelete() {
+        const done = clips.undoDelete();
+        undoShown = clips.canUndo = false;
+        if (done === "")
+            errorText = clips.opError;
+        else
+            list.currentIndex = Math.max(0, clips.rowOfId(JSON.parse(done)[0]));
     }
 
     // Alt+Up, Alt+Down
@@ -391,6 +426,7 @@ Item {
         interval: 120
         onTriggered: {
             panel.clips.query = search.text;
+            panel.clips.onlyId = -1;
             panel.clips.reload();
             list.currentIndex = panel.clips.firstRow();
         }
@@ -553,6 +589,8 @@ Item {
                             panel.editNote();
                         else
                             panel.newEntry();
+                    } else if (panel.undoShown && ctrl && !shift && event.key === Qt.Key_Z) {
+                        panel.undoDelete(); // else it undoes typing
                     } else if (ctrl && event.key === Qt.Key_R) {
                         panel.toggleRegex();
                     } else if (ctrl && event.key === Qt.Key_Comma) {
@@ -576,7 +614,7 @@ Item {
                     } else if (ctrl && event.key === Qt.Key_P) {
                         panel.clips.togglePin(list.currentIndex);
                     } else if (event.key === Qt.Key_Delete && search.cursorPosition === search.text.length) {
-                        panel.clips.remove(list.currentIndex);
+                        panel.deleteCurrent();
                     } else {
                         return;
                     }
@@ -769,12 +807,14 @@ Item {
                 panel.focusSearch();
             }
             onDeleteRequested: {
-                panel.clips.remove(list.currentIndex);
+                panel.deleteCurrent();
                 panel.focusSearch();
             }
             onActionsRequested: panel.openActions()
             onFocusRequested: panel.focusSearch()
             onEditingChanged: {
+                if (!editing && panel.clips.onlyId >= 0)
+                    panel.closeRequested();
                 if (!editing && panel.previewWasHidden) {
                     panel.previewShown = false;
                     panel.previewWasHidden = false;
@@ -865,6 +905,7 @@ Item {
                 : preview.editing ? [["Ctrl+S", "save"], ["Esc", "cancel"]]
                 : panel.menuOpen ? [["updown", "choose"], ["enter", "run"], ["Esc", "back"]]
                 : panel.tagsOpen ? [["enter", "add"], ["Esc", "done"]]
+                : panel.undoShown ? [["Ctrl+Z", "undo delete"], ...panel.copyHints, ["Del", "delete"], ["Esc", "close"]]
                 : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["Alt enter", "as plain text"], ["Alt updown", "move pin"], ["Ctrl shift enter", "paste in order from here"], ["Ctrl+R", "regex"], ["shift enter", "to selection"], ["Esc", "close"]]
                 : [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Alt enter", "as plain text"], ["Ctrl+1–9", panel.pastes ? "quick paste" : "quick copy"], ["shift enter", "to selection"]]
         }

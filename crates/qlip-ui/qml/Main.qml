@@ -21,6 +21,11 @@ QtObject {
             if (root.window)
                 root.window.showPanel();
         }
+        function onFillRequested(id) {
+            root.refreshTheme();
+            if (root.window)
+                root.window.showEntry(id);
+        }
         function onConfigChanged() {
             root.refreshTheme();
         }
@@ -68,5 +73,7 @@ QtObject {
         clips.start();
         if (clips.startVisible)
             window.showPanel();
+        else if (clips.startFill >= 0)
+            window.showEntry(clips.startFill);
     }
 }

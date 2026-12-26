@@ -23,7 +23,7 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Connection, EventQueue, Proxy, QueueHandle};
 
-pub use keyboard::Keyboard;
+pub use keyboard::{Keyboard, wait_released};
 
 use glue::{Device, Manager, Offer, Source};
 pub use mime::{SECRET_HINT_MIME, choose_mimes, is_text_mime};

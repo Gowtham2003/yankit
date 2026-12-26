@@ -14,6 +14,7 @@ pub struct Config {
     pub ui: Ui,
     pub paste: Paste,
     pub ocr: Ocr,
+    pub qr: Qr,
     pub scripts: Scripts,
     /// `[[actions]]`: commands offered for entries whose text matches.
     pub actions: Vec<ActionConfig>,
@@ -76,6 +77,19 @@ pub struct Ocr {
 impl Default for Ocr {
     fn default() -> Self {
         Self { enabled: false, languages: vec!["eng".into()], command: Vec::new() }
+    }
+}
+
+/// Reading QR codes in images.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Qr {
+    pub enabled: bool,
+}
+
+impl Default for Qr {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 

@@ -95,6 +95,13 @@ Window {
         { label: "Colors", value: "color" },
         { label: "Pinned", value: "pinned" }
     ]
+    readonly property var times: [
+        { name: "Any time", value: "" },
+        { name: "Today", value: "today" },
+        { name: "Yesterday", value: "yesterday" },
+        { name: "Last 7 days", value: "week" },
+        { name: "Last 30 days", value: "month" }
+    ]
     readonly property var origins: [
         { label: "Any source", value: "" },
         { label: "Clipboard", value: "clipboard" },
@@ -220,9 +227,31 @@ Window {
 
     // ------------------------------------------------------------ operations
     property string statusText: "" // last successful operation
+    property bool undoShown // it was a deletion that can be undone
+    Timer {
+        running: win.undoShown
+        interval: 55000 // qlipd forgets it after a minute
+        onTriggered: win.undoShown = false
+    }
+
+    function undoDelete() {
+        const done = clips.undoDelete();
+        const ids = done === "" ? [] : JSON.parse(done);
+        report(done !== "", ids.length === 1 ? "Brought back 1 entry" : "Brought back " + ids.length + " entries");
+        if (done === "")
+            return;
+        clearSelection();
+        const row = clips.rowOfId(ids[0]); // -1: not in this view, or further down
+        currentId = null;
+        list.currentIndex = -1;
+        if (row >= 0)
+            selectRow(row, 0);
+        list.forceActiveFocus();
+    }
     property string errorText: "" // last failed operation
 
     function report(ok, success) {
+        undoShown = false;
         if (ok) {
             errorText = "";
             statusText = success;
@@ -257,6 +286,7 @@ Window {
             return;
         }
         report(true, ids.length === 1 ? "Deleted 1 entry" : "Deleted " + ids.length + " entries");
+        undoShown = clips.canUndo;
         const map = {};
         if (next !== null)
             map[next] = true;
@@ -342,6 +372,14 @@ Window {
         if (clips.kindFilter === value)
             return;
         clips.kindFilter = value;
+        reloadView();
+    }
+    function setWhen(value) {
+        whenMenu.visible = false;
+        list.forceActiveFocus();
+        if (clips.whenFilter === value)
+            return;
+        clips.whenFilter = value;
         reloadView();
     }
     function setTagFilter(tag) {
@@ -515,9 +553,9 @@ Window {
     }
 
     // ------------------------------------------------------------ shortcuts
-    readonly property bool modal: importDialog.visible || exportDialog.visible || clearDialog.visible || leaveDialog.visible || tagEditor.visible || settingsPage.modal
+    readonly property bool modal: keyDialog.visible || importDialog.visible || exportDialog.visible || clearDialog.visible || leaveDialog.visible || tagEditor.visible || settingsPage.modal
     readonly property bool onHistory: page === "history"
-    readonly property bool listKeys: onHistory && !modal && !preview.editing && !search.activeFocus && !menuOpen && clips.connected
+    readonly property bool listKeys: onHistory && !modal && !preview.editing && !search.activeFocus && !menuOpen && !whenMenu.visible && clips.connected
 
     Shortcut {
         sequences: [StandardKey.Find]
@@ -536,6 +574,11 @@ Window {
         sequences: [StandardKey.Delete]
         enabled: win.listKeys
         onActivated: win.deleteSelection()
+    }
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: win.listKeys
+        onActivated: win.undoDelete()
     }
     Shortcut {
         sequences: [StandardKey.Copy]
@@ -617,6 +660,7 @@ Window {
             else if (win.errorText !== "" || win.statusText !== "") {
                 win.errorText = "";
                 win.statusText = "";
+                win.undoShown = false;
                 if (win.selectedCount > 0)
                     win.clearSelection();
             } else
@@ -732,7 +776,7 @@ Window {
                 anchors.right: regexToggle.left
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                text: win.clips.searchHint !== "" ? win.clips.searchHint : win.clips.connected ? win.count(win.clips.total) + (win.clips.total === 1 ? " entry" : " entries") + (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? " match" : "") : ""
+                text: win.clips.searchHint !== "" ? win.clips.searchHint : win.clips.connected ? win.count(win.clips.total) + (win.clips.total === 1 ? " entry" : " entries") + (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" || win.clips.whenFilter !== "" ? " match" : "") : ""
                 color: Theme.fgSurfaceVariant
                 font.pixelSize: 13
             }
@@ -882,6 +926,16 @@ Window {
                     label: modelData.label
                     selected: win.clips.kindFilter === modelData.value
                     onClicked: win.setFilter(modelData.value)
+                }
+            }
+            Chip {
+                id: whenChip
+                label: win.times.find(t => t.value === win.clips.whenFilter)?.name ?? win.clips.whenFilter
+                selected: win.clips.whenFilter !== ""
+                onClicked: {
+                    whenMenu.visible = !whenMenu.visible;
+                    if (whenMenu.visible)
+                        whenMenu.open();
                 }
             }
         }
@@ -1187,14 +1241,14 @@ Window {
                     width: Math.min(parent.width - 48, 420)
                     ThemeIcon {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        icon: !win.clips.connected || win.clips.locked ? "warning" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? "search" : "empty")
+                        icon: !win.clips.connected || win.clips.locked ? "warning" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" || win.clips.whenFilter !== "" ? "search" : "empty")
                         size: 48
                     }
                     Text {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
-                        text: !win.clips.connected ? "qlipd is not running" : win.clips.locked ? "The history is locked" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" ? "No matches" : "Nothing copied yet")
+                        text: !win.clips.connected ? "qlipd is not running" : win.clips.locked ? "The history is locked" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" || win.clips.whenFilter !== "" ? "No matches" : "Nothing copied yet")
                         color: Theme.fgSurface
                         font.pixelSize: 18
                         font.weight: Font.Medium
@@ -1230,6 +1284,8 @@ Window {
                 win.copyRow(list.currentIndex);
             }
             onPinRequested: win.togglePinCurrent()
+            offersKey: true
+            onKeyRequested: keyDialog.ask(preview.item)
             onDeleteRequested: {
                 if (win.currentId === null)
                     return;
@@ -1258,6 +1314,18 @@ Window {
                 }
                 win.report(true, "Saved the edited entry");
             }
+        }
+
+        ActionMenu {
+            id: whenMenu
+            visible: false
+            width: 180
+            actions: win.times
+            x: chips.x + whenChip.x
+            y: chips.y + chips.height + 4
+            onRun: index => win.setWhen(win.times[index].value)
+            onDismissed: win.setWhen(win.clips.whenFilter)
+            onFocusLost: visible = false
         }
 
         ActionMenu {
@@ -1298,13 +1366,13 @@ Window {
             anchors.bottomMargin: 4
             readonly property bool isError: win.errorText !== ""
             visible: win.onHistory && (isError || win.statusText !== "")
-            height: msgText.implicitHeight + 16
+            height: Math.max(msgText.implicitHeight, undoButton.visible ? undoButton.height - 6 : 0) + 16
             radius: Theme.radiusRow
             color: isError ? Theme.errorContainer : Theme.secondaryContainer
             Text {
                 id: msgText
                 anchors.left: parent.left
-                anchors.right: msgClose.left
+                anchors.right: undoButton.visible ? undoButton.left : msgClose.left
                 anchors.leftMargin: 16
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
@@ -1315,6 +1383,16 @@ Window {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
+            }
+            TonalButton {
+                id: undoButton
+                visible: win.undoShown
+                anchors.right: msgClose.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                height: 26
+                text: "Undo"
+                onClicked: win.undoDelete()
             }
             ThemeIcon {
                 id: msgClose
@@ -1331,6 +1409,7 @@ Window {
                     onClicked: {
                         win.errorText = "";
                         win.statusText = "";
+                        win.undoShown = false;
                     }
                 }
             }
@@ -1538,9 +1617,61 @@ Window {
         }
 
         ConfirmDialog {
+            id: keyDialog
+            property bool pastes
+            title: "A shortcut for this entry"
+            text: (pastes ? "The keys paste it in any program" : "The keys copy it; to paste it as well, turn on pasting in the settings")
+                + ". An entry with a shortcut is kept like a pinned one."
+            confirmText: "Done"
+            cancelText: ""
+            onAccepted: rejected()
+            onRejected: {
+                keyField.stop();
+                close();
+                list.forceActiveFocus();
+            }
+            function ask(item) {
+                if (!item)
+                    return;
+                const s = JSON.parse(win.clips.pasteStatus());
+                pastes = s.enabled === true && !s.unsupported;
+                keyPreview.text = item.preview;
+                keyField.entryId = item.entryId;
+                keyField.load();
+                open();
+            }
+
+            Text {
+                id: keyPreview
+                width: parent.width
+                textFormat: Text.PlainText
+                color: Theme.fgSurface
+                font.pixelSize: 14
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                bottomPadding: 8
+            }
+            ShortcutField {
+                id: keyField
+                clips: win.clips
+                onDone: keyDialog.takeKeys()
+            }
+            Text {
+                width: parent.width
+                visible: text !== ""
+                textFormat: Text.PlainText
+                text: !keyField.supported ? "This needs KDE's shortcut service." : keyField.message
+                color: Theme.error
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+                topPadding: 4
+            }
+        }
+
+        ConfirmDialog {
             id: clearDialog
             title: "Clear clipboard history?"
-            text: "This permanently deletes entries from qlip's history."
+            text: "This deletes entries from qlip's history. You can undo it for a minute."
             confirmText: win.clearKeepPinned ? "Clear the rest" : "Clear everything"
             danger: true
             onAccepted: {
@@ -1550,6 +1681,7 @@ Window {
                 win.clearSelection();
                 win.currentId = null;
                 win.report(ok, keep ? "Cleared the history (pinned, tagged and noted entries kept)" : "Cleared the whole history");
+                win.undoShown = ok && win.clips.canUndo;
                 list.forceActiveFocus();
             }
             onRejected: {
@@ -1559,8 +1691,8 @@ Window {
 
             Repeater {
                 model: [
-                    { keep: true, label: "Keep pinned, tagged and noted entries", sub: "Entries that only a script tagged are deleted" },
-                    { keep: false, label: "Delete everything", sub: "Entries with a pin, tag or note are deleted too" }
+                    { keep: true, label: "Keep pinned, tagged and noted entries", sub: "And those with a shortcut. Entries that only a script tagged are deleted" },
+                    { keep: false, label: "Delete everything", sub: "Entries with a pin, tag, note or shortcut are deleted too" }
                 ]
                 ChoiceRow {
                     required property var modelData

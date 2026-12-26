@@ -49,6 +49,7 @@ qlip settings        # settings window
 qlip list            # recent history: ID, kind, age, preview
 qlip list -q ssh     # substring search
 qlip list --pins-first   # in the order the popup shows them
+qlip list -q '@yesterday ssh'   # copied or used then (see below); or --when yesterday
 qlip list -s         # only mouse selections, if you enabled them (-c: only copies)
 qlip pick            # choose with fzf (or $QLIP_PICKER; it can call "$QLIP_BIN" get ID) and copy
 qlip copy 42         # put entry 42 back on the clipboard
@@ -61,6 +62,7 @@ qlip move-pin 42 up    # or down, top, bottom
 qlip tag work 42 43 / qlip untag work 42   # tagged entries are kept too
 qlip tags / qlip list --tag work
 qlip delete 42 / qlip clear   # clear keeps entries you pinned, tagged or noted (--all removes them too)
+qlip undo            # bring back what was deleted last, within a minute
 qlip edit 42         # change the text in $VISUAL/$EDITOR
 qlip edit 42 --text 'new text'   # or set it directly; `--text -` reads stdin
 qlip actions 42      # actions that apply to entry 42 (ID and name)
@@ -115,7 +117,7 @@ which some terminals would run. While pasting is on, any program running as you 
 | Ctrl+P | pin / unpin |
 | Alt+↑ / Alt+↓ | move a pinned entry (not while searching) |
 | Ctrl+T | add or remove tags; type `#work` in the search to find them |
-| Del (at the end of the search text) | delete entry |
+| Del (at the end of the search text) | delete entry; Ctrl+Z brings it back for a few seconds |
 | Ctrl+N | write a new entry (Ctrl+S saves, Ctrl+Enter saves and copies) |
 | Ctrl+Shift+N | write a note about the entry; search finds it too |
 | Ctrl+R | search with a regular expression ([Rust syntax](https://docs.rs/regex/latest/regex/#syntax)); case is ignored unless it starts with `(?-i)` |
@@ -125,12 +127,26 @@ which some terminals would run. While pasting is on, any program running as you 
 The manager has the same keys for pins and plain text (also Ctrl+Shift+C). With several entries
 selected, *Copy as one* or Ctrl+C joins their texts, one per line and oldest first, into a new entry.
 
+**Deleting** can be undone for a minute with *Undo* or Ctrl+Z in the manager, also after clearing the
+history. Until then the entries are only in qlipd's memory, so a restart ends it.
+
+**Search by time** with `@today`, `@yesterday`, `@week`, `@month`, `@mon`, `@3h`, `@3d`, `@2w`, `@2026-12`,
+`@2026-12-24`, or a range such as `@mon..wed`, together with other words. It finds what you copied or used
+then. The manager has a menu for it.
+
 **Pasting in order** fills forms: copy the values one after another, open the popup, go to the first
 one you copied and press Ctrl+Shift+Enter. Each Ctrl+V then pastes the next value. Copying anything
 else ends it. In the manager, select entries and use *Paste in order*. qlip goes on when a program reads
 the clipboard, so leave about half a second between pastes; a program that reads the clipboard without
 pasting skips an entry. `qlip sequence` tells how many are left, `qlip sequence --next` goes on by hand.
 The manager has the same key when several entries are selected.
+
+### A key for one entry
+
+On KDE, *Shortcut* in the manager's preview (or `qlip shortcut Meta+1 --entry 42`) sets a key that pastes
+that entry into the window you are in, without opening qlip. If pasting is off, it only copies the entry. A
+[template](#templates) that asks something opens the popup for the answers. `qlip shortcut --list` shows all
+of them. Entries with a key are kept by `clear` and history limits.
 
 ### Templates
 
@@ -392,6 +408,12 @@ languages = ["eng", "deu"]   # each one is a package, such as tesseract-data-deu
 Small letters, photos and busy backgrounds are often read wrongly. Text that matches a rule under
 [Text that is never saved](#text-that-is-never-saved), as a whole, a line or a word, is not stored; the
 image itself is.
+
+### QR codes in images
+
+qlip reads the QR codes in copied images: the preview shows the link or text with *Copy* and *Open*, and the
+search finds it. `qlip get ID --qr` prints it. It never opens a link by itself. To turn it off, use *Settings
+→ Images → Read QR codes* or `qlip config set qr.enabled false`.
 
 ### Lua scripts
 

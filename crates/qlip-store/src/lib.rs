@@ -8,9 +8,10 @@
 mod active;
 mod crypt;
 mod pattern;
+mod trash;
 
 pub use active::Active;
-pub use crypt::Key;
+pub use crypt::{Key, random_id};
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -26,14 +27,15 @@ pub const INLINE_LIMIT: usize = 64 * 1024;
 /// At most this much text is indexed for search per entry.
 pub const SEARCH_TEXT_LIMIT: usize = 64 * 1024;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
-/// Entries that limits and `clear` may delete: not pinned, and without a note
+/// Entries that limits and `clear` may delete: not pinned, and without a key, a note
 /// or tags from the user. Tags from capture hooks (`auto`) do not protect an entry, or
 /// a hook that tags every link would let the history grow without limit.
 const UNPROTECTED: &str =
     "pinned = 0 AND NOT EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = entries.id AND t.auto = 0)
-     AND NOT EXISTS (SELECT 1 FROM entry_notes n WHERE n.entry_id = entries.id)";
+     AND NOT EXISTS (SELECT 1 FROM entry_notes n WHERE n.entry_id = entries.id)
+     AND NOT EXISTS (SELECT 1 FROM entry_keys k WHERE k.entry_id = entries.id)";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -150,12 +152,15 @@ pub struct Store {
     /// The last regex search, so that its later pages neither repeat nor skip
     /// entries: its parameters (without the page), its hits, if incomplete.
     found: RefCell<Option<(ListParams, Vec<i64>, bool)>>,
+    /// Deletions that can be undone, the last one last.
+    trash: Vec<trash::Trash>,
 }
 
 const SUMMARY_COLUMNS: &str =
     "e.id, e.kind, e.preview, e.source_url, e.created_at, e.last_used_at, e.use_count, e.pinned, e.size_bytes, e.origin,
      (SELECT group_concat(t.tag, ' ') FROM entry_tags t WHERE t.entry_id = e.id),
-     (SELECT note FROM entry_notes n WHERE n.entry_id = e.id)";
+     (SELECT note FROM entry_notes n WHERE n.entry_id = e.id),
+     (SELECT key FROM entry_keys k WHERE k.entry_id = e.id)";
 
 fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
     let kind: String = row.get(1)?;
@@ -175,6 +180,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         origin: origin_from(row.get(9)?),
         tags,
         note: row.get(11)?,
+        key: row.get(12)?,
         snippet: None,
     })
 }
@@ -230,12 +236,17 @@ impl Store {
 
     fn init(conn: Connection, blob_dir: PathBuf, key: Option<Key>) -> Result<Self> {
         std::fs::create_dir_all(&blob_dir)?;
+        // Deleted before the last end; undo does not reach that far back.
+        match std::fs::remove_dir_all(trash::dir(&blob_dir)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "temp_store", "MEMORY")?; // no readable text in temporary files
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let store = Self { conn, blob_dir, key, found: RefCell::new(None) };
+        let store = Self { conn, blob_dir, key, found: RefCell::new(None), trash: Vec::new() };
         store.migrate()?;
         Ok(store)
     }
@@ -324,6 +335,26 @@ impl Store {
                   updated_at  INTEGER NOT NULL
                 );
                 PRAGMA user_version = 4;
+                COMMIT;",
+            )?;
+        }
+        if version < 5 {
+            // QR codes in images, as a JSON list; `version` is the reader's.
+            // `entry_keys`: keys that paste an entry. `slot` is what KDE knows.
+            self.conn.execute_batch(
+                "BEGIN;
+                CREATE TABLE entry_codes (
+                  entry_id    INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+                  codes       TEXT    NOT NULL,
+                  version     INTEGER NOT NULL,
+                  updated_at  INTEGER NOT NULL
+                );
+                CREATE TABLE entry_keys (
+                  entry_id    INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+                  slot        TEXT    NOT NULL UNIQUE,
+                  key         TEXT    NOT NULL
+                );
+                PRAGMA user_version = 5;
                 COMMIT;",
             )?;
         }
@@ -578,6 +609,47 @@ impl Store {
         Ok(())
     }
 
+    /// The slot of an entry's key, if it has one.
+    pub fn key_slot(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT slot FROM entry_keys WHERE entry_id = ?1", [id], |r| r.get(0)).optional()?)
+    }
+
+    pub fn entry_of_slot(&self, slot: &str) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT entry_id FROM entry_keys WHERE slot = ?1", [slot], |r| r.get(0)).optional()?)
+    }
+
+    /// All entries with a key, by their slots.
+    pub fn keyed(&self) -> Result<Vec<(String, EntrySummary)>> {
+        let sql = format!("SELECT {SUMMARY_COLUMNS}, k.slot FROM entry_keys k JOIN entries e ON e.id = k.entry_id ORDER BY k.key");
+        let mut q = self.conn.prepare(&sql)?;
+        Ok(q.query_map([], |r| Ok((r.get(13)?, summary_from_row(r)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Slots in use, and those that `undelete` may bring back.
+    pub fn slots(&self) -> Result<Vec<String>> {
+        let mut slots: Vec<String> = self.keyed()?.into_iter().map(|(s, _)| s).collect();
+        slots.extend(self.trashed_slots());
+        Ok(slots)
+    }
+
+    pub fn set_key(&mut self, id: i64, slot: &str, key: &str) -> Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO entry_keys (entry_id, slot, key) VALUES (?1, ?2, ?3)", params![id, slot, key])?;
+        Ok(())
+    }
+
+    /// Returns the entry that had it.
+    pub fn remove_key(&mut self, slot: &str) -> Result<Option<EntrySummary>> {
+        let Some(id) = self.entry_of_slot(slot)? else { return Ok(None) };
+        self.conn.execute("DELETE FROM entry_keys WHERE slot = ?1", [slot])?;
+        self.summary(id)
+    }
+
+    /// Give the key of one entry to another, unless that has one.
+    pub fn move_key(&mut self, from: i64, to: i64) -> Result<()> {
+        self.conn.execute("UPDATE OR IGNORE entry_keys SET entry_id = ?2 WHERE entry_id = ?1", params![from, to])?;
+        Ok(())
+    }
+
     /// The most recently used image that `engine` has not read.
     pub fn next_unread_image(&self, engine: &str) -> Result<Option<i64>> {
         Ok(self
@@ -594,20 +666,13 @@ impl Store {
     /// Remember the text in an image, or (`None`) that it could not be read.
     /// It is searched like the text of an entry. `None` if there is no such entry.
     pub fn set_image_text(&mut self, id: i64, engine: &str, text: Option<&str>, now: i64) -> Result<Option<EntrySummary>> {
-        let old = self.image_text(id)?.unwrap_or_default();
+        let old = self.read_text(id)?;
         let text = text.map(|t| truncate_bytes(t, SEARCH_TEXT_LIMIT));
+        let new = join_read(&self.codes(id)?, text.unwrap_or_default());
         let tx = self.conn.transaction()?;
-        let content: Option<String> =
-            tx.query_row("SELECT content FROM entries_fts WHERE rowid = ?1", [id], |r| r.get(0)).optional()?;
-        let Some(content) = content else { return Ok(None) };
-        // What the entry had before any text was read in it.
-        let own = Some(&old).filter(|o| !o.is_empty()).and_then(|o| content.strip_suffix(o.as_str())).unwrap_or(&content);
-        let own = own.trim_end_matches('\n');
-        let content = match text.filter(|t| !t.is_empty()) {
-            Some(t) => format!("{own}\n{t}"),
-            None => own.to_owned(),
-        };
-        tx.execute("UPDATE entries_fts SET content = ?2 WHERE rowid = ?1", params![id, content])?;
+        if !replace_read(&tx, id, &old, &new)? {
+            return Ok(None);
+        }
         tx.execute(
             "INSERT OR REPLACE INTO entry_image_text (entry_id, text, engine, updated_at) VALUES (?1, ?2, ?3, ?4)",
             params![id, text, engine, now],
@@ -623,6 +688,47 @@ impl Store {
             .query_row("SELECT text FROM entry_image_text WHERE entry_id = ?1", [id], |r| r.get(0))
             .optional()?;
         Ok(text.flatten().filter(|t| !t.is_empty()))
+    }
+
+    /// The most recently used image not yet searched for QR codes.
+    pub fn next_unscanned_image(&self, version: i64) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT e.id FROM entries e LEFT JOIN entry_codes c ON c.entry_id = e.id
+                 WHERE e.kind = 'image' AND c.version IS NOT ?1 ORDER BY e.last_used_at DESC, e.id DESC LIMIT 1",
+                [version],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Remember what the QR codes in an image say. `None` if there is no such entry.
+    pub fn set_codes(&mut self, id: i64, codes: &[String], version: i64, now: i64) -> Result<Option<EntrySummary>> {
+        let old = self.read_text(id)?;
+        let new = join_read(codes, &self.image_text(id)?.unwrap_or_default());
+        let tx = self.conn.transaction()?;
+        if !replace_read(&tx, id, &old, &new)? {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO entry_codes (entry_id, codes, version, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, serde_json::to_string(codes).expect("plain data"), version, now],
+        )?;
+        tx.commit()?;
+        self.summary(id)
+    }
+
+    /// What the QR codes in an image say.
+    pub fn codes(&self, id: i64) -> Result<Vec<String>> {
+        let codes: Option<String> =
+            self.conn.query_row("SELECT codes FROM entry_codes WHERE entry_id = ?1", [id], |r| r.get(0)).optional()?;
+        Ok(codes.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default())
+    }
+
+    /// All that was read in an image, as it is searched.
+    fn read_text(&self, id: i64) -> Result<String> {
+        Ok(join_read(&self.codes(id)?, &self.image_text(id)?.unwrap_or_default()))
     }
 
     /// Images that `engine` has read, could not read, and has not tried.
@@ -701,9 +807,13 @@ impl Store {
     /// Delete everything (optionally keeping entries that are pinned or were
     /// tagged by the user).
     pub fn clear(&mut self, keep_pinned: bool) -> Result<Vec<i64>> {
-        let cond = if keep_pinned { UNPROTECTED } else { "1" };
-        let ids = self.ids(&format!("SELECT id FROM entries WHERE {cond}"), [])?;
+        let ids = self.clearable(keep_pinned)?;
         self.delete(&ids)
+    }
+
+    fn clearable(&self, keep_pinned: bool) -> Result<Vec<i64>> {
+        let cond = if keep_pinned { UNPROTECTED } else { "1" };
+        self.ids(&format!("SELECT id FROM entries WHERE {cond}"), [])
     }
 
     /// Apply the retention policy; entries that are pinned or were tagged by
@@ -814,8 +924,8 @@ impl Store {
                 .map(|d| String::from_utf8_lossy(&d).into_owned()),
             None => None,
         };
-        let image_text = self.image_text(id)?;
-        Ok(Some(Entry { summary, text, mimes, image_text }))
+        let (image_text, codes) = (self.image_text(id)?, self.codes(id)?);
+        Ok(Some(Entry { summary, text, mimes, image_text, codes }))
     }
 
     pub fn mimes(&self, id: i64) -> Result<Vec<String>> {
@@ -926,6 +1036,15 @@ impl Store {
             conds.push("e.origin = ?".into());
             args.push(Value::Integer(origin_code(origin)));
         }
+        if let Some(id) = p.id {
+            conds.push("e.id = ?".into());
+            args.push(Value::Integer(id));
+        }
+        if p.from.is_some() || p.until.is_some() {
+            let (from, until) = (p.from.unwrap_or(i64::MIN), p.until.unwrap_or(i64::MAX));
+            conds.push("(e.created_at >= ? AND e.created_at < ? OR e.last_used_at >= ? AND e.last_used_at < ?)".into());
+            args.extend([from, until, from, until].map(Value::Integer));
+        }
         if let Some(tag) = &p.tag {
             conds.push("e.id IN (SELECT entry_id FROM entry_tags WHERE tag = ?)".into());
             args.push(Value::Text(tag.clone()));
@@ -969,7 +1088,7 @@ impl Store {
             && let Ok(re) = pattern::compile(&words.join("|"))
         {
             for e in items.iter_mut().filter(|e| e.kind == Kind::Image) {
-                e.snippet = self.image_text(e.id)?.and_then(|t| pattern::image_snippet(&re, &t));
+                e.snippet = pattern::image_snippet(&re, &self.read_text(e.id)?);
             }
         }
         Ok(ListResult { total: total as u64, items, incomplete: false })
@@ -1098,6 +1217,26 @@ impl Store {
         }
         Ok(hash)
     }
+}
+
+fn join_read(codes: &[String], text: &str) -> String {
+    let all = codes.iter().map(String::as_str).chain([text]).filter(|t| !t.is_empty());
+    all.collect::<Vec<_>>().join("\n")
+}
+
+/// Replace what was read in an image at the end of its search text. False if
+/// there is no such entry.
+fn replace_read(conn: &Connection, id: i64, old: &str, new: &str) -> Result<bool> {
+    let content: Option<String> =
+        conn.query_row("SELECT content FROM entries_fts WHERE rowid = ?1", [id], |r| r.get(0)).optional()?;
+    let Some(content) = content else { return Ok(false) };
+    if old != new {
+        let own = if old.is_empty() { &content } else { content.strip_suffix(old).unwrap_or(&content) };
+        let own = own.trim_end_matches('\n');
+        let content = if new.is_empty() { own.to_owned() } else { format!("{own}\n{new}") };
+        conn.execute("UPDATE entries_fts SET content = ?2 WHERE rowid = ?1", params![id, content])?;
+    }
+    Ok(true)
 }
 
 fn add_auto_tags(conn: &Connection, id: i64, tags: &[String]) -> Result<()> {

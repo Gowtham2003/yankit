@@ -313,7 +313,7 @@ fn upgrades_version_1_without_changing_entries() {
     let id = s.insert(text_entry("old pinned"), 2).unwrap().summary().id;
     s.set_pinned(id, true).unwrap();
     // What version 1 looked like: the same without the tags table.
-    s.conn.execute_batch("DROP TABLE entry_image_text; DROP TABLE entry_tags; DROP TABLE entry_notes; DROP INDEX entries_pinned;
+    s.conn.execute_batch("DROP TABLE entry_codes; DROP TABLE entry_keys; DROP TABLE entry_image_text; DROP TABLE entry_tags; DROP TABLE entry_notes; DROP INDEX entries_pinned;
          ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 1;",
     ).unwrap();
     drop(s);
@@ -369,7 +369,7 @@ fn pins_keep_their_order() {
 
     // Upgraded from version 2: the last used pin comes first.
     s.touch(ids[3], 20).unwrap();
-    s.conn.execute_batch("DROP TABLE entry_image_text; DROP TABLE entry_notes; DROP INDEX entries_pinned; ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 2;").unwrap();
+    s.conn.execute_batch("DROP TABLE entry_codes; DROP TABLE entry_keys; DROP TABLE entry_image_text; DROP TABLE entry_notes; DROP INDEX entries_pinned; ALTER TABLE entries DROP COLUMN pin_pos; PRAGMA user_version = 2;").unwrap();
     drop(s);
     let s = Store::open(d.path()).unwrap();
     assert_eq!(first(&s, None), ["d", "a", "b"]);
@@ -528,10 +528,109 @@ fn text_in_images_is_searched() {
 fn upgrade_from_version_3() {
     let (d, mut s) = store();
     s.insert(text_entry("kept"), 1).unwrap();
-    s.conn.execute_batch("DROP TABLE entry_image_text; PRAGMA user_version = 3;").unwrap();
+    s.conn.execute_batch("DROP TABLE entry_codes; DROP TABLE entry_keys; DROP TABLE entry_image_text; PRAGMA user_version = 3;").unwrap();
     drop(s);
     let s = Store::open(d.path()).unwrap();
     assert_eq!(list(&s, None), ["kept"]);
     assert_eq!(s.image_text_counts("x").unwrap(), (0, 0, 0));
     assert!(d.path().join("qlip.db.v3-backup").exists());
+}
+
+#[test]
+fn deleting_can_be_undone() {
+    let (d, mut s) = store();
+    let big = vec![7u8; INLINE_LIMIT + 1];
+    let image = |n: u8| NewEntry { kind: Kind::Image, hash: [n; 32], reps: vec![("image/png".into(), vec![7u8; INLINE_LIMIT + 1])], ..text_entry("Image") };
+    let a = s.insert(text_entry("alpha words"), 1).unwrap().summary().id;
+    let b = s.insert(image(1), 2).unwrap().summary().id;
+    let c = s.insert(image(2), 3).unwrap().summary().id; // the same file
+    s.set_pinned(b, true).unwrap();
+    s.set_tag(&[b], "work", true).unwrap();
+    s.set_note(b, "a note", 5).unwrap();
+    s.set_image_text(b, "e", Some("words inside"), 6).unwrap();
+    let before = (s.summary(a).unwrap(), s.summary(b).unwrap());
+    let files = |s: &Store| (s.blob_names().unwrap().len(), dir_size(&d.path().join("blobs")));
+
+    assert_eq!(s.undelete().unwrap(), None);
+    assert_eq!(s.trash(&[a, b, 99]).unwrap(), (vec![a, b], true));
+    assert!(s.trash(&[99]).unwrap() == (vec![], false), "nothing to undo");
+    assert_eq!(list(&s, None), ["Image"]);
+    s.delete(&[c]).unwrap(); // the file is still there for b
+    assert_eq!(s.undelete().unwrap(), Some(vec![a, b]));
+    assert_eq!((s.summary(a).unwrap(), s.summary(b).unwrap()), before);
+    assert_eq!(s.load(b, "image/png").unwrap().unwrap(), big);
+    assert_eq!(list(&s, Some("words")), ["Image", "alpha words"]);
+    assert_eq!(files(&s), (1, big.len() as u64));
+
+    // The last deletion first; the ids may be in use again by then.
+    s.trash(&[a]).unwrap();
+    s.trash(&[b]).unwrap();
+    let new = s.insert(text_entry("new"), 9).unwrap().summary().id;
+    let again = s.insert(image(1), 10).unwrap().summary().id;
+    assert_eq!(s.undelete().unwrap(), Some(vec![again]), "it was copied again: no second one");
+    let e = s.summary(again).unwrap().unwrap();
+    assert!(e.pinned && e.tags == ["work"] && e.note.as_deref() == Some("a note"), "{e:?}");
+    let back = s.undelete().unwrap().unwrap()[0];
+    assert_ne!(back, new);
+    assert_eq!(list(&s, Some("alpha")), ["alpha words"]);
+
+    // Too late, too much, or after a restart: gone, with its file.
+    s.trash(&[again]).unwrap();
+    assert!(s.expire(Duration::from_secs(60)).is_some_and(|t| t.as_secs() >= 58));
+    assert!(files(&s).1 > 0);
+    assert_eq!(s.expire(Duration::ZERO), None);
+    assert_eq!((s.undelete().unwrap(), files(&s)), (None, (0, 0)));
+    assert_eq!(s.trash_up_to(&[new], 10).unwrap(), (vec![new], false));
+    let id = s.insert(image(1), 20).unwrap().summary().id;
+    s.trash(&[id]).unwrap();
+    drop(s);
+    let s = Store::open(d.path()).unwrap();
+    assert_eq!(files(&s), (0, 0));
+}
+
+#[test]
+fn codes_in_images_are_searched() {
+    let (_d, mut s) = store();
+    let id = s.insert(NewEntry { kind: Kind::Image, search_text: "image png".into(), ..text_entry("Image") }, 1).unwrap().summary().id;
+    assert_eq!(s.next_unscanned_image(1).unwrap(), Some(id));
+    s.set_image_text(id, "e", Some("scan me"), 2).unwrap();
+    s.set_codes(id, &["https://kde.org".into(), "two".into()], 1, 2).unwrap().unwrap();
+    assert_eq!((s.next_unscanned_image(1).unwrap(), s.next_unscanned_image(2).unwrap()), (None, Some(id)));
+    for q in ["kde.org", "two scan", "png"] {
+        assert_eq!(list(&s, Some(q)), ["Image"], "{q}");
+    }
+    let hit = s.list(&ListParams { limit: 9, query: Some("kde".into()), ..Default::default() }).unwrap().items.remove(0);
+    assert_eq!(hit.snippet.unwrap().text, "https://kde.org two scan me");
+    // Either can be read again without losing the other.
+    s.set_image_text(id, "f", Some("other"), 3).unwrap();
+    assert_eq!((list(&s, Some("scan")).len(), list(&s, Some("kde.org other")).len()), (0, 1));
+    s.set_codes(id, &[], 2, 3).unwrap();
+    assert_eq!((list(&s, Some("kde")).len(), list(&s, Some("other png")).len()), (0, 1));
+    assert_eq!(s.get(id).unwrap().unwrap().codes, [""; 0]);
+    assert_eq!(s.set_codes(99, &[], 2, 3).unwrap(), None);
+}
+
+#[test]
+fn keys_of_entries() {
+    let (_d, mut s) = store();
+    let a = s.insert(text_entry("alpha"), 1).unwrap().summary().id;
+    let b = s.insert(text_entry("beta"), 2).unwrap().summary().id;
+    s.set_key(a, "s1", "Meta+1").unwrap();
+    assert_eq!(s.summary(a).unwrap().unwrap().key.as_deref(), Some("Meta+1"));
+    assert_eq!((s.key_slot(a).unwrap().as_deref(), s.entry_of_slot("s1").unwrap()), (Some("s1"), Some(a)));
+    assert_eq!(s.clear(true).unwrap(), [b], "an entry with a key is kept");
+    // Its slot stays while the deletion can be undone.
+    s.trash(&[a]).unwrap();
+    assert_eq!((s.keyed().unwrap().len(), s.slots().unwrap()), (0, vec!["s1".to_owned()]));
+    s.undelete().unwrap();
+    assert_eq!(s.keyed().unwrap()[0].1.id, a);
+    let c = s.insert(text_entry("gamma"), 3).unwrap().summary().id;
+    s.move_key(a, c).unwrap();
+    s.set_key(a, "s2", "Meta+2").unwrap();
+    s.move_key(a, c).unwrap(); // it has one
+    assert_eq!((s.entry_of_slot("s1").unwrap(), s.entry_of_slot("s2").unwrap()), (Some(c), Some(a)));
+    assert_eq!(s.remove_key("s1").unwrap().unwrap().key, None);
+    s.trash(&[a]).unwrap();
+    s.expire(Duration::ZERO);
+    assert!(s.slots().unwrap().is_empty());
 }

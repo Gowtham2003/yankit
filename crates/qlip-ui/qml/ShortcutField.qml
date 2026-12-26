@@ -1,10 +1,12 @@
 import QtQuick
 import dev.qlip
 
-// The key that opens qlip: click it, then press the keys. Takes effect at once.
+// The key that opens qlip, or pastes one entry: click it, then press the keys. Takes effect at once.
 Row {
     id: field
     required property ClipModel clips
+    property var entryId: -1 // -1: the key that opens qlip
+    signal done // the keyboard is free again
     property bool supported: true
     property string keys // the current shortcut
     property bool recording
@@ -18,18 +20,19 @@ Row {
     spacing: 8
 
     function load() {
-        const r = JSON.parse(clips.shortcutGet());
+        const r = JSON.parse(clips.shortcutGet(entryId));
         supported = r.supported ?? true;
         keys = (r.keys ?? []).join(", ");
         message = r.error ?? "";
         wanted = "";
     }
     function set(key, replace) {
-        const r = JSON.parse(clips.shortcutSet(key, replace));
+        const r = JSON.parse(clips.shortcutSet(entryId, key, replace));
         wanted = r.taken ? key : "";
         message = r.error ?? "";
         if (!r.error)
             keys = r.keys.join(", ");
+        done();
     }
     function start() {
         wanted = "";
@@ -78,6 +81,7 @@ Row {
         onClicked: {
             field.wanted = "";
             field.message = "";
+            field.done();
         }
     }
     TonalButton {

@@ -26,6 +26,10 @@ Window {
         requestActivate();
         panel.focusSearch();
     }
+    function showEntry(id) {
+        showPanel();
+        panel.fillEntry(id);
+    }
     function hidePanel() {
         visible = false;
     }

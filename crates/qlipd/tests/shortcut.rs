@@ -14,7 +14,8 @@ type Actions = Arc<Mutex<BTreeMap<[String; 2], Keys>>>;
 
 const V: i32 = 268435542;
 
-struct Kde(Actions);
+/// The second: actions whose keys KDE listens for.
+struct Kde(Actions, Mutex<std::collections::BTreeSet<[String; 2]>>);
 
 fn id(action: &[String]) -> [String; 2] {
     [action[0].clone(), action[1].clone()]
@@ -24,7 +25,10 @@ fn id(action: &[String]) -> [String; 2] {
 impl Kde {
     #[zbus(name = "shortcutKeys")]
     fn shortcut_keys(&self, action: Vec<String>) -> Keys {
-        self.0.lock().unwrap().get(&id(&action)).cloned().unwrap_or_default()
+        let id = id(&action);
+        let keys = self.0.lock().unwrap().get(&id).cloned().unwrap_or_default();
+        let listens = !id[0].contains(".qlip") || self.1.lock().unwrap().contains(&id);
+        if listens { keys } else { Keys::new() }
     }
     #[zbus(name = "setForeignShortcutKeys")]
     fn set_foreign_shortcut_keys(&self, action: Vec<String>, keys: Keys) {
@@ -35,6 +39,13 @@ impl Kde {
         if let Some(a) = all.get_mut(&id) {
             *a = free;
         }
+    }
+    #[zbus(name = "setShortcutKeys")]
+    fn set_shortcut_keys(&self, action: Vec<String>, keys: Keys, flags: u32) -> Keys {
+        assert_eq!(flags, 6);
+        self.1.lock().unwrap().insert(id(&action));
+        self.set_foreign_shortcut_keys(action.clone(), keys);
+        self.shortcut_keys(action)
     }
     #[zbus(name = "doRegister")]
     fn do_register(&self, action: Vec<String>) {
@@ -75,7 +86,7 @@ async fn keys_are_taken_only_on_request_and_given_back() {
     let actions: Actions = Arc::new(Mutex::new(BTreeMap::from([(klipper.clone(), vec![other.clone(), v.clone()])])));
     let _kde = zbus::connection::Builder::address(addr.as_str())
         .unwrap()
-        .serve_at("/kglobalaccel", Kde(Arc::clone(&actions)))
+        .serve_at("/kglobalaccel", Kde(Arc::clone(&actions), Default::default()))
         .unwrap()
         .name("org.kde.kglobalaccel")
         .unwrap()
@@ -114,4 +125,93 @@ async fn keys_are_taken_only_on_request_and_given_back() {
     assert_eq!(klippers(), [other.clone(), v]);
     assert_eq!(actions.lock().unwrap().len(), 1, "qlip is unregistered");
     assert!(!record.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entries_can_have_keys() {
+    let Some((_bus, addr)) = common::bus() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let (daemon, socket) = common::qlipd(&addr, dir.path()).await;
+    let call = |m: &str, p: serde_json::Value| Client::connect_to(&socket).unwrap().call::<serde_json::Value>(m, p);
+    let set = |id: Option<i64>, key: &str, replace: bool| {
+        call(method::SHORTCUT_SET, json!({ "id": id, "key": key, "replace": replace })).map(|r| r["keys"].clone()).map_err(|e| e.to_string())
+    };
+    let add = |text: &str| call(method::ADD, json!({ "reps": [{ "mime": "text/plain", "text": text }] })).unwrap()["entry"]["id"].as_i64().unwrap();
+    let key = |id: i64| call(method::GET, json!({ "id": id })).unwrap()["key"].as_str().map(str::to_owned);
+    let (a, b) = (add("first text"), add("beta"));
+    assert!(set(Some(a), "Meta+V", false).unwrap_err().contains("not running"));
+
+    let klipper = ["plasmashell".to_owned(), "clipboard".to_owned()];
+    let v = (vec![V, 0, 0, 0],);
+    let actions: Actions = Arc::new(Mutex::new(BTreeMap::from([(klipper.clone(), vec![v.clone()])])));
+    let _kde = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .serve_at("/kglobalaccel", Kde(Arc::clone(&actions), Default::default()))
+        .unwrap()
+        .name("org.kde.kglobalaccel")
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let klippers = || actions.lock().unwrap()[&klipper].clone();
+    let files = || {
+        let all = std::fs::read_dir(dir.path().join("home/applications")).into_iter().flatten().flatten();
+        all.filter(|f| f.file_name().to_string_lossy().contains(".qlip.key-")).map(|f| f.path()).collect::<Vec<_>>()
+    };
+    let known = || actions.lock().unwrap().len();
+    let wait = async |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("{what}");
+    };
+
+    // Refused, and nothing is left behind.
+    assert!(set(Some(a), "Meta+V", false).unwrap_err().contains("already used by “Show Clipboard”"));
+    assert!(set(Some(999), "Meta+B", false).is_err());
+    assert!(set(Some(a), "V", false).is_err());
+    assert_eq!((files().len(), known(), key(a)), (0, 1, None));
+
+    assert_eq!(set(Some(a), "Meta+V", true).unwrap(), json!(["Meta+V"]));
+    assert_eq!((klippers(), key(a).as_deref()), (vec![], Some("Meta+V")));
+    let text = std::fs::read_to_string(&files()[0]).unwrap();
+    assert!(text.contains(" shortcut --press ") && !text.contains("first text"), "{text}");
+
+    // Another entry, and the popup, can take it.
+    assert!(set(Some(b), "Meta+V", false).unwrap_err().contains("the entry “first text”"));
+    set(Some(b), "Meta+V", true).unwrap();
+    assert_eq!((key(a), key(b).as_deref(), files().len(), known()), (None, Some("Meta+V"), 1, 2));
+    set(Some(a), "Meta+C", false).unwrap();
+    set(None, "Meta+C", true).unwrap();
+    assert_eq!((key(a), files().len(), known()), (None, 1, 3));
+    set(None, "", false).unwrap();
+
+    // It moves along when the entry is edited.
+    let edited = call(method::EDIT, json!({ "id": b, "text": "beta 2" })).unwrap();
+    assert_eq!((edited["key"].as_str(), files().len()), (Some("Meta+V"), 1));
+    let b = edited["id"].as_i64().unwrap();
+
+    // Changed, removed.
+    set(Some(b), "Meta+B", false).unwrap();
+    assert_eq!((key(b).as_deref(), files().len()), (Some("Meta+B"), 1));
+    assert_eq!(klippers(), [v], "given back, though it went from entry to entry");
+    set(Some(b), "", false).unwrap();
+    assert_eq!((key(b), files().len(), known()), (None, 0, 1));
+
+    // Deleted: the key stays while that can be undone, and is free after.
+    set(Some(b), "Meta+B", false).unwrap();
+    call(method::DELETE, json!({ "ids": [b] })).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!((files().len(), known()), (1, 2));
+    call(method::UNDO, json!({})).unwrap();
+    assert_eq!(call(method::SHORTCUT_LIST, json!({})).unwrap()[0]["key"], "Meta+B");
+    call(method::DELETE, json!({ "ids": [b] })).unwrap();
+    assert_eq!(set(Some(a), "Meta+B", false).unwrap(), json!(["Meta+B"]), "nobody uses it");
+    call(method::DELETE, json!({ "ids": [a] })).unwrap();
+    drop(daemon);
+    let (_daemon, _) = common::qlipd(&addr, dir.path()).await; // too late to undo
+    wait("freed after a restart", &|| files().is_empty() && known() == 1).await;
 }

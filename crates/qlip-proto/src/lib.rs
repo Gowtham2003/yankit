@@ -232,6 +232,9 @@ pub struct EntrySummary {
     /// The user's own text about the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The global shortcut that pastes it, such as `Meta+1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// Where a regex search matched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<Snippet>,
@@ -261,6 +264,9 @@ pub struct Entry {
     /// The text that was read in an image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_text: Option<String>,
+    /// What the QR codes in an image say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codes: Vec<String>,
 }
 
 // ---------------------------------------------------------------- params / results
@@ -298,6 +304,18 @@ pub struct ListParams {
     /// Pinned entries first, in the order of the pins; then most recent first.
     #[serde(default)]
     pub pins_first: bool,
+    /// Copied or last used then: `today`, `3d`, `2026-12-24`, `mon..wed`…
+    /// `@today` in `query` does the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// Only this entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
+    /// `when` as Unix times in milliseconds: from, and before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -488,6 +506,15 @@ fn yes() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CountResult {
     pub count: u64,
+    /// `undo` can bring the deleted entries back for a while.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undo: bool,
+}
+
+/// Result of `undo`: the entries that are back, some maybe with a new id.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoResult {
+    pub ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -757,6 +784,8 @@ pub enum DaemonEvent {
     /// Show the popup if hidden, hide it if shown (sent to UI subscribers).
     UiToggle,
     UiShow,
+    /// Show the popup with only this template, to answer its questions.
+    UiFill { id: i64 },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -827,6 +856,29 @@ pub struct ShortcutSetParams {
     /// Take the key from whatever uses it.
     #[serde(default)]
     pub replace: bool,
+    /// The key pastes this entry; absent: it opens the popup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ShortcutGetParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
+}
+
+/// `shortcut.press`: the key of an entry was pressed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PressParams {
+    pub slot: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PressResult {
+    pub id: i64,
+    /// It is a template that asks something: open the popup with this entry,
+    /// as none is running that could be told to.
+    pub form: bool,
 }
 
 /// Result of `paste`. The entry is on the clipboard either way.
@@ -863,6 +915,8 @@ pub mod method {
     pub const ENCRYPTION_UNLOCK: &str = "encryption.unlock";
     pub const SHORTCUT_GET: &str = "shortcut.get";
     pub const SHORTCUT_SET: &str = "shortcut.set";
+    pub const SHORTCUT_LIST: &str = "shortcut.list";
+    pub const SHORTCUT_PRESS: &str = "shortcut.press";
     pub const LIST: &str = "list";
     pub const GET: &str = "get";
     pub const READ: &str = "read";
@@ -871,6 +925,8 @@ pub mod method {
     pub const UNPIN: &str = "unpin";
     pub const PIN_MOVE: &str = "pin.move";
     pub const JOIN: &str = "join";
+    /// Bring back what the last `delete` or `clear` deleted.
+    pub const UNDO: &str = "undo";
     pub const TEMPLATE_FIELDS: &str = "template.fields";
     pub const TEMPLATE_FILL: &str = "template.fill";
     pub const SEQUENCE_START: &str = "sequence.start";

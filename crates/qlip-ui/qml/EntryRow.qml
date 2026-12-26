@@ -15,6 +15,7 @@ Item {
     required property var uses
     required property string tagText
     required property string noteText
+    required property string keyText
     required property string markup // a regex match, escaped by the model
 
     readonly property bool current: ListView.isCurrentItem

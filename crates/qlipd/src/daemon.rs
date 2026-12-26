@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use qlip_lua::{Engine as ScriptEngine, Request, Verdict};
-use qlip_proto::{ExportParams, ExportResult, FillParams, ImportFileParams};
+use qlip_proto::{ExportParams, ExportResult, FillParams, ImportFileParams, PressParams, PressResult, ShortcutGetParams, ShortcutResult, ShortcutSetParams, UndoResult};
+use crate::shortcut::EntryKeys;
 use qlip_proto::{
     AddParams, AddRep, AddResult, NoteParams, PasteResult, PasteStatus,
     ActionsResult, ActivateParams, ClearParams, ConfigResult, ConfigSetParams, CountResult, DaemonEvent, EditParams, Entry, EntrySummary, IdParams, IdsParams,
@@ -80,6 +81,11 @@ struct Sequence {
     next_at: Option<Instant>,
 }
 
+/// How long a deletion can be undone.
+const UNDO_TIME: Duration = Duration::from_secs(60);
+/// How long the key of an entry may be held; after that it is only copied.
+const KEYS_HELD: Duration = Duration::from_secs(5);
+
 /// Klipper and other tools read every new clipboard at once. Reads this soon
 /// after an entry was set are not taken for a paste. Not longer than needed:
 /// Qt programs keep what they read, so a paste missed here is not seen again
@@ -112,6 +118,12 @@ pub struct Settings {
 }
 
 pub struct Daemon {
+    /// Something was deleted that can be undone.
+    trash_wake: tokio::sync::Notify,
+    /// Deleted entries are gone for good, and with them their keys.
+    keys_wake: tokio::sync::Notify,
+    keys_lock: tokio::sync::Mutex<()>,
+    press_lock: tokio::sync::Mutex<()>,
     /// Look again whether images can be read.
     pub(crate) ocr_wake: tokio::sync::Notify,
     /// Connected popup UIs (subscribers with `ui: true`).
@@ -242,6 +254,10 @@ impl Daemon {
             pause_file: Mutex::new(None),
             pause_changed: tokio::sync::Notify::new(),
             ocr_wake: tokio::sync::Notify::new(),
+            trash_wake: tokio::sync::Notify::new(),
+            keys_wake: tokio::sync::Notify::new(),
+            keys_lock: Default::default(),
+            press_lock: Default::default(),
         })
     }
 
@@ -734,7 +750,8 @@ impl Daemon {
     pub async fn handle(&self, method: &str, p: Value) -> RpcResult {
         match method {
             method::LIST => {
-                let p: ListParams = params(p)?;
+                let mut p: ListParams = params(p)?;
+                crate::when::resolve(&mut p, chrono::Local::now()).map_err(|m| RpcError::new(RpcError::INVALID_PARAMS, m))?;
                 json(self.db(move |s| s.list(&p)).await?)
             }
             method::GET => {
@@ -783,7 +800,7 @@ impl Daemon {
                 for entry in changed {
                     self.emit(DaemonEvent::EntryUpdated { entry });
                 }
-                json(CountResult { count })
+                json(CountResult { count, undo: false })
             }
             method::PIN | method::UNPIN => {
                 let IdParams { id } = params(p)?;
@@ -819,18 +836,24 @@ impl Daemon {
             method::TAG | method::UNTAG => {
                 let TagParams { ids, tag } = params(p)?;
                 let count = self.set_tag(ids, &tag, method == method::TAG).await?;
-                json(CountResult { count })
+                json(CountResult { count, undo: false })
             }
             method::TAGS => json(TagsResult { tags: self.db(|s| s.tags()).await? }),
             method::DELETE => {
                 let IdsParams { ids } = params(p)?;
-                let removed = self.db(move |s| s.delete(&ids)).await?;
-                self.removed(removed)
+                let (removed, undo) = self.db(move |s| s.trash(&ids)).await?;
+                self.trashed(removed, undo)
             }
             method::CLEAR => {
                 let ClearParams { keep_pinned } = params(p)?;
-                let removed = self.db(move |s| s.clear(keep_pinned)).await?;
-                self.removed(removed)
+                let (removed, undo) = self.db(move |s| s.trash_all(keep_pinned)).await?;
+                self.trashed(removed, undo)
+            }
+            method::UNDO => {
+                let ids = self.db(|s| s.undelete()).await?;
+                let ids = ids.ok_or_else(|| RpcError::new(RpcError::NOT_FOUND, "there is nothing to undo"))?;
+                self.emit(DaemonEvent::HistoryChanged);
+                json(UndoResult { ids })
             }
             method::STATS => {
                 let paused = self.paused();
@@ -930,11 +953,24 @@ impl Daemon {
                 let p: UnlockParams = params(p)?;
                 json(self.encryption_unlock(p.recovery_key.as_deref()).await?)
             }
-            method::SHORTCUT_GET => json(crate::shortcut::get().await?),
-            method::SHORTCUT_SET => {
-                // Next to paused.json, in the data directory.
-                let record = self.pause_file.lock().unwrap().as_ref().map(|p| p.with_file_name("shortcut.json"));
-                json(crate::shortcut::set(params(p)?, record).await?)
+            method::SHORTCUT_GET => {
+                let ShortcutGetParams { id } = params(p)?;
+                json(match id {
+                    None => crate::shortcut::get().await?,
+                    Some(id) => ShortcutResult {
+                        supported: crate::shortcut::supported().await,
+                        keys: self.db(move |s| s.summary(id)).await?.ok_or_else(|| not_found(id))?.key.into_iter().collect(),
+                    },
+                })
+            }
+            method::SHORTCUT_SET => json(self.set_shortcut(params(p)?).await?),
+            method::SHORTCUT_LIST => {
+                let items: Vec<EntrySummary> = self.db(|s| s.keyed()).await?.into_iter().map(|(_, e)| e).collect();
+                json(items)
+            }
+            method::SHORTCUT_PRESS => {
+                let PressParams { slot } = params(p)?;
+                json(self.press(slot).await?)
             }
             method::UI_TOGGLE => json(UiResult { delivered: self.to_ui(DaemonEvent::UiToggle) }),
             method::UI_SHOW => json(UiResult { delivered: self.show_ui() }),
@@ -1126,9 +1162,10 @@ impl Daemon {
                 .db(move |s| {
                     s.copy_tags(id, new_id)?;
                     s.copy_note(id, new_id)?;
+                    s.move_key(id, new_id)?;
                     let kept = if old.pinned {
                         s.move_pin(id, new_id)?
-                    } else if !old.tags.is_empty() || old.note.is_some() {
+                    } else if !old.tags.is_empty() || old.note.is_some() || old.key.is_some() {
                         s.summary(new_id)?
                     } else {
                         None
@@ -1247,6 +1284,134 @@ impl Daemon {
         rt.sequence = None;
     }
 
+    /// Next to the database, for what is not part of the history.
+    fn state_file(&self, name: &str) -> Option<std::path::PathBuf> {
+        self.pause_file.lock().unwrap().as_ref().map(|p| p.with_file_name(name))
+    }
+
+    fn entry_keys(&self) -> Result<EntryKeys, RpcError> {
+        self.state_file("keys.json").map(EntryKeys::new).ok_or_else(|| RpcError::new(RpcError::INTERNAL, "no data directory"))
+    }
+
+    async fn set_shortcut(&self, p: ShortcutSetParams) -> Result<ShortcutResult, RpcError> {
+        let _one = self.keys_lock.lock().await;
+        let entries = self.db(|s| s.keyed()).await?.into_iter().map(|(slot, e)| (slot, e.preview.chars().take(40).collect())).collect();
+        let Some(id) = p.id else {
+            let (result, lost) = crate::shortcut::set(&p, self.state_file("shortcut.json"), &self.entry_keys()?, &entries).await?;
+            self.lost_keys(lost).await?;
+            return Ok(result);
+        };
+        self.db(move |s| s.summary(id)).await?.ok_or_else(|| not_found(id))?;
+        let slot = self.db(move |s| s.key_slot(id)).await?;
+        if p.key.trim().is_empty() {
+            self.lost_keys(slot.into_iter().collect()).await?;
+            return Ok(ShortcutResult { supported: true, keys: Vec::new() });
+        }
+        let slot = slot.map_or_else(qlip_store::random_id, Ok).map_err(internal)?;
+        let (key, lost) = self.entry_keys()?.set(&slot, &p.key, p.replace, &entries).await?;
+        let text = key.clone();
+        let entry = self
+            .db(move |s| {
+                s.set_key(id, &slot, &text)?;
+                s.summary(id)
+            })
+            .await?;
+        self.lost_keys(lost).await?;
+        if let Some(entry) = entry {
+            self.emit(DaemonEvent::EntryUpdated { entry });
+        }
+        Ok(ShortcutResult { supported: true, keys: vec![key] })
+    }
+
+    /// These entries have no key anymore.
+    async fn lost_keys(&self, slots: Vec<String>) -> Result<(), RpcError> {
+        for slot in slots {
+            if let Some(entry) = self.db(move |s| s.remove_key(&slot)).await? {
+                self.emit(DaemonEvent::EntryUpdated { entry });
+            }
+        }
+        self.free_keys().await
+    }
+
+    /// Free the keys of entries that are gone.
+    async fn free_keys(&self) -> Result<(), RpcError> {
+        let used = self.db(|s| s.slots()).await?; // fails while it is locked
+        self.entry_keys()?.clean(&used).await
+    }
+
+    pub async fn run_keys(self: Arc<Self>) {
+        let mut events = self.subscribe();
+        loop {
+            {
+                let _one = self.keys_lock.lock().await;
+                match self.free_keys().await {
+                    Err(e) if !matches!(e.code, RpcError::LOCKED | RpcError::NO_SHORTCUTS) => {
+                        tracing::warn!("cannot free the keys of deleted entries: {}", e.message);
+                    }
+                    _ => {}
+                }
+            }
+            loop {
+                use tokio::sync::broadcast::error::RecvError;
+                tokio::select! {
+                    _ = self.keys_wake.notified() => break,
+                    e = events.recv() => match e {
+                        Ok(DaemonEvent::EntriesRemoved { .. } | DaemonEvent::EncryptionChanged) | Err(RecvError::Lagged(_)) => break,
+                        Ok(_) => {}
+                        Err(RecvError::Closed) => return,
+                    }
+                }
+            }
+        }
+    }
+
+    /// The key of an entry was pressed: paste it, or copy it if pasting is off.
+    async fn press(&self, slot: String) -> Result<PressResult, RpcError> {
+        let id = self.db(move |s| s.entry_of_slot(&slot)).await?.ok_or_else(|| RpcError::new(RpcError::NOT_FOUND, "no entry has this key"))?;
+        let _one = self.press_lock.lock().await; // pressed again before it was done
+        let mut paste = id;
+        if self.db(move |s| s.summary(id)).await?.is_some_and(|e| e.tags.iter().any(|t| t == template::TAG)) {
+            let (text, cx) = self.template(id).await?;
+            let fields = template::fields(&text, &cx);
+            if !fields.asks.is_empty() || fields.problem.is_some() {
+                return Ok(PressResult { id, form: self.to_ui(DaemonEvent::UiFill { id }) == 0 });
+            }
+            paste = self.fill_template(FillParams { id, values: Default::default(), target: None }).await?.id;
+        }
+        if !self.settings().cfg.paste.enabled {
+            self.activate(paste, Target::Clipboard, false).await?;
+            return Ok(PressResult { id, form: false });
+        }
+        let released = tokio::task::spawn_blocking(|| qlip_wayland::wait_released(KEYS_HELD)).await.map_err(internal)?;
+        if matches!(released, Ok(true)) {
+            self.paste(paste, false).await?;
+        } else {
+            tracing::info!(id, ?released, "only copied: the keys were not released");
+            self.activate(paste, Target::Clipboard, false).await?;
+        }
+        Ok(PressResult { id, form: false })
+    }
+
+    fn trashed(&self, ids: Vec<i64>, undo: bool) -> RpcResult {
+        let count = ids.len() as u64;
+        self.removed(ids)?;
+        if undo {
+            self.trash_wake.notify_one();
+        }
+        json(CountResult { count, undo })
+    }
+
+    /// Really forget deleted entries when it is too late to undo it.
+    pub async fn run_undo(self: Arc<Self>) {
+        loop {
+            self.trash_wake.notified().await;
+            while let Ok(Some(rest)) = self.db(|s| Ok(s.expire(UNDO_TIME))).await {
+                tokio::time::sleep(rest + Duration::from_millis(50)).await;
+            }
+            self.keys_wake.notify_one();
+        }
+    }
+
     fn removed(&self, ids: Vec<i64>) -> RpcResult {
         let count = ids.len() as u64;
         {
@@ -1258,7 +1423,7 @@ impl Daemon {
         if !ids.is_empty() {
             self.emit(DaemonEvent::EntriesRemoved { ids });
         }
-        json(CountResult { count })
+        json(CountResult { count, undo: false })
     }
 
     /// `join`: the result is a normal new entry; the others stay as they are.
