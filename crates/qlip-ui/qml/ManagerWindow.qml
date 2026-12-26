@@ -370,6 +370,11 @@ Window {
             setCurrent(row);
     }
 
+    // The label in the footer shows the state.
+    function toggleSkip() {
+        if (!clips.skipNext(!clips.skipping))
+            report(false);
+    }
     function togglePinCurrent() {
         if (list.currentIndex >= 0)
             clips.togglePin(list.currentIndex);
@@ -612,6 +617,11 @@ Window {
         sequence: "Ctrl+P"
         enabled: win.listKeys
         onActivated: win.togglePinCurrent()
+    }
+    Shortcut {
+        sequence: "Ctrl+I"
+        enabled: win.onHistory && !win.modal && !preview.editing && !win.clips.paused
+        onActivated: win.toggleSkip()
     }
     Shortcut {
         sequence: "Ctrl+T"
@@ -1474,7 +1484,7 @@ Window {
                         anchors.right: parent.right
                         anchors.rightMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        text: win.clips.paused ? "Paused" : "Recording"
+                        text: win.clips.paused ? "Paused" : win.clips.skipping ? "Next copy not saved" : "Recording"
                         color: win.clips.paused ? Theme.fgErrorContainer : Theme.fgTertiaryContainer
                         font.pixelSize: 12
                         font.weight: Font.Medium
@@ -1508,6 +1518,12 @@ Window {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 8
+                TonalButton {
+                    text: win.clips.skipping ? "Save next copy" : "Skip next copy"
+                    visible: !win.clips.paused
+                    enabled: win.clips.connected
+                    onClicked: win.toggleSkip()
+                }
                 TonalButton {
                     text: win.clips.paused ? "Resume recording" : "Pause recording"
                     enabled: win.clips.connected

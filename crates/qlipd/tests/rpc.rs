@@ -1194,8 +1194,17 @@ fn next_copy_is_not_saved() {
     let mut c = h.client();
     let mut skip = |p: serde_json::Value| drop(c.call::<serde_json::Value>(method::SKIP_NEXT, p).unwrap());
     h.text("one");
+    let on = || h.client().call::<serde_json::Value>(method::STATS, json!({})).unwrap()["skip_next"] == true;
+    let mut watch = h.client();
+    let _: serde_json::Value = watch.call(method::SUBSCRIBE, json!({})).unwrap();
     skip(json!({}));
+    assert!(on());
     h.text("hidden");
+    assert!(!on());
+    for active in [true, false] {
+        let n = watch.next_notification().unwrap();
+        assert_eq!((n.method.as_str(), n.params["active"].as_bool()), ("skip_next_changed", Some(active)));
+    }
     h.text("two");
     skip(json!({}));
     skip(json!({ "cancel": true }));

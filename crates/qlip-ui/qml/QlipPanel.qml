@@ -22,6 +22,13 @@ Item {
     // The card width this panel wants (PlainPopup sizes its window to it).
     readonly property real cardWidth: compactWidth + (wideWidth - compactWidth) * previewFrac
 
+    // The next copy (from any program, within a minute) is not saved.
+    function toggleSkip() {
+        errorText = "";
+        if (!clips.skipNext(!clips.skipping))
+            errorText = clips.opError;
+    }
+
     function togglePreview() {
         if (previewShown && preview.editing)
             preview.cancelEdit();
@@ -616,6 +623,8 @@ Item {
                         panel.undoDelete(); // else it undoes typing
                     } else if (ctrl && event.key === Qt.Key_R) {
                         panel.toggleRegex();
+                    } else if (ctrl && event.key === Qt.Key_I) {
+                        panel.toggleSkip();
                     } else if (ctrl && event.key === Qt.Key_Comma) {
                         panel.openSettings();
                     } else if (ctrl && event.key === Qt.Key_Space) {
@@ -647,7 +656,7 @@ Item {
 
             Text {
                 id: count
-                anchors.right: regexToggle.left
+                anchors.right: skipToggle.left
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 text: panel.clips.searchHint !== "" ? panel.clips.searchHint : panel.clips.connected ? panel.clips.total.toLocaleString(Qt.locale(), "f", 0) + (panel.clips.total === 1 ? " item" : " items") : ""
@@ -655,6 +664,17 @@ Item {
                 font.pixelSize: 13
             }
 
+            BarButton {
+                id: skipToggle
+                anchors.right: regexToggle.left
+                anchors.rightMargin: 2
+                icon: "hidden"
+                on: panel.clips.skipping
+                onClicked: {
+                    panel.toggleSkip();
+                    panel.focusSearch();
+                }
+            }
             BarButton {
                 id: regexToggle
                 anchors.right: previewToggle.left
@@ -718,10 +738,56 @@ Item {
             }
         }
 
+        // ---------------------------------------------------------- "not saved"
+        Rectangle {
+            id: skipBanner
+            anchors.top: tagBar.bottom
+            anchors.topMargin: visible ? Theme.gap : 0
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Theme.margin
+            anchors.rightMargin: Theme.margin
+            visible: panel.clips.skipping
+            height: visible ? 40 : 0
+            radius: Theme.radiusMedium
+            color: Theme.tertiaryContainer
+            ThemeIcon {
+                id: skipIcon
+                anchors.left: parent.left
+                anchors.leftMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "hidden"
+                color: Theme.fgTertiaryContainer
+            }
+            Text {
+                anchors.left: skipIcon.right
+                anchors.leftMargin: 10
+                anchors.right: skipCancel.left
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: panel.clips.paused ? "Recording is paused: nothing is saved" : "The next copy is not saved, if you copy within a minute"
+                color: Theme.fgTertiaryContainer
+                font.pixelSize: 13
+                elide: Text.ElideRight
+            }
+            TonalButton {
+                id: skipCancel
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                height: 28
+                text: "Save it"
+                onClicked: {
+                    panel.toggleSkip();
+                    panel.focusSearch();
+                }
+            }
+        }
+
         // ---------------------------------------------------------- list
         ListView {
             id: list
-            anchors.top: tagBar.bottom
+            anchors.top: skipBanner.bottom
             anchors.topMargin: Theme.gap
             anchors.bottom: hints.top
             anchors.bottomMargin: 8
@@ -816,7 +882,7 @@ Item {
         PreviewPane {
             id: preview
             clips: panel.clips
-            anchors.top: tagBar.bottom
+            anchors.top: skipBanner.bottom
             anchors.topMargin: Theme.gap
             anchors.bottom: hints.top
             anchors.bottomMargin: 8
@@ -935,7 +1001,7 @@ Item {
                 : panel.tagsOpen ? [["enter", "add"], ["Esc", "done"]]
                 : panel.undoShown ? [["Ctrl+Z", "undo delete"], ...panel.copyHints, ["Del", "delete"], ["Esc", "close"]]
                 : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["Alt enter", "as plain text"], ["Alt updown", "move pin"], ["Ctrl shift enter", "paste in order from here"], ["Ctrl+R", "regex"], ["shift enter", "to selection"], ["Esc", "close"]]
-                : [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Alt enter", "as plain text"], ["Ctrl+1–9", panel.pastes ? "quick paste" : "quick copy"], ["shift enter", "to selection"]]
+                : [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Ctrl+I", "don't save next copy"], ["Alt enter", "as plain text"], ["Ctrl+1–9", panel.pastes ? "quick paste" : "quick copy"], ["shift enter", "to selection"]]
         }
     }
 }

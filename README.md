@@ -124,6 +124,7 @@ which some terminals would run. While pasting is on, any program running as you 
 | Ctrl+N | write a new entry (Ctrl+S saves, Ctrl+Enter saves and copies) |
 | Ctrl+Shift+N | write a note about the entry; search finds it too |
 | Ctrl+R | search with a regular expression ([Rust syntax](https://docs.rs/regex/latest/regex/#syntax)); case is ignored unless it starts with `(?-i)` |
+| Ctrl+I | do not save the next copy, or do so after all (see [Temporary copies](#temporary-copies)) |
 | Ctrl+, | open the settings |
 | Esc | clear the search, then close |
 
@@ -377,8 +378,10 @@ is never stored.
 
 ### Temporary copies
 
-`qlip once`, or *Don't save the next copy* in the tray menu, keeps the next copy (within a minute) out of the
-history. You can paste it as usual. Give it a key in your desktop's shortcut settings if you need it often.
+Ctrl+I or the crossed-out eye in the popup, *Skip next copy* in the manager, or `qlip once` keep the next copy
+(within a minute) out of the history. You can paste it as usual. Until then the popup and the manager say so, and
+the tray icon shows (unless you turned it off). Give `qlip once` a key in your desktop's shortcut settings if you
+need it often.
 
 *Settings → Privacy → Empty the clipboard after a copy* (`qlip config set privacy.clear_after 5m`) removes each
 copy from the clipboard after that time, unless you copied something else meanwhile. The history keeps the

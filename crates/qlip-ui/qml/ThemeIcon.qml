@@ -26,6 +26,7 @@ Item {
             "warning": ["warning", ""], // system ones are multicolored: tinting makes a blob
             "empty": ["clipboard-text", "edit-paste"],
             "preview": ["sidebar-simple", "sidebar-expand-right"],
+            "hidden": ["eye-slash", "view-hidden"],
             "pin": ["push-pin", "window-pin"],
             "pinned": ["push-pin-fill", "window-pin"],
             // Keys (KeyHints).

@@ -584,6 +584,9 @@ pub struct Stats {
     /// When recording resumes by itself (Unix ms), for a timed pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until: Option<i64>,
+    /// The next copy is not saved (`skip_next`).
+    #[serde(default)]
+    pub skip_next: bool,
     pub version: String,
 }
 
@@ -829,6 +832,8 @@ pub enum DaemonEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<i64>,
     },
+    /// `skip_next` was switched on, or it is over.
+    SkipNextChanged { active: bool },
     /// Many entries changed at once (import): reload any list you show.
     HistoryChanged,
     /// The daemon's settings changed (`config.set`, `config.reload`, SIGHUP).

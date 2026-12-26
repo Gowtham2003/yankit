@@ -549,11 +549,12 @@ impl Daemon {
         if let Event::Ignored { selection: Selection::Clipboard, reason, .. } = &e
             && !matches!(reason, IgnoreReason::OwnSource)
         {
-            let after = {
+            let skip = {
                 let mut rt = self.rt.lock().unwrap();
                 (rt.clip, rt.skipped) = (Clip::NotStored, None);
-                rt.skip_next.take().and_then(|s| s.clear_after)
+                rt.skip_next.take()
             };
+            let after = self.skip_over(skip);
             self.clear_later(after);
         }
         match e {
@@ -770,7 +771,7 @@ impl Daemon {
 
     // ------------------------------------------------------------ RPC
 
-    pub async fn handle(&self, method: &str, p: Value) -> RpcResult {
+    pub async fn handle(self: &Arc<Self>, method: &str, p: Value) -> RpcResult {
         match method {
             method::LIST => {
                 let mut p: ListParams = params(p)?;
@@ -893,6 +894,7 @@ impl Daemon {
                     protocol: self.wl.as_ref().map_or("none".into(), |w| w.protocol.clone()),
                     paused: paused.is_some(),
                     paused_until: paused.and_then(|p| p.until),
+                    skip_next: self.skipping(),
                     version: env!("CARGO_PKG_VERSION").into(),
                 })
             }
@@ -972,7 +974,7 @@ impl Daemon {
             method::SKIP_NEXT => {
                 let p: SkipNextParams = params(p)?;
                 if p.cancel {
-                    self.rt.lock().unwrap().skip_next = None;
+                    self.cancel_skip();
                 } else {
                     self.skip_next(p.clear_after_secs.map(Duration::from_secs));
                 }
@@ -1673,8 +1675,33 @@ impl Daemon {
     }
 
     /// Do not save what is copied next; `clear_after` that, empty the clipboard.
-    pub(crate) fn skip_next(&self, clear_after: Option<Duration>) {
-        self.rt.lock().unwrap().skip_next = Some(SkipNext { until: Instant::now() + SKIP_WITHIN, clear_after });
+    pub(crate) fn skip_next(self: &Arc<Self>, clear_after: Option<Duration>) {
+        let until = Instant::now() + SKIP_WITHIN;
+        self.rt.lock().unwrap().skip_next = Some(SkipNext { until, clear_after });
+        self.emit(DaemonEvent::SkipNextChanged { active: true });
+        let daemon = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(SKIP_WITHIN).await;
+            let over = daemon.rt.lock().unwrap().skip_next.take_if(|s| s.until == until);
+            daemon.skip_over(over);
+        });
+    }
+
+    pub(crate) fn cancel_skip(&self) {
+        let skip = self.rt.lock().unwrap().skip_next.take();
+        self.skip_over(skip);
+    }
+
+    /// Whether the next copy is not saved.
+    pub(crate) fn skipping(&self) -> bool {
+        self.rt.lock().unwrap().skip_next.is_some()
+    }
+
+    /// Say that `skip`, if any, was used or has ended.
+    fn skip_over(&self, skip: Option<SkipNext>) -> Option<Duration> {
+        let skip = skip?;
+        self.emit(DaemonEvent::SkipNextChanged { active: false });
+        skip.clear_after
     }
 
     /// Whether this capture is the one that `skip_next` is about.
@@ -1689,12 +1716,13 @@ impl Daemon {
         let skip = rt.skip_next.take().filter(|_| armed);
         rt.skipped = skip.as_ref().and_then(|_| text(c));
         drop(rt);
-        let after = skip.as_ref().and_then(|s| s.clear_after);
+        let skips = skip.is_some();
+        let after = self.skip_over(skip);
         self.clear_later(after);
-        if skip.is_some() {
+        if skips {
             tracing::info!("this copy is not saved, as asked");
         }
-        skip.is_some()
+        skips
     }
 
     async fn activate(&self, id: i64, target: Target, plain: bool) -> RpcResult {

@@ -103,6 +103,18 @@ async fn icon_follows_recording_and_settings() {
     eventually("recording resumes", async || !paused()).await;
     eventually("the icon goes away", async || !there().await).await;
 
+    // It also shows while the next copy is not saved.
+    call(method::SKIP_NEXT, json!({}));
+    let icon = next(&mut icons).await;
+    let labels: Vec<_> = menu(&conn, &icon).await.into_iter().map(|m| m.1).collect();
+    assert!(labels.contains(&"Save the next copy after all".to_string()), "{labels:?}");
+    call(method::SKIP_NEXT, json!({ "cancel": true }));
+    eventually("the icon goes away again", async || {
+        let dbus = zbus::fdo::DBusProxy::new(&conn).await.unwrap();
+        !dbus.name_has_owner(icon.as_str().try_into().unwrap()).await.unwrap()
+    })
+    .await;
+
     // Always shown: the menu pauses, and the icon stays.
     call(method::CONFIG_SET, json!({ "values": { "ui": { "tray": "always" } } }));
     let icon = next(&mut icons).await;

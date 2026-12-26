@@ -56,6 +56,8 @@ pub mod qobject {
         #[qproperty(bool, manager)]
         /// Whether qlipd's recording is paused (kept current by events).
         #[qproperty(bool, paused)]
+        /// Whether the next copy is not saved (kept current by events).
+        #[qproperty(bool, skipping)]
         /// Started with `--settings`: the manager opens on its Settings page.
         #[qproperty(bool, start_settings)]
         /// Rows at the top that are pins shown above the recent entries.
@@ -248,6 +250,9 @@ pub mod qobject {
         /// Pause or resume recording.
         #[qinvokable]
         fn pause_recording(self: Pin<&mut ClipModel>, paused: bool) -> bool;
+        /// Do not save the next copy, or do so after all. False on failure (`op_error`).
+        #[qinvokable]
+        fn skip_next(self: Pin<&mut ClipModel>, on: bool) -> bool;
         /// Call `what` (`export`, `import` or `import.klipper`) with the JSON
         /// object `params`; a `path` may start with `~/`. The answer comes as
         /// `transfer_reply`, since it can take a while.
@@ -357,7 +362,7 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 use qlip_proto::{
-    AddParams, AddRep, AddResult, FileFormat, FileParams, FileResult, JoinParams, JoinResult, MovePinParams, NoteParams, PasteParams, PasteResult, PinOrder, SequenceParams, SequenceStatus, PasteStatus, ShortcutResult, Snippet, ShortcutGetParams, ShortcutSetParams,
+    SkipNextParams, AddParams, AddRep, AddResult, FileFormat, FileParams, FileResult, JoinParams, JoinResult, MovePinParams, NoteParams, PasteParams, PasteResult, PinOrder, SequenceParams, SequenceStatus, PasteStatus, ShortcutResult, Snippet, ShortcutGetParams, ShortcutSetParams,
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, Kind, ListParams, ListResult, Notification, Origin,
     PausedResult, ReadParams, ReadResult, RpcError, RunActionParams, RunActionResult, ScriptsResult, Stats, SubscribeParams, TagParams, TagsResult, Target,
@@ -408,6 +413,7 @@ pub struct ClipModelRust {
     when_filter: QString,
     manager: bool,
     paused: bool,
+    skipping: bool,
     start_settings: bool,
     pin_rows: i32,
     pins_total: i32,
@@ -450,6 +456,7 @@ impl Default for ClipModelRust {
             when_filter: QString::default(),
             manager: std::env::args().any(|a| a == "--manager" || a == "--settings"),
             paused: false,
+            skipping: false,
             start_settings: std::env::args().any(|a| a == "--settings"),
             pin_rows: 0,
             pins_total: 0,
@@ -1200,6 +1207,7 @@ impl qobject::ClipModel {
                 }
                 self.history_touched();
             }
+            "skip_next_changed" => self.set_skipping(n.params["active"].as_bool().unwrap_or(false)),
             "config_changed" => self.config_changed(),
             "scripts_changed" => self.scripts_changed(),
             "ui_toggle" => self.toggle_requested(),
@@ -1447,10 +1455,20 @@ impl qobject::ClipModel {
         match self.call::<Stats>(method::STATS, serde_json::json!({})) {
             Ok(st) => {
                 self.as_mut().set_paused(st.paused);
+                self.as_mut().set_skipping(st.skip_next);
                 json_qs(&st)
             }
             Err(_) => QString::from("{}"),
         }
+    }
+
+    fn skip_next(mut self: Pin<&mut Self>, on: bool) -> bool {
+        let r = self.call::<serde_json::Value>(method::SKIP_NEXT, SkipNextParams { cancel: !on, ..Default::default() });
+        let ok = self.as_mut().op_result(r).is_some();
+        if ok {
+            self.set_skipping(on);
+        }
+        ok
     }
 
     fn pause_recording(mut self: Pin<&mut Self>, paused: bool) -> bool {
@@ -1617,9 +1635,11 @@ impl qobject::ClipModel {
     fn on_connection(mut self: Pin<&mut Self>, up: bool) {
         if up {
             self.as_mut().reload(); // catch up on anything missed while disconnected
+            self.as_mut().stats();
             self.history_touched();
         } else {
             self.as_mut().set_connected(false);
+            self.as_mut().set_skipping(false);
             self.set_error_text(QString::from("Lost connection to qlipd; retrying…"));
         }
     }

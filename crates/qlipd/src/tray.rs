@@ -19,6 +19,8 @@ const SHORT_PAUSE_MS: i64 = 10 * 60 * 1000;
 struct Icon {
     daemon: Arc<Daemon>,
     paused: Option<Pause>,
+    /// The next copy is not saved.
+    skipping: bool,
 }
 
 impl Icon {
@@ -36,10 +38,16 @@ impl ksni::Tray for Icon {
     }
     fn icon_name(&self) -> String {
         // Not an overlay on the clipboard icon: that is unreadable at 22 px.
-        if self.paused.is_some() { "media-playback-pause" } else { "edit-paste" }.into()
+        match self.paused {
+            Some(_) => "media-playback-pause",
+            None if self.skipping => "view-hidden",
+            None => "edit-paste",
+        }
+        .into()
     }
     fn tool_tip(&self) -> ToolTip {
         let description = match self.paused {
+            None if self.skipping => "The next copy is not saved",
             None => "Recording the clipboard",
             Some(Pause { until: None }) => "Recording is paused. Middle-click to resume.",
             Some(Pause { until: Some(_) }) => "Recording is paused and will resume by itself. Middle-click to resume now.",
@@ -72,7 +80,11 @@ impl ksni::Tray for Icon {
             }));
         }
         if self.paused.is_none() {
-            items.push(item("Don't save the next copy", |t| t.daemon.skip_next(None)));
+            items.push(if self.skipping {
+                item("Save the next copy after all", |t| t.daemon.cancel_skip())
+            } else {
+                item("Don't save the next copy", |t| t.daemon.skip_next(None))
+            });
         }
         items.push(MenuItem::Separator);
         items.push(item("Settings", |_| launch_ui("--settings")));
@@ -85,10 +97,10 @@ pub async fn run(daemon: Arc<Daemon>) {
     let mut events = daemon.subscribe();
     let mut shown: Option<Handle<Icon>> = None;
     loop {
-        let paused = daemon.paused();
+        let (paused, skipping) = (daemon.paused(), daemon.skipping());
         let wanted = match daemon.settings().cfg.ui.tray {
             Mode::Always => true,
-            Mode::Paused => paused.is_some(),
+            Mode::Paused => paused.is_some() || skipping,
             Mode::Never => false,
         };
         if shown.as_ref().is_some_and(|h| h.is_closed()) {
@@ -96,7 +108,7 @@ pub async fn run(daemon: Arc<Daemon>) {
         }
         match (&shown, wanted) {
             (None, true) => {
-                let icon = Icon { daemon: Arc::clone(&daemon), paused };
+                let icon = Icon { daemon: Arc::clone(&daemon), paused, skipping };
                 // At login qlipd can be up before the panel: wait for it.
                 match icon.assume_sni_available(true).spawn().await {
                     Ok(h) => shown = Some(h),
@@ -104,7 +116,7 @@ pub async fn run(daemon: Arc<Daemon>) {
                 }
             }
             (Some(h), true) => {
-                h.update(|t| t.paused = paused).await;
+                h.update(|t| (t.paused, t.skipping) = (paused, skipping)).await;
             }
             (Some(h), false) => {
                 h.shutdown().await;
@@ -114,7 +126,7 @@ pub async fn run(daemon: Arc<Daemon>) {
         }
         loop {
             match events.recv().await {
-                Ok(DaemonEvent::PausedChanged { .. } | DaemonEvent::ConfigChanged) | Err(RecvError::Lagged(_)) => break,
+                Ok(DaemonEvent::PausedChanged { .. } | DaemonEvent::SkipNextChanged { .. } | DaemonEvent::ConfigChanged) | Err(RecvError::Lagged(_)) => break,
                 Ok(_) => {}
                 Err(RecvError::Closed) => return,
             }
