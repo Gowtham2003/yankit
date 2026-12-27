@@ -1898,128 +1898,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26c301690eb006f320690710c034b16ae9951e083276b5c0adc6dce26be3d1ae"
 
 [[package]]
-name = "qlip-cli"
-version = "0.1.0"
-dependencies = [
- "base64",
- "clap",
- "qlip-proto",
- "rpassword",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "qlip-lua"
-version = "0.1.0"
-dependencies = [
- "mlua",
- "qlip-proto",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "qlip-proto"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "qlip-store"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "blake3",
- "chacha20poly1305",
- "getrandom 0.4.4",
- "qlip-proto",
- "regex",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "zeroize",
-]
-
-[[package]]
-name = "qlip-ui"
-version = "0.1.0"
-dependencies = [
- "ammonia",
- "base64",
- "cxx",
- "cxx-qt",
- "cxx-qt-build",
- "cxx-qt-lib",
- "qlip-proto",
- "qrcode",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "qlip-wayland"
-version = "0.1.0"
-dependencies = [
- "rustix",
- "thiserror 2.0.21",
- "tracing",
- "tracing-subscriber",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-plasma",
- "wayland-protocols-wlr",
-]
-
-[[package]]
-name = "qlipd"
-version = "0.1.0"
-dependencies = [
- "base64",
- "blake3",
- "chrono",
- "clap",
- "dirs",
- "htmd",
- "image",
- "ksni",
- "qlip-lua",
- "qlip-proto",
- "qlip-store",
- "qlip-wayland",
- "qrcode",
- "quick-xml",
- "regex",
- "rqrr",
- "rusqlite",
- "rustix",
- "secret-service",
- "serde",
- "serde_json",
- "similar",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "toml_edit",
- "tracing",
- "tracing-subscriber",
- "ureq",
- "zbus",
- "zeroize",
-]
-
-[[package]]
 name = "qrcode"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3284,6 +3162,128 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "yankit-cli"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "clap",
+ "rpassword",
+ "serde",
+ "serde_json",
+ "yankit-proto",
+]
+
+[[package]]
+name = "yankit-lua"
+version = "0.1.0"
+dependencies = [
+ "mlua",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "yankit-proto",
+]
+
+[[package]]
+name = "yankit-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "yankit-store"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "blake3",
+ "chacha20poly1305",
+ "getrandom 0.4.4",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "yankit-proto",
+ "zeroize",
+]
+
+[[package]]
+name = "yankit-ui"
+version = "0.1.0"
+dependencies = [
+ "ammonia",
+ "base64",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "qrcode",
+ "serde",
+ "serde_json",
+ "yankit-proto",
+]
+
+[[package]]
+name = "yankit-wayland"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
+ "wayland-protocols-wlr",
+]
+
+[[package]]
+name = "yankitd"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "blake3",
+ "chrono",
+ "clap",
+ "dirs",
+ "htmd",
+ "image",
+ "ksni",
+ "qrcode",
+ "quick-xml",
+ "regex",
+ "rqrr",
+ "rusqlite",
+ "rustix",
+ "secret-service",
+ "serde",
+ "serde_json",
+ "similar",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "yankit-lua",
+ "yankit-proto",
+ "yankit-store",
+ "yankit-wayland",
+ "zbus",
+ "zeroize",
+]
 
 [[package]]
 name = "yoke"

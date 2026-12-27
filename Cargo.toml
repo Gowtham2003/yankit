@@ -1,13 +1,13 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/qlip-proto",
-    "crates/qlip-store",
-    "crates/qlip-wayland",
-    "crates/qlip-lua",
-    "crates/qlipd",
-    "crates/qlip-cli",
-    "crates/qlip-ui",
+    "crates/yankit-proto",
+    "crates/yankit-store",
+    "crates/yankit-wayland",
+    "crates/yankit-lua",
+    "crates/yankitd",
+    "crates/yankit-cli",
+    "crates/yankit-ui",
 ]
 
 [workspace.package]
@@ -46,10 +46,10 @@ secret-service = { version = "5.2", features = ["rt-tokio-crypto-rust"] }
 ammonia = "4.2.7"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde"] }
-qlip-lua = { path = "crates/qlip-lua" }
-qlip-proto = { path = "crates/qlip-proto" }
-qlip-store = { path = "crates/qlip-store" }
-qlip-wayland = { path = "crates/qlip-wayland" }
+yankit-lua = { path = "crates/yankit-lua" }
+yankit-proto = { path = "crates/yankit-proto" }
+yankit-store = { path = "crates/yankit-store" }
+yankit-wayland = { path = "crates/yankit-wayland" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
 

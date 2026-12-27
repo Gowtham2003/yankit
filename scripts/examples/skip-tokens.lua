@@ -8,13 +8,13 @@ local patterns = {
   "^%-%-%-%-%-BEGIN [%u ]*PRIVATE KEY%-%-%-%-%-",
 }
 
-qlip.on("capture", function(e)
+yankit.on("capture", function(e)
   if not e.text then return end
   local text = e.text:match("^%s*(.-)%s*$")
   for _, p in ipairs(patterns) do
     if text:find(p) then
-      qlip.log.info("not saving something that looks like a secret")
-      return qlip.DROP
+      yankit.log.info("not saving something that looks like a secret")
+      return yankit.DROP
     end
   end
 end)

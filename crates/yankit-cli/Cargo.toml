@@ -1,0 +1,19 @@
+[package]
+name = "yankit-cli"
+description = "yankit command-line client"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+yankit-proto.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+clap.workspace = true
+serde.workspace = true
+rpassword = "8"
+
+[[bin]]
+name = "yankit"
+path = "src/main.rs"

@@ -1,0 +1,19 @@
+# systemd user unit. Install:
+#   cp data/yankitd.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now yankitd
+# Adjust ExecStart if yankitd is not in /usr/bin (e.g. %h/.cargo/bin/yankitd).
+[Unit]
+Description=yankit clipboard history daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/yankitd
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

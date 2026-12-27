@@ -1,8 +1,8 @@
-Source: qlip-clipboard
+Source: yankit
 Section: utils
 Priority: optional
 Maintainer: Gowtham2003 <me@gowthamg.com>
-Homepage: https://github.com/Gowtham2003/qlip
+Homepage: https://github.com/Gowtham2003/yankit
 Standards-Version: 4.7.0
 Rules-Requires-Root: no
 # Also needs Rust 1.89 or newer, from the distribution or from rustup.
@@ -14,7 +14,7 @@ Build-Depends:
  qt6-base-dev,
  qt6-declarative-dev,
 
-Package: qlip-clipboard
+Package: yankit
 Architecture: any
 Depends:
  ${misc:Depends},
@@ -37,7 +37,7 @@ Suggests:
  gnome-keyring | libkf6wallet-bin,
  tesseract-ocr,
 Description: clipboard history for Wayland, made for KDE Plasma
- qlip remembers what you copy: text, images, files and formatted text. A
+ yankit remembers what you copy: text, images, files and formatted text. A
  popup searches the history and copies or pastes an entry; a manager window
  edits, pins, tags and cleans up many at once.
  .
@@ -45,4 +45,4 @@ Description: clipboard history for Wayland, made for KDE Plasma
  what password managers mark as secret, and can encrypt the history.
  .
  Recording starts only after you turn it on for your user:
- systemctl --user enable --now qlipd
+ systemctl --user enable --now yankitd

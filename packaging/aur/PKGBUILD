@@ -1,12 +1,11 @@
 # Maintainer: Gowtham2003 <me at gowthamg dot com>
 
-# The AUR package "qlip" is another program, a screenshot tool.
-pkgname=qlip-clipboard
+pkgname=yankit
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Clipboard history for Wayland, made for KDE Plasma, with search and Lua scripts'
 arch=('x86_64')
-url='https://github.com/Gowtham2003/qlip'
+url='https://github.com/Gowtham2003/yankit'
 license=('GPL-3.0-or-later' 'MIT')
 depends=(
   'glibc'
@@ -21,13 +20,12 @@ depends=(
 makedepends=('cargo')
 checkdepends=('dbus')
 optdepends=(
-  'fzf: choose entries in a terminal with "qlip pick"'
+  'fzf: choose entries in a terminal with "yankit pick"'
   'kwindowsystem: blur behind the "glass" style'
   'org.freedesktop.secrets: keep the key of an encrypted history'
   'tesseract: find images by the text in them'
   'tesseract-data-eng: English text in images'
 )
-conflicts=('qlip')
 install=$pkgname.install
 # The C and C++ parts do not link with makepkg's LTO flags.
 options=('!lto')
@@ -43,29 +41,29 @@ _env() {
 }
 
 prepare() {
-  cd "qlip-$pkgver"
+  cd "yankit-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "qlip-$pkgver"
+  cd "yankit-$pkgver"
   _env
   cargo build --frozen --release --workspace
 }
 
 check() {
-  cd "qlip-$pkgver"
+  cd "yankit-$pkgver"
   _env
   cargo test --frozen --release --workspace
 }
 
 package() {
-  cd "qlip-$pkgver"
-  install -Dm755 -t "$pkgdir/usr/bin" target/release/{qlip,qlipd,qlip-ui}
-  install -Dm644 -t "$pkgdir/usr/lib/systemd/user" data/qlipd.service
-  install -Dm644 -t "$pkgdir/usr/share/applications" data/io.github.gowtham2003.qlip.desktop
+  cd "yankit-$pkgver"
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/{yankit,yankitd,yankit-ui}
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user" data/yankitd.service
+  install -Dm644 -t "$pkgdir/usr/share/applications" data/io.github.gowtham2003.yankit.desktop
   install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md
   install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/examples" scripts/examples/*.lua
-  install -Dm644 crates/qlip-ui/icons/phosphor/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE.phosphor"
+  install -Dm644 crates/yankit-ui/icons/phosphor/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE.phosphor"
 }

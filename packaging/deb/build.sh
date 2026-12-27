@@ -10,7 +10,7 @@ cd "$(dirname "$(readlink -f "$0")")/../.."
 for base; do
   release=${base/:/} # debian13
   work=$PWD/target/deb/$release
-  image=qlip-deb-build:$release
+  image=yankit-deb-build:$release
   echo "== $base"
   docker build -q --build-arg "BASE=$base" --build-arg "UID=$(id -u)" -t "$image" - < packaging/deb/Dockerfile
 

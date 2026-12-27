@@ -20,9 +20,9 @@ endif
 override_dh_auto_clean:
 
 override_dh_auto_install:
-	install -Dm755 -t debian/qlip-clipboard/usr/bin $(addprefix $(CARGO_TARGET_DIR)/release/,qlip qlipd qlip-ui)
-	install -Dm644 -t debian/qlip-clipboard/usr/lib/systemd/user data/qlipd.service
-	install -Dm644 -t debian/qlip-clipboard/usr/share/applications data/io.github.gowtham2003.qlip.desktop
+	install -Dm755 -t debian/yankit/usr/bin $(addprefix $(CARGO_TARGET_DIR)/release/,yankit yankitd yankit-ui)
+	install -Dm644 -t debian/yankit/usr/lib/systemd/user data/yankitd.service
+	install -Dm644 -t debian/yankit/usr/share/applications data/io.github.gowtham2003.yankit.desktop
 
 # Every user decides whether their clipboard is recorded.
 override_dh_installsystemduser:

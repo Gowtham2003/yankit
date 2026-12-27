@@ -207,8 +207,8 @@ local function markdown(html)
   return (table.concat(out):gsub("[ \t]+\n", "\n"):gsub("%s+$", ""))
 end
 
-qlip.action {
+yankit.action {
   name  = "Copy as Markdown",
   match = function(e) return e:get("text/html") end,
-  run   = function(e) qlip.set_clipboard(markdown(e:get("text/html"))) end,
+  run   = function(e) yankit.set_clipboard(markdown(e:get("text/html"))) end,
 }

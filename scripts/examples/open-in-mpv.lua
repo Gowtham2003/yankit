@@ -2,8 +2,8 @@
 --
 --   [scripts."open-in-mpv.lua"]
 --   capabilities = ["exec"]
-qlip.action {
+yankit.action {
   name  = "Open in mpv",
   match = [[^https?://(www\.)?(youtube\.com|youtu\.be)/]],
-  run   = function(e) qlip.spawn({"mpv", "--", e.text}) end,
+  run   = function(e) yankit.spawn({"mpv", "--", e.text}) end,
 }

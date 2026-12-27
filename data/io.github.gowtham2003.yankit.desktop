@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=yankit
+GenericName=Clipboard History
+Comment=Search and reuse your clipboard history
+Exec=yankit toggle
+Icon=edit-paste
+Categories=Utility;
+Keywords=clipboard;history;paste;klipper;
+StartupNotify=false

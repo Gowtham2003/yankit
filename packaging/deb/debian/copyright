@@ -1,12 +1,12 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: qlip
-Source: https://github.com/Gowtham2003/qlip
+Upstream-Name: yankit
+Source: https://github.com/Gowtham2003/yankit
 
 Files: *
 Copyright: 2026 Gowtham2003
 License: GPL-3.0-or-later
 
-Files: crates/qlip-ui/icons/phosphor/*
+Files: crates/yankit-ui/icons/phosphor/*
 Copyright: 2023 Phosphor Icons
 License: Expat
 

@@ -25,20 +25,20 @@ The first release: a clipboard history for Wayland, made for KDE Plasma 6 and us
 - What password managers mark as secret is never saved, nor what matches your own rules.
 - Recording can be paused, or skipped for the next copy only.
 - Single entries can be locked with a password, and the whole history can be encrypted.
-- Everything stays on your computer: qlip itself never uses the network. Only scripts you allow to, and commands
+- Everything stays on your computer: yankit itself never uses the network. Only scripts you allow to, and commands
   you set up yourself, can.
 
 **Extend it**
 
-- Everything also works from the command line with `qlip`.
+- Everything also works from the command line with `yankit`.
 - Own actions, and Lua scripts that change copies or add actions. Each script gets only the permissions you give.
 
 **Good to know**
 
-- Nothing is recorded until you start it: `systemctl --user enable --now qlipd`. Then set a key with
-  `qlip settings`.
+- Nothing is recorded until you start it: `systemctl --user enable --now yankitd`. Then set a key with
+  `yankit settings`.
 - There are packages for Debian 13, Ubuntu 24.04 and Ubuntu 26.04 (x86-64). Take the one for your release.
-- Setting keys in qlip needs KDE Plasma, and pasting into windows Plasma 6.8 or newer. On Ubuntu 24.04 the popup
+- Setting keys in yankit needs KDE Plasma, and pasting into windows Plasma 6.8 or newer. On Ubuntu 24.04 the popup
   is a normal window.
 - If you lose both the password and the recovery key of locked entries, their content is gone.
 - Not many people have used it yet. Please report what does not work.
