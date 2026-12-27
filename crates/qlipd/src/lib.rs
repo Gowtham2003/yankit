@@ -1,4 +1,4 @@
-//! qlipd: the qlip clipboard daemon (DESIGN.md §3).
+//! qlipd: the qlip clipboard daemon.
 
 pub mod actions;
 pub mod config;

@@ -1,8 +1,8 @@
-//! qlip-ui: the clipboard history popup (DESIGN.md §9).
+//! qlip-ui: the clipboard history popup.
 //!
 //!     qlip-ui          start hidden; `qlip toggle` shows it
 //!     qlip-ui --show   start and show immediately
-//!     qlip-ui --manager  open the manager window instead (DESIGN.md §9.3)
+//!     qlip-ui --manager  open the manager window instead
 //!     qlip-ui --settings open the manager window on its Settings page
 
 mod model;

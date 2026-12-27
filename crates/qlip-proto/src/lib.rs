@@ -1,4 +1,4 @@
-//! IPC protocol between `qlipd` and its clients (DESIGN.md §7).
+//! IPC protocol between `qlipd` and its clients.
 //!
 //! JSON-RPC 2.0, one JSON object per line, over the Unix socket returned by
 //! [`socket_path`]. Clients send [`Request`]s; the daemon answers each with a

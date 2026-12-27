@@ -34,6 +34,14 @@ options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP') # set by updpkgsums once the version is tagged
 
+# Also keeps the folders of whoever builds it out of the programs.
+_env() {
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  RUSTFLAGS+=" --remap-path-prefix=$(rustc --print sysroot)=/rust"
+  RUSTFLAGS+=" --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir=/build"
+  export RUSTFLAGS CFLAGS+=" -ffile-prefix-map=$srcdir=/build" CXXFLAGS+=" -ffile-prefix-map=$srcdir=/build"
+}
+
 prepare() {
   cd "qlip-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
@@ -42,13 +50,13 @@ prepare() {
 
 build() {
   cd "qlip-$pkgver"
-  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  _env
   cargo build --frozen --release --workspace
 }
 
 check() {
   cd "qlip-$pkgver"
-  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  _env
   cargo test --frozen --release --workspace
 }
 

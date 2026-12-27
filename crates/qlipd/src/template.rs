@@ -1,5 +1,5 @@
-//! Texts with fields that are filled in when they are used (docs/FUTURE.md
-//! §13). Only entries with the tag `template` are templates.
+//! Texts with fields that are filled in when they are used. Only
+//! entries with the tag `template` are templates.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;

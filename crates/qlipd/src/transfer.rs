@@ -1,4 +1,4 @@
-//! Export the history to a file and import it again (docs/FUTURE.md §11).
+//! Export the history to a file and import it again.
 //!
 //! The file is a normal tar archive:
 //!

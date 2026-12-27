@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Window
 import dev.qlip
 
-// The manager window (`qlip-ui --manager`, DESIGN.md §9.3): a normal
+// The manager window (`qlip-ui --manager`): a normal
 // top-level window for browsing and bulk-editing the whole history.
 //
 // Selection is kept by entry id, so it survives live updates and rows

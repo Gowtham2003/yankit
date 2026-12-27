@@ -1,10 +1,10 @@
 # qlip
 
 A clipboard history manager for Wayland, inspired by KDE's Klipper and designed for
-tens of thousands of entries. It targets KDE Plasma 6 and 5.27. See [DESIGN.md](DESIGN.md)
-for the full design and roadmap.
+tens of thousands of entries. It targets KDE Plasma 6 and 5.27.
+What is in each version: [CHANGELOG.md](CHANGELOG.md).
 
-**Status:** everything planned for the first release works; it has not been used by many people yet.
+**Status:** it works, but not many people have used it yet.
 
 ## Build
 
@@ -535,6 +535,18 @@ turned off, and so is a script that does not stop (you get a notification); `qli
 `qlip config set scripts.enabled false` turns all scripts off.
 
 ## Development
+
+`qlipd` watches the clipboard and keeps the history. The windows and the `qlip` command are its clients, over a
+Unix socket (`$XDG_RUNTIME_DIR/qlip.sock`, JSON-RPC, one message per line), so other programs can be, too.
+
+| Crate | |
+|---|---|
+| `qlipd` | the daemon: recording, actions, pasting, shortcuts, tray icon |
+| `qlip-wayland` | reads and sets the clipboard (`ext-data-control` or `wlr-data-control`) |
+| `qlip-store` | the history: SQLite with full-text search, large items as files, encryption |
+| `qlip-proto` | the messages between them; its source describes every method |
+| `qlip-lua` | Lua scripts and their permissions |
+| `qlip-cli`, `qlip-ui` | the `qlip` command, and the popup and manager (Qt Quick) |
 
 ```sh
 cargo test --workspace

@@ -1,6 +1,6 @@
-//! `$XDG_CONFIG_HOME/qlip/config.toml` (DESIGN.md §10). Only the keys the
-//! daemon uses so far; unknown keys are ignored so later milestones can add
-//! sections without breaking older daemons.
+//! `$XDG_CONFIG_HOME/qlip/config.toml`. Unknown keys
+//! are ignored, so that later versions can add sections without breaking older
+//! daemons.
 
 use std::path::{Path, PathBuf};
 

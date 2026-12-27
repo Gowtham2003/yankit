@@ -1,4 +1,4 @@
-//! Import Klipper's history (DESIGN.md §11, §15):
+//! Import Klipper's history:
 //!
 //! - Plasma 6.3+: `history3.sqlite`, with each representation in
 //!   `data/<entry uuid>/<data uuid>`;

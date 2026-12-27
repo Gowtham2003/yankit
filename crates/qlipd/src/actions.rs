@@ -1,4 +1,4 @@
-//! Actions offered for an entry (DESIGN.md §9, Klipper's "actions"): a few
+//! Actions offered for an entry (Klipper's "actions"): a few
 //! built-in ones plus `[[actions]]` from config.toml. Lua actions are
 //! separate (`qlip-lua`); the daemon lists them after these.
 

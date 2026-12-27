@@ -1,7 +1,7 @@
 # Maintaining qlip
 
-What is easy to forget or was learned the hard way. How qlip works is in [DESIGN.md](../DESIGN.md),
-how to use it in the [README](../README.md), the design of single features in [FUTURE.md](FUTURE.md).
+What is easy to forget or was learned the hard way. How to use qlip, and what its parts are, is in the
+[README](../README.md).
 
 ## Before a commit
 
@@ -64,7 +64,8 @@ Keyring would open your real passwords:
     new one then, so upgrade your own database by hand *before* installing: stop `qlipd`, copy `qlip.db`, and
     run the same change with `sqlite3`.
   - **From the first release on** a change raises `SCHEMA_VERSION`, upgrades older databases, and keeps a
-    backup, with a test from the old version. Commit `0ccadd5` has the code that did this.
+    backup, with a test from the old version. The commit before "Database: one
+    layout" has the code that did this.
 - **What `ingest::prepare` hashes** decides what counts as the same entry. Changing it makes
   duplicates of what users already have. That is why `strip_tags` stays although `html.rs` is better.
 - **Copied content is untrusted.** Show it as `Text.PlainText`, or escape it. The UI never loads
@@ -79,6 +80,10 @@ Keyring would open your real passwords:
 
 Ubuntu 24.04 has Qt 6.4 and Plasma 5.27. Newer things must be optional:
 
+- Older Qt reserves words such as `long`, `char`, `int` and `final`: they cannot be names in QML. This finds such
+  errors without a full build (no output is good):
+  `docker run --rm -v "$PWD/crates/qlip-ui/qml:/q:ro" qlip-deb-build:ubuntu24.04 sh -c 'for f in /q/*.qml; do
+  /usr/lib/qt6/libexec/qmlcachegen --only-bytecode -o /tmp/o $f; done'`
 - `QtQuick.Effects` came with Qt 6.5. It is only in `CardShadow.qml`, loaded when the overlay needs it.
 - Before 6.5, Qt does not look for modules in `qrc:/qt/qml`; `qlip_prepare_engine` adds it. Without that,
   `Theme` is not a singleton, and the popup never appears.
@@ -106,15 +111,13 @@ Ubuntu 24.04 has Qt 6.4 and Plasma 5.27. Newer things must be optional:
 
 ## Releasing a version
 
-Not done yet; 0.1.0 is not tagged, and the repository is private.
-
 1. Raise the version in `Cargo.toml` and run `cargo check`, so that `Cargo.lock` follows: the packages are
    built with `--locked`.
 2. The same version in `packaging/aur/PKGBUILD` (`pkgver`, and `pkgrel=1`), and a new entry at the top of
-   `packaging/deb/debian/changelog`.
+   `packaging/deb/debian/changelog`. Describe what changed in `CHANGELOG.md`.
 3. Tests and lints, then `packaging/deb/build.sh`, and try the packages in clean containers.
-4. Commit, tag `vX.Y.Z`, push both. The recipe downloads the source of that tag from GitHub, so the
-   repository must be public for the AUR.
+4. Commit, tag `vX.Y.Z`, push both. The recipe downloads the source of that tag from GitHub.
+   Copy the section of `CHANGELOG.md` into the release there, and add the packages.
 5. In `packaging/aur`: `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, build once with `makepkg`, then push
    both files and `qlip-clipboard.install` to the AUR.
 

@@ -1,4 +1,4 @@
-//! qlip: command-line client for qlipd (DESIGN.md §7).
+//! qlip: command-line client for qlipd.
 
 use std::io::{IsTerminal, Read, Write};
 use std::process::{Command, ExitCode, Stdio};

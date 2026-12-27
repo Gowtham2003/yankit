@@ -1,4 +1,4 @@
-//! Read the text in images, so that search finds them (docs/FUTURE.md §12).
+//! Read the text in images, so that search finds them.
 //!
 //! A program does the reading, Tesseract by default. It is optional: without
 //! it everything else works, and images wait until it is there. Images go to

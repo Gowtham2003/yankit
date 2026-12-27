@@ -113,14 +113,14 @@ Item {
     }
     // The words that differ get a background.
     function marked(side, color) {
-        const long = side.parts.reduce((n, p) => n + p.text.length, 0) > maxCell;
+        const tooLong = side.parts.reduce((n, p) => n + p.text.length, 0) > maxCell;
         let left = maxCell, html = "";
         for (const p of side.parts) {
             if (left <= 0) {
                 html += " …";
                 break;
             }
-            const text = cut(p.text, long && !p.changed ? 200 : maxCell);
+            const text = cut(p.text, tooLong && !p.changed ? 200 : maxCell);
             left -= text.length;
             html += p.changed ? '<span style="background-color:' + color + '">' + safe(text) + "</span>" : safe(text);
         }

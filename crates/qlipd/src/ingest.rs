@@ -1,4 +1,4 @@
-//! Turn a raw capture into a storable entry (DESIGN.md §6): size limits,
+//! Turn a raw capture into a storable entry: size limits,
 //! whitespace filter, kind classification, preview, dedupe hash, source URL.
 
 use qlip_proto::{Kind, Origin};

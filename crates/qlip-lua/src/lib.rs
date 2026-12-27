@@ -1,4 +1,4 @@
-//! Lua scripting engine: hooks, actions and timers (DESIGN.md §8).
+//! Lua scripting engine: hooks, actions and timers.
 //!
 //! Every script has its own Lua state with its own memory limit; all of them
 //! live on one worker thread. Calls are bounded twice:

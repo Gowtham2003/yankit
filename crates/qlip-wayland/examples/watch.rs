@@ -1,4 +1,4 @@
-//! M0 spike: log every clipboard / primary-selection change.
+//! Log every clipboard / primary-selection change.
 //!
 //!     cargo run -p qlip-wayland --example watch -- [--keep] [--no-primary] [--set TEXT]
 //!

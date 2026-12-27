@@ -1,4 +1,4 @@
-//! History store (DESIGN.md §5): SQLite in WAL mode with an FTS5 trigram index
+//! History store: SQLite in WAL mode with an FTS5 trigram index
 //! for substring search, plus a content-addressed directory for large blobs.
 //!
 //! The store is synchronous and single-connection; the daemon serializes access.
