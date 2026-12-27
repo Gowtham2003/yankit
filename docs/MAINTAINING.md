@@ -70,7 +70,7 @@ Keyring would open your real passwords:
   duplicates of what users already have. That is why `strip_tags` stays although `html.rs` is better.
 - **Copied content is untrusted.** Show it as `Text.PlainText`, or escape it. The UI never loads
   anything from the network.
-- **The app ID** `io.github.gowtham2003.yankit` is also in the KDE shortcut and in the key of an encrypted
+- **The app ID** `com.gowthamg.yankit` is also in the KDE shortcut and in the key of an encrypted
   history. The QML module is still called `dev.yankit`; users never see that.
 - **Paste in order** can only see that the clipboard was read, not that it was pasted. The times
   (`SEQUENCE_*` in `daemon.rs`) are a compromise: longer ones miss fast pastes, and Qt programs do not

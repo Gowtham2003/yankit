@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use zbus::proxy::CacheProperties;
 
 const SERVICE: &str = "org.kde.kglobalaccel";
-const DESKTOP_FILE: &str = "io.github.gowtham2003.yankit.desktop";
-const DESKTOP_ENTRY: &str = include_str!("../../../data/io.github.gowtham2003.yankit.desktop");
+const DESKTOP_FILE: &str = "com.gowthamg.yankit.desktop";
+const DESKTOP_ENTRY: &str = include_str!("../../../data/com.gowthamg.yankit.desktop");
 
 /// Component, action, and their names for people.
 type ActionId = [String; 4];
@@ -112,7 +112,7 @@ const LAUNCH: &str = "_launch";
 const OURS: [&str; 4] = [DESKTOP_FILE, LAUNCH, "yankit", "yankit"];
 /// Each entry with a key has a program of its own for KDE, named by a random
 /// slot, as KDE's own settings do it for commands.
-const ENTRY_PREFIX: &str = "io.github.gowtham2003.yankit.key-";
+const ENTRY_PREFIX: &str = "com.gowthamg.yankit.key-";
 
 fn entry_file(slot: &str) -> String {
     format!("{ENTRY_PREFIX}{slot}.desktop")

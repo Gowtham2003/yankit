@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use yankit_store::Key;
 use secret_service::{EncryptionType, Error, SecretService};
 
-const APPLICATION: &str = "io.github.gowtham2003.yankit";
+const APPLICATION: &str = "com.gowthamg.yankit";
 const NOT_RUNNING: &str = "no password store (KWallet or GNOME Keyring) is running";
 
 pub enum Found {

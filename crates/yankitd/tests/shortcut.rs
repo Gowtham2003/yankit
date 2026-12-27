@@ -106,7 +106,7 @@ async fn keys_are_taken_only_on_request_and_given_back() {
 
     // A free key; KDE needs a desktop file to know what to run.
     assert_eq!(set("meta+c", false).unwrap(), ["Meta+C"]);
-    let entry = std::fs::read_to_string(dir.path().join("home/applications/io.github.gowtham2003.yankit.desktop")).unwrap();
+    let entry = std::fs::read_to_string(dir.path().join("home/applications/com.gowthamg.yankit.desktop")).unwrap();
     assert!(entry.contains("Exec=") && entry.contains(" toggle\n"), "{entry}");
     assert!(!record.exists());
 
