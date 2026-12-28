@@ -31,6 +31,23 @@ not work are welcome. What is in each version: [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
+### Arch Linux
+
+From the [AUR](https://aur.archlinux.org/packages/yankit), with a helper such as `yay` or `paru`:
+
+```sh
+yay -S yankit
+```
+
+Or without one:
+
+```sh
+sudo pacman -S --needed base-devel git
+git clone https://aur.archlinux.org/yankit.git
+cd yankit
+makepkg -si
+```
+
 ### Debian 13, Ubuntu 24.04 and 26.04
 
 Download the package for your release from [Releases](https://github.com/Gowtham2003/yankit/releases) (x86-64), then:
