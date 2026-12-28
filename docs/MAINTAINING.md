@@ -127,8 +127,8 @@ Never give out two different builds with the same version: `apt` and `pacman` wo
 
 On a real desktop, with a person watching:
 
-- Debian or Ubuntu with Plasma: login, `systemctl --user enable --now yankitd`, setting the shortcut
-- Plasma 5.27 at all, except KWin 5.27 in a container
+- Debian 13 or Ubuntu 26.04 with Plasma: login, `systemctl --user enable --now yankitd`, setting the shortcut
+- Plasma 5.27, beyond a first try on Ubuntu 24.04
 - Paste, and paste in order, in Firefox, Chromium, LibreOffice, GTK and X11 programs, with Klipper running
 - Encryption with the keyring of a real login
 - Processors other than x86-64

@@ -63,7 +63,7 @@ package() {
   install -Dm755 -t "$pkgdir/usr/bin" target/release/{yankit,yankitd,yankit-ui}
   install -Dm644 -t "$pkgdir/usr/lib/systemd/user" data/yankitd.service
   install -Dm644 -t "$pkgdir/usr/share/applications" data/com.gowthamg.yankit.desktop
-  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md docs/GUIDE.md
   install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/examples" scripts/examples/*.lua
   install -Dm644 crates/yankit-ui/icons/phosphor/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE.phosphor"
 }

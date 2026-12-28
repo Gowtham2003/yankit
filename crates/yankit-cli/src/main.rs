@@ -352,11 +352,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<ConfigCmd>,
     },
-    /// Stop recording the clipboard, also after a restart, until `yankit resume`.
+    /// Encrypt the whole history, or show whether it is encrypted.
     Encryption {
         #[command(subcommand)]
         cmd: Option<EncryptionCmd>,
     },
+    /// Stop recording the clipboard, also after a restart, until `yankit resume`.
     Pause {
         /// Resume by itself after this time, such as 10m or 2h.
         #[arg(long = "for", value_name = "TIME", value_parser = parse_pause)]
