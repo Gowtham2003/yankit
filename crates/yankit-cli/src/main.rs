@@ -1101,7 +1101,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                     };
                     println!("image text  {} read, {} waiting{why}, {} failed", o.read, o.waiting, o.failed);
                 }
-                println!("yankitd       {}", s.version);
+                println!("yankitd     {}", s.version);
             }
         }
         Cmd::Watch => {
