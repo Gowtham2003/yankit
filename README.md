@@ -17,6 +17,18 @@ and use it again, even among tens of thousands of entries.
 It is new, and not many people have used it yet. [Reports](https://github.com/Gowtham2003/yankit/issues) of what does
 not work are welcome. What is in each version: [CHANGELOG.md](CHANGELOG.md).
 
+## Why yankit?
+
+The main inspiration is Klipper, Plasma's own clipboard history. I used it for almost 7 years, from KDE Plasma 5 to 6,
+and it is a great, simple clipboard manager. In time, I needed more than that at work:
+
+- **Finding older copies:** I had to hover from one page of entries to the next until I found mine. Search also got slow
+  on my work computer, with Plasma 5.
+- **Filtering by kind,** such as only links, code or images.
+- **Scripts, and a safe way to handle secrets.**
+
+yankit is my attempt to add these. If you need none of them, Klipper is still a good choice.
+
 ## Does it work on my desktop?
 
 | Desktop | |
