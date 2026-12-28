@@ -1,5 +1,10 @@
 # Changes
 
+## 0.1.1
+
+- The shortcuts still work after yankit has moved to another folder, as when a package replaces what `install.sh`
+  installed. Until now they did nothing.
+
 ## 0.1.0
 
 The first release: a clipboard history for Wayland, made for KDE Plasma 6 and usable with 5.27.

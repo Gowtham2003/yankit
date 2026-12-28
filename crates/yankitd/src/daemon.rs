@@ -1419,6 +1419,10 @@ impl Daemon {
 
     pub async fn run_keys(self: Arc<Self>) {
         let mut events = self.subscribe();
+        {
+            let _one = self.keys_lock.lock().await;
+            crate::shortcut::repair().await;
+        }
         loop {
             {
                 let _one = self.keys_lock.lock().await;

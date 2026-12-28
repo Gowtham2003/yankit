@@ -14,8 +14,8 @@ type Actions = Arc<Mutex<BTreeMap<[String; 2], Keys>>>;
 
 const V: i32 = 268435542;
 
-/// The second: actions whose keys KDE listens for.
-struct Kde(Actions, Mutex<std::collections::BTreeSet<[String; 2]>>);
+/// The second: actions whose keys KDE listens for. The third: what was unregistered.
+struct Kde(Actions, Mutex<std::collections::BTreeSet<[String; 2]>>, Arc<Mutex<Vec<String>>>);
 
 fn id(action: &[String]) -> [String; 2] {
     [action[0].clone(), action[1].clone()]
@@ -53,6 +53,7 @@ impl Kde {
     }
     #[zbus(name = "unregister")]
     fn unregister(&self, component: String, action: String) -> bool {
+        self.2.lock().unwrap().push(component.clone());
         self.0.lock().unwrap().remove(&[component, action]).is_some()
     }
     #[zbus(name = "globalShortcutsByKey")]
@@ -86,7 +87,7 @@ async fn keys_are_taken_only_on_request_and_given_back() {
     let actions: Actions = Arc::new(Mutex::new(BTreeMap::from([(klipper.clone(), vec![other.clone(), v.clone()])])));
     let _kde = zbus::connection::Builder::address(addr.as_str())
         .unwrap()
-        .serve_at("/kglobalaccel", Kde(Arc::clone(&actions), Default::default()))
+        .serve_at("/kglobalaccel", Kde(Arc::clone(&actions), Default::default(), Default::default()))
         .unwrap()
         .name("org.kde.kglobalaccel")
         .unwrap()
@@ -146,7 +147,7 @@ async fn entries_can_have_keys() {
     let actions: Actions = Arc::new(Mutex::new(BTreeMap::from([(klipper.clone(), vec![v.clone()])])));
     let _kde = zbus::connection::Builder::address(addr.as_str())
         .unwrap()
-        .serve_at("/kglobalaccel", Kde(Arc::clone(&actions), Default::default()))
+        .serve_at("/kglobalaccel", Kde(Arc::clone(&actions), Default::default(), Default::default()))
         .unwrap()
         .name("org.kde.kglobalaccel")
         .unwrap()
@@ -214,4 +215,46 @@ async fn entries_can_have_keys() {
     drop(daemon);
     let (_daemon, _) = common::yankitd(&addr, dir.path()).await; // too late to undo
     wait("freed after a restart", &|| files().is_empty() && known() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_still_work_after_yankit_has_moved() {
+    let Some((_bus, addr)) = common::bus() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("home/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let (popup, entry) = ("com.gowthamg.yankit.desktop", "com.gowthamg.yankit.key-ab.desktop");
+    let old = |args: &str| format!("[Desktop Entry]\nName=mine\nExec=\"/gone/bin/yankit\" {args}\nIcon=edit-paste\n");
+    let present = "[Desktop Entry]\nExec=/bin/sh toggle\n"; // someone's own, and it exists
+    std::fs::write(apps.join(popup), old("toggle")).unwrap();
+    std::fs::write(apps.join(entry), old("shortcut --press ab")).unwrap();
+    std::fs::write(apps.join("com.gowthamg.yankit.key-cd.desktop"), present).unwrap();
+    std::fs::write(apps.join("other.desktop"), old("x")).unwrap();
+
+    let id = |file: &str| [file.to_owned(), "_launch".to_owned()];
+    let (v, b) = (vec![(vec![V, 0, 0, 0],)], vec![(vec![V + 1, 0, 0, 0],)]);
+    let actions: Actions = Arc::new(Mutex::new(BTreeMap::from([(id(popup), v.clone()), (id(entry), b.clone())])));
+    let forgotten = Arc::new(Mutex::new(Vec::new()));
+    let listens = std::collections::BTreeSet::from([id(popup), id(entry)]);
+    let _kde = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .serve_at("/kglobalaccel", Kde(Arc::clone(&actions), Mutex::new(listens), Arc::clone(&forgotten)))
+        .unwrap()
+        .name("org.kde.kglobalaccel")
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let (_daemon, socket) = common::yankitd(&addr, dir.path()).await;
+    let read = |f: &str| std::fs::read_to_string(apps.join(f)).unwrap();
+    common::eventually("the files are corrected", async || !read(popup).contains("/gone/") && !read(entry).contains("/gone/")).await;
+    assert!(read(popup).contains("Name=mine\n") && read(popup).contains(" toggle\nIcon="), "{}", read(popup));
+    assert!(read(entry).contains(" shortcut --press ab\n"), "{}", read(entry));
+    assert_eq!(read("com.gowthamg.yankit.key-cd.desktop"), present);
+    assert!(read("other.desktop").contains("/gone/"));
+    let get = || Client::connect_to(&socket).unwrap().call::<ShortcutResult>(method::SHORTCUT_GET, json!({})).unwrap();
+    // KDE only looks at the file again if the action is new to it.
+    common::eventually("the keys are set anew", async || forgotten.lock().unwrap().len() == 2).await;
+    common::eventually("the keys are back", async || *actions.lock().unwrap() == BTreeMap::from([(id(popup), v.clone()), (id(entry), b.clone())])).await;
+    assert_eq!(get().keys, ["Meta+V"]);
 }

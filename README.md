@@ -53,7 +53,7 @@ makepkg -si
 Download the package for your release from [Releases](https://github.com/Gowtham2003/yankit/releases) (x86-64), then:
 
 ```sh
-sudo apt install ./yankit_0.1.0+debian13_amd64.deb   # the name of your file, with ./ before it
+sudo apt install ./yankit_0.1.1+debian13_amd64.deb   # the name of your file, with ./ before it
 ```
 
 Do not use `dpkg -i`: it does not install the libraries that yankit needs. If you did, `sudo apt install -f` repairs it.
@@ -104,6 +104,11 @@ If you used Klipper, `yankit import-klipper` takes over its history.
 If something does not work, `journalctl --user -u yankitd` shows what yankit has to say about it.
 
 ## More to see
+
+Previews, a search that forgives typos, and a template pasted into a mail (pasting needs Plasma 6.8, and is off until you
+turn it on):
+
+![Recording: the popup shows a picture and code, finds a note despite a typo, and fills in a template](docs/images/demo.webp)
 
 The manager (`yankit manager`) edits, tags, compares and cleans up many entries at once:
 

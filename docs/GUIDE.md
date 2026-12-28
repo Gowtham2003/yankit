@@ -12,6 +12,7 @@ Everything yankit can do, in detail. What it is and how to install it: [README](
   - [Locked entries](#locked-entries)
   - [Export and import](#export-and-import)
   - [Coming from Klipper](#coming-from-klipper)
+  - [From `install.sh` to a package](#from-installsh-to-a-package)
 - [Configuration](#configuration)
   - [Highlights and sync](#highlights-and-sync)
   - [Actions](#actions)
@@ -293,6 +294,29 @@ Entries you had in yankit are never removed for them.
 Klipper also keeps clipboard history and re-offers the clipboard. yankit handles Klipper's
 re-offers, but running only one of them avoids duplicate work. To use yankit alone, remove
 the Clipboard widget from the system tray.
+
+### From `install.sh` to a package
+
+What `./install.sh` put in your home folder comes before the package. So install the package, then remove the copy;
+your history and settings stay:
+
+```sh
+systemctl --user disable --now yankitd
+rm ~/.local/bin/yankit ~/.local/bin/yankitd ~/.local/bin/yankit-ui
+rm -f ~/.config/systemd/user/yankitd.service
+systemctl --user daemon-reload
+systemctl --user enable --now yankitd
+```
+
+yankit then lets your shortcuts run the new program, which takes a few seconds. Version 0.1.0 does not do that yet, and
+the keys do nothing. There, set them again:
+
+```sh
+rm -f ~/.local/share/applications/com.gowthamg.yankit.desktop
+kbuildsycoca6
+yankit shortcut --clear
+yankit shortcut Meta+V      # your key; also set the keys of single entries again
+```
 
 ## Configuration
 

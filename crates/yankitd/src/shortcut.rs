@@ -114,6 +114,8 @@ const OURS: [&str; 4] = [DESKTOP_FILE, LAUNCH, "yankit", "yankit"];
 /// slot, as KDE's own settings do it for commands.
 const ENTRY_PREFIX: &str = "com.gowthamg.yankit.key-";
 
+const ENTRY_NAME: &str = "yankit: paste an entry";
+
 fn entry_file(slot: &str) -> String {
     format!("{ENTRY_PREFIX}{slot}.desktop")
 }
@@ -215,7 +217,7 @@ impl EntryKeys {
             save(before.as_ref())?; // so that what follows is cleaned up in any case
             install_entry_file(slot).await
         };
-        let ours = [&file, LAUNCH, "yankit: paste an entry", "yankit: paste an entry"];
+        let ours = [&file, LAUNCH, ENTRY_NAME, ENTRY_NAME];
         match kde.assign(&ours, key, replace, entries, &others, before.clone(), install, &save).await {
             Ok(lost) => Ok((keys::format(key), lost)),
             Err(e) => {
@@ -256,6 +258,26 @@ impl EntryKeys {
 }
 
 impl Kde<'_> {
+    /// Let KDE run one of yankit's actions with these keys.
+    async fn listen(&self, ours: &[&str; 4], keys: &Keys) -> Result<(), RpcError> {
+        // KDE ignores a key it cannot give, without an error, and so it
+        // does until it has noticed a new desktop file.
+        for _ in 0..20 {
+            self.0.do_register(ours).await.map_err(failed)?;
+            self.0.set_foreign_shortcut_keys(ours, keys).await.map_err(failed)?;
+            // Without this, KDE only listens for it from the next login on.
+            self.0.set_shortcut_keys(ours, keys, SET_PRESENT | NO_AUTOLOADING).await.map_err(failed)?;
+            let set = self.keys(ours).await?;
+            if keys.iter().all(|k| set.contains(k)) {
+                return Ok(());
+            }
+            self.0.unregister(ours[0], ours[1]).await.map_err(failed)?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let names: Vec<_> = keys.iter().filter_map(|k| Some(keys::format(*k.0.first()?))).collect();
+        Err(failed(format!("{} was not accepted", names.join(", "))))
+    }
+
     /// Give `key` to one of yankit's actions. `save` remembers whom it was
     /// taken from. Returns the slots of entries that had it.
     #[allow(clippy::too_many_arguments)]
@@ -302,21 +324,7 @@ impl Kde<'_> {
             for id in &owners {
                 self.change(id, key, false).await?;
             }
-            // KDE ignores a key it cannot give, without an error, and so it
-            // does until it has noticed a new desktop file.
-            for _ in 0..20 {
-                self.0.do_register(ours).await.map_err(failed)?;
-                let keys = vec![sequence(key)];
-                self.0.set_foreign_shortcut_keys(ours, &keys).await.map_err(failed)?;
-                // Without this, KDE only listens for it from the next login on.
-                self.0.set_shortcut_keys(ours, &keys, SET_PRESENT | NO_AUTOLOADING).await.map_err(failed)?;
-                if self.keys(ours).await?.iter().any(|k| is(k, key)) {
-                    return Ok(());
-                }
-                self.0.unregister(ours[0], ours[1]).await.map_err(failed)?;
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            Err(failed(format!("{} was not accepted", keys::format(key))))
+            self.listen(ours, &vec![sequence(key)]).await
         };
         if let Err(e) = done.await {
             self.give_back(&Taken { key, from: owners }).await;
@@ -368,7 +376,7 @@ async fn install_file(name: &str, text: String) -> Result<(), RpcError> {
 
 async fn install_entry_file(slot: &str) -> Result<(), RpcError> {
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=yankit: paste an entry\nExec={} shortcut --press {slot}\nIcon=edit-paste\n\
+        "[Desktop Entry]\nType=Application\nName={ENTRY_NAME}\nExec={} shortcut --press {slot}\nIcon=edit-paste\n\
          NoDisplay=true\nStartupNotify=false\nX-KDE-GlobalAccel-CommandShortcut=true\n",
         exec()
     );
@@ -381,9 +389,65 @@ async fn refresh_kde() {
     let _ = tokio::time::timeout(Duration::from_secs(20), refresh).await;
 }
 
+/// The desktop file with the present path, if its program is gone.
+fn repaired(text: &str) -> Option<String> {
+    let line = text.lines().find(|l| l.starts_with("Exec="))?;
+    let command = &line["Exec=".len()..];
+    let (program, args) = match command.strip_prefix('"') {
+        Some(c) => c.split_once('"')?,
+        None => command.split_at(command.find(' ').unwrap_or(command.len())),
+    };
+    let gone = Path::new(program).is_absolute() && !Path::new(program).exists();
+    gone.then(|| text.replacen(line, &format!("Exec={}{args}", exec()), 1))
+}
+
+/// Correct this user's desktop files if `yankit` has moved, as when a package
+/// replaces what `install.sh` installed. Returns their names.
+fn repair_files() -> Vec<String> {
+    let files = applications().ok().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+    let ours = files.filter(|f| f.file_name().to_str().is_some_and(|n| n == DESKTOP_FILE || slot_of(n).is_some()));
+    ours.filter_map(|f| {
+        let text = repaired(&std::fs::read_to_string(f.path()).ok()?)?;
+        std::fs::write(f.path(), text).inspect_err(|e| tracing::warn!("{}: {e}", f.path().display())).ok()?;
+        f.file_name().into_string().ok()
+    })
+    .collect()
+}
+
+/// Keep the keys working after `yankit` has moved. KDE remembers what to run,
+/// so correcting the files is not enough.
+pub async fn repair() {
+    let files = repair_files();
+    if files.is_empty() {
+        return;
+    }
+    refresh_kde().await;
+    let Some(kde) = Kde::connect().await else { return };
+    for file in files {
+        let ours = if file == DESKTOP_FILE { OURS } else { [&file, LAUNCH, ENTRY_NAME, ENTRY_NAME] };
+        let renew = async {
+            let keys = kde.keys(&ours).await?;
+            if !keys.is_empty() {
+                kde.0.unregister(ours[0], ours[1]).await.map_err(failed)?;
+                // At once, KDE would still run the old one, without an error.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                kde.listen(&ours, &keys).await?;
+            }
+            Ok::<_, RpcError>(())
+        };
+        match renew.await {
+            Ok(()) => tracing::info!(file, "yankit has moved; its shortcut now runs the new one"),
+            Err(e) => tracing::warn!("yankit has moved, and its shortcut must be set again ({file}): {e}"),
+        }
+    }
+}
+
 /// KDE finds out what to run from the installed desktop file. Add one for
 /// this user if there is none.
 async fn install_desktop_file() -> Result<(), RpcError> {
+    if !repair_files().is_empty() {
+        refresh_kde().await;
+    }
     let system = std::env::var("XDG_DATA_DIRS").ok().filter(|v| !v.is_empty());
     let system = system.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
     let mut dirs = std::iter::once(applications()?).chain(system.split(':').map(|d| Path::new(d).join("applications")));
