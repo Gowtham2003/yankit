@@ -7,6 +7,7 @@
 
 mod active;
 mod crypt;
+mod hidden;
 pub mod near;
 mod pattern;
 mod trash;
@@ -14,6 +15,7 @@ mod vault;
 
 pub use active::Active;
 pub use crypt::{Key, random_id};
+pub use hidden::is_hidden_id;
 pub use vault::{Cost, SEALED, Vault};
 
 use std::cell::RefCell;
@@ -30,8 +32,8 @@ pub const INLINE_LIMIT: usize = 64 * 1024;
 /// At most this much text is indexed for search per entry.
 pub const SEARCH_TEXT_LIMIT: usize = 64 * 1024;
 
-/// Stays 1 until the first release: `schema.sql` is changed in place.
-const SCHEMA_VERSION: i64 = 1;
+/// 1: yankit 0.1. 2: hidden groups.
+const SCHEMA_VERSION: i64 = 2;
 
 /// Entries that limits and `clear` may delete: not pinned or locked, and without a key, a note
 /// or tags from the user. Tags from capture hooks (`auto`) do not protect an entry, or
@@ -198,6 +200,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         snippet: None,
         similar: false,
         locked: row.get(13)?,
+        hidden: false,
     })
 }
 
@@ -271,8 +274,30 @@ impl Store {
         match self.conn.pragma_query_value(None, "user_version", |r| r.get(0))? {
             0 => Ok(self.conn.execute_batch(include_str!("schema.sql"))?),
             SCHEMA_VERSION => Ok(()),
+            1 => {
+                self.backup(1)?; // yankit 0.1 cannot open the new one
+                Ok(self.conn.execute_batch(include_str!("upgrade-2.sql"))?)
+            }
             other => Err(Error::OtherSchema(other)),
         }
+    }
+
+    /// Copy the database to `yankit.db.v<version>-backup` next to it, once.
+    fn backup(&self, version: i64) -> Result<()> {
+        let Some(db) = self.conn.path().filter(|p| !p.is_empty()) else { return Ok(()) };
+        let target = PathBuf::from(format!("{db}.v{version}-backup"));
+        if target.exists() {
+            return Ok(());
+        }
+        let tmp = PathBuf::from(format!("{db}.v{version}-backup.tmp"));
+        match std::fs::remove_file(&tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        self.conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
+        active::sync(&tmp)?;
+        std::fs::rename(&tmp, &target)?;
+        Ok(())
     }
 
     // ------------------------------------------------------------ writes

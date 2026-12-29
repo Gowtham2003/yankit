@@ -200,7 +200,7 @@ impl Store {
         if sound != "ok" {
             return Err(differs(&sound));
         }
-        for table in ["entries", "entry_tags", "entry_notes", "entry_image_text", "entry_codes", "entry_keys", "entries_fts_content", "entry_locks", "vault"] {
+        for table in ["entries", "entry_tags", "entry_notes", "entry_image_text", "entry_codes", "entry_keys", "entries_fts_content", "entry_locks", "vault", "hidden_groups", "hidden_entries"] {
             if digest(&self.conn, table)? != digest(&other.conn, table)? {
                 return Err(differs(table));
             }

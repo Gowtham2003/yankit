@@ -12,6 +12,7 @@
 use argon2::{Algorithm, Argon2, Params, Version};
 use yankit_proto::EntrySummary;
 use rusqlite::{OptionalExtension, params};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -42,7 +43,7 @@ pub struct Vault {
     salt: Vec<u8>,
     cost: Cost,
     key: Vec<u8>,
-    key_check: String,
+    pub(crate) key_check: String,
 }
 
 const KEY_NAME: &str = "vault key";
@@ -102,9 +103,10 @@ struct Package {
     formats: Vec<(String, usize)>,
 }
 
-type Reps = Vec<(String, Vec<u8>)>;
+pub(crate) type Reps = Vec<(String, Vec<u8>)>;
 
-fn pack(p: &Package, reps: &Reps) -> Zeroizing<Vec<u8>> {
+/// A package of `p` and the data, filled up to a multiple of [`PAD`].
+pub(crate) fn pack<T: Serialize>(p: &T, reps: &[(String, Vec<u8>)]) -> Zeroizing<Vec<u8>> {
     let head = Zeroizing::new(serde_json::to_vec(p).expect("plain data"));
     let len = 4 + head.len() + reps.iter().map(|r| r.1.len()).sum::<usize>();
     // Exactly as large as needed: growing would leave copies in memory.
@@ -116,17 +118,28 @@ fn pack(p: &Package, reps: &Reps) -> Zeroizing<Vec<u8>> {
     out
 }
 
-fn unpack(data: &[u8]) -> Option<(Package, Reps)> {
+/// `lens` tells the formats and their lengths.
+pub(crate) fn unpack<T: DeserializeOwned>(data: &[u8], lens: impl Fn(&T) -> Vec<(String, usize)>) -> Option<(T, Reps)> {
     let (len, rest) = data.split_first_chunk::<4>()?;
     let (head, mut rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
-    let p: Package = serde_json::from_slice(head).ok()?;
+    let p: T = serde_json::from_slice(head).ok()?;
     let mut reps = Vec::new();
-    for (mime, len) in &p.formats {
-        let (data, more) = rest.split_at_checked(*len)?;
-        reps.push((mime.clone(), data.to_vec()));
+    for (mime, len) in lens(&p) {
+        let (data, more) = rest.split_at_checked(len)?;
+        reps.push((mime, data.to_vec()));
         rest = more;
     }
     Some((p, reps))
+}
+
+fn open_package(key: &Key, hash: &[u8], sealed: &[u8]) -> Option<(Package, Reps)> {
+    let plain = Zeroizing::new(key.open(&seal_name(hash), sealed).ok()?);
+    unpack(&plain, |p: &Package| p.formats.clone())
+}
+
+/// The formats in the package of a locked entry with this hash.
+pub(crate) fn open_sealed(key: &Key, hash: &[u8], sealed: &[u8]) -> Result<Reps> {
+    Ok(open_package(key, hash, sealed).ok_or_else(|| Error::Damaged("a locked entry is damaged".into()))?.1)
 }
 
 /// The package belongs to this entry and no other.
@@ -149,6 +162,9 @@ impl Store {
             self.expire(std::time::Duration::ZERO); // undo would bring back entries of the old one
             if self.locked_count()? > 0 {
                 return Err(Error::Vault("there are locked entries, which need the present password".into()));
+            }
+            if self.has_hidden()? {
+                return Err(Error::Vault("the present password is still needed; change it instead".into()));
             }
         }
         self.conn.execute(
@@ -203,7 +219,7 @@ impl Store {
         let hash = crypt::random::<32>()?;
         let plain = pack(&p, &reps);
         let sealed = key.seal(&seal_name(&hash), &plain)?;
-        if Zeroizing::new(key.open(&seal_name(&hash), &sealed)?) != plain || unpack(&plain).is_none_or(|(_, r)| r != reps) {
+        if Zeroizing::new(key.open(&seal_name(&hash), &sealed)?) != plain || unpack(&plain, |p: &Package| p.formats.clone()).is_none_or(|(_, r)| r != reps) {
             return Err(Error::Vault("the entry could not be encrypted; it was not changed".into()));
         }
         let old_blobs = self.blobs_of(id)?;
@@ -244,8 +260,7 @@ impl Store {
         let hash: Vec<u8> = self.conn.query_row("SELECT hash FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
         let damaged = || Error::Damaged(format!("the locked entry {id} is damaged"));
         let sealed = self.load(id, SEALED)?.ok_or_else(damaged)?;
-        let plain = Zeroizing::new(key.open(&seal_name(&hash), &sealed).map_err(|_| damaged())?);
-        unpack(&plain).ok_or_else(damaged).map(Some)
+        open_package(key, &hash, &sealed).ok_or_else(damaged).map(Some)
     }
 
     /// The formats of a locked entry. `None` if there is none with this id.
@@ -299,7 +314,7 @@ impl Store {
         self.summary(id)
     }
 
-    fn blobs_of(&self, id: i64) -> Result<Vec<String>> {
+    pub(crate) fn blobs_of(&self, id: i64) -> Result<Vec<String>> {
         let mut q = self.conn.prepare("SELECT blob_hash FROM representations WHERE entry_id = ?1 AND blob_hash IS NOT NULL")?;
         Ok(q.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
@@ -307,7 +322,7 @@ impl Store {
     /// Deleted rows stay readable in free parts of the database, in the write-
     /// ahead log and (`index`) in the search index, which holds whole texts in
     /// pieces. Write all of it anew.
-    fn scrub(&self, index: bool) -> Result<()> {
+    pub(crate) fn scrub(&self, index: bool) -> Result<()> {
         if index {
             self.conn.execute_batch("INSERT INTO entries_fts (entries_fts) VALUES ('optimize')")?;
         }
@@ -319,4 +334,4 @@ impl Store {
 
 #[cfg(test)]
 #[path = "vault_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -4,6 +4,7 @@ pub mod actions;
 pub mod config;
 pub mod daemon;
 mod encryption;
+mod hidden;
 pub mod host;
 mod html;
 pub mod import;

@@ -27,6 +27,7 @@ Rectangle {
     readonly property var parsedColor: kind === "color" && item ? Theme.parseColor(item.preview) : null
     readonly property bool isColor: parsedColor !== null
     readonly property bool locked: kind === "locked"
+    readonly property bool hiddenEntry: item !== null && item.hiddenEntry // in a hidden group: only read, copied, moved and deleted
     readonly property bool hasText: item !== null && kind !== "image" && !locked
     // Of a locked entry, while it is shown.
     property string revealed: ""
@@ -80,7 +81,7 @@ Rectangle {
     readonly property bool showRich: richText !== "" && (!plain || !hasPlain) && !editing
 
     // A template: shown filled in, and using it may ask questions first.
-    readonly property bool isTemplate: hasText && (" " + item.tagText + " ").indexOf(" #template ") >= 0
+    readonly property bool isTemplate: item !== null && hasText && !hiddenEntry && (" " + item.tagText + " ").indexOf(" #template ") >= 0
     readonly property bool showTemplate: isTemplate && (filling || !editing) && !showQr
     readonly property string templateKey: isTemplate && visible ? shownId + " " + fullText : ""
     onTemplateKeyChanged: if (templateKey !== "" && !filling) templateView.load()
@@ -125,7 +126,7 @@ Rectangle {
     }
 
     function startEdit() {
-        if (!hasText || editing)
+        if (!hasText || hiddenEntry || editing)
             return;
         errorText = "";
         editing = true;
@@ -149,7 +150,7 @@ Rectangle {
     }
 
     function startNote() {
-        if (editing || !item)
+        if (editing || !item || hiddenEntry)
             return;
         errorText = "";
         noting = true;
@@ -413,6 +414,7 @@ Rectangle {
                             TonalButton {
                                 height: 28
                                 text: "Copy"
+                                visible: !pane.hiddenEntry // it would make a visible entry
                                 onClicked: pane.copyImageText(code.modelData)
                             }
                         }
@@ -458,6 +460,7 @@ Rectangle {
                 anchors.right: parent.right
                 height: 28
                 text: "Copy text"
+                visible: !pane.hiddenEntry
                 onClicked: pane.copyImageText(pane.imageText)
             }
             Flickable {
@@ -684,7 +687,7 @@ Rectangle {
             visible: !pane.editing
             TonalButton {
                 text: "Edit"
-                visible: pane.hasText
+                visible: pane.hasText && !pane.hiddenEntry
                 onClicked: pane.startEdit()
             }
             TonalButton {
@@ -699,11 +702,12 @@ Rectangle {
             }
             TonalButton {
                 text: "Unlock…"
-                visible: pane.locked
+                visible: pane.locked && !pane.hiddenEntry
                 onClicked: pane.lockRequested()
             }
             TonalButton {
                 text: "Note"
+                visible: !pane.hiddenEntry
                 onClicked: pane.startNote()
             }
             TonalButton {
@@ -725,7 +729,7 @@ Rectangle {
             visible: !pane.editing
             TonalButton {
                 text: "Shortcut"
-                visible: pane.offersKey
+                visible: pane.offersKey && !pane.hiddenEntry
                 onClicked: pane.keyRequested()
             }
             TonalButton {
@@ -735,6 +739,7 @@ Rectangle {
             }
             TonalButton {
                 text: pane.item && pane.item.pinned ? "Unpin" : "Pin"
+                visible: !pane.hiddenEntry
                 onClicked: pane.pinRequested()
             }
             TonalButton {

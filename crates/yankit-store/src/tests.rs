@@ -316,7 +316,7 @@ fn a_database_of_another_version_is_left_alone() {
     assert!(matches!(e, Error::OtherSchema(4)), "{e}");
     let c = Connection::open(d.path().join("yankit.db")).unwrap();
     assert_eq!(c.query_row("SELECT preview FROM entries", [], |r| r.get::<_, String>(0)).unwrap(), "kept");
-    c.execute_batch("PRAGMA user_version = 1;").unwrap();
+    c.execute_batch("PRAGMA user_version = 2;").unwrap();
     drop(c);
     assert_eq!(list(&Store::open(d.path()).unwrap(), None), ["kept"]);
 }
@@ -522,12 +522,12 @@ fn deleting_can_be_undone() {
     let before = (s.summary(a).unwrap(), s.summary(b).unwrap());
     let files = |s: &Store| (s.blob_names().unwrap().len(), dir_size(&d.path().join("blobs")));
 
-    assert_eq!(s.undelete().unwrap(), None);
+    assert_eq!(s.undelete(false).unwrap(), None);
     assert_eq!(s.trash(&[a, b, 99]).unwrap(), (vec![a, b], true));
     assert!(s.trash(&[99]).unwrap() == (vec![], false), "nothing to undo");
     assert_eq!(list(&s, None), ["Image"]);
     s.delete(&[c]).unwrap(); // the file is still there for b
-    assert_eq!(s.undelete().unwrap(), Some(vec![a, b]));
+    assert_eq!(s.undelete(false).unwrap(), Some(vec![a, b]));
     assert_eq!((s.summary(a).unwrap(), s.summary(b).unwrap()), before);
     assert_eq!(s.load(b, "image/png").unwrap().unwrap(), big);
     assert_eq!(list(&s, Some("words")), ["Image", "alpha words"]);
@@ -538,10 +538,10 @@ fn deleting_can_be_undone() {
     s.trash(&[b]).unwrap();
     let new = s.insert(text_entry("new"), 9).unwrap().summary().id;
     let again = s.insert(image(1), 10).unwrap().summary().id;
-    assert_eq!(s.undelete().unwrap(), Some(vec![again]), "it was copied again: no second one");
+    assert_eq!(s.undelete(false).unwrap(), Some(vec![again]), "it was copied again: no second one");
     let e = s.summary(again).unwrap().unwrap();
     assert!(e.pinned && e.tags == ["work"] && e.note.as_deref() == Some("a note"), "{e:?}");
-    let back = s.undelete().unwrap().unwrap()[0];
+    let back = s.undelete(false).unwrap().unwrap()[0];
     assert_ne!(back, new);
     assert_eq!(list(&s, Some("alpha")), ["alpha words"]);
 
@@ -550,7 +550,7 @@ fn deleting_can_be_undone() {
     assert!(s.expire(Duration::from_secs(60)).is_some_and(|t| t.as_secs() >= 58));
     assert!(files(&s).1 > 0);
     assert_eq!(s.expire(Duration::ZERO), None);
-    assert_eq!((s.undelete().unwrap(), files(&s)), (None, (0, 0)));
+    assert_eq!((s.undelete(false).unwrap(), files(&s)), (None, (0, 0)));
     assert_eq!(s.trash_up_to(&[new], 10).unwrap(), (vec![new], false));
     let id = s.insert(image(1), 20).unwrap().summary().id;
     s.trash(&[id]).unwrap();
@@ -593,7 +593,7 @@ fn keys_of_entries() {
     // Its slot stays while the deletion can be undone.
     s.trash(&[a]).unwrap();
     assert_eq!((s.keyed().unwrap().len(), s.slots().unwrap()), (0, vec!["s1".to_owned()]));
-    s.undelete().unwrap();
+    s.undelete(false).unwrap();
     assert_eq!(s.keyed().unwrap()[0].1.id, a);
     let c = s.insert(text_entry("gamma"), 3).unwrap().summary().id;
     s.move_key(a, c).unwrap();

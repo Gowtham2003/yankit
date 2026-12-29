@@ -309,7 +309,7 @@ Window {
 
     function pinSelection(pinned) {
         const ids = selectedIds();
-        if (ids.length === 0)
+        if (ids.length === 0 || isHidden())
             return;
         const n = ids.length === 1 ? "1 entry" : ids.length + " entries";
         report(clips.setPinnedIds(JSON.stringify(ids), pinned), (pinned ? "Pinned " : "Unpinned ") + n);
@@ -317,8 +317,8 @@ Window {
 
     // Tags of the selected entries (or else the current one).
     function openTags() {
-        const ids = selectedCount > 0 ? selectedIds() : currentId !== null ? [currentId] : [];
-        if (ids.length === 0)
+        const ids = chosenIds();
+        if (ids.length === 0 || isHidden())
             return;
         tagEditor.visible = true;
         tagEditor.open(ids);
@@ -353,7 +353,7 @@ Window {
     }
     function lockCurrent() {
         const e = list.currentItem;
-        if (e && !preview.editing)
+        if (e && !preview.editing && !isHidden())
             lockDialog.edit({ id: e.entryId, locked: e.kind === "locked", name: e.preview });
     }
 
@@ -363,7 +363,7 @@ Window {
             preview.useTemplate("copy"); // it shows its own errors
             return;
         }
-        const locked = clips.isLocked(row);
+        const locked = clips.isLocked(row) || inGroup;
         withPassword(row, r => report(clips.activate(r, false), locked ? "Copied to the clipboard, for 45 seconds" : "Copied to the clipboard"));
     }
 
@@ -406,7 +406,7 @@ Window {
             report(false);
     }
     function togglePinCurrent() {
-        if (list.currentIndex >= 0)
+        if (list.currentIndex >= 0 && !isHidden())
             clips.togglePin(list.currentIndex);
     }
 
@@ -428,7 +428,52 @@ Window {
         if (clips.tagFilter === tag)
             return;
         clips.tagFilter = tag;
+        clips.groupFilter = -1;
         reloadView();
+    }
+
+    // ------------------------------------------------------------ hidden groups
+    function setGroup(id) {
+        if (clips.groupFilter === id)
+            return;
+        clips.groupFilter = id;
+        clips.tagFilter = "";
+        reloadView();
+    }
+    function toggleGroups() {
+        if (tagBar.open) {
+            clips.transfer("locks.close", "{}");
+            return;
+        }
+        lockDialog.need(() => {
+            list.forceActiveFocus();
+            tagBar.refresh();
+            if (tagBar.groups.length === 0)
+                report(true, "There are no hidden groups yet. Select entries and choose Hide… to make one.");
+        }, "Hidden groups");
+    }
+    // The selected entries, or else the current one
+    function chosenIds() {
+        return selectedCount > 0 ? selectedIds() : currentId !== null ? [currentId] : [];
+    }
+    function moveToGroup() {
+        const ids = chosenIds();
+        if (ids.length > 0)
+            lockDialog.need(() => groupDialog.move(ids), "Hidden groups");
+    }
+    function moveBack() {
+        const ids = chosenIds();
+        if (ids.length > 0)
+            groupDialog.moveBack(ids);
+    }
+    // Says why, if the entries in view cannot be changed.
+    readonly property bool inGroup: clips.groupFilter >= 0
+    function isHidden() {
+        if (inGroup) {
+            statusText = "";
+            errorText = "Hidden entries can only be read, copied, moved and deleted. Move them back to the history to change them.";
+        }
+        return inGroup;
     }
     function setOrigin(value) {
         if (clips.originFilter === value)
@@ -480,8 +525,11 @@ Window {
         if (list.currentItem && list.currentItem.kind !== "files" && !locked)
             actionList = actionList.concat([{ id: "save", name: "Save as…" }]);
         actionList = actionList.concat([{ id: "lock", name: locked ? "Rename or unlock…" : "Lock…" }]);
-        if (actionList.length === 0 && clips.opError !== "")
-            report(false);
+        // What can be done with an entry of a hidden group
+        if (inGroup)
+            actionList = [{ id: "group", name: "Move to another group…" }, { id: "back", name: "Move back to the history" }];
+        else
+            actionList = actionList.concat([{ id: "group", name: "Hide in a group…" }]);
         menuOpen = true;
         actionMenu.open();
     }
@@ -496,6 +544,15 @@ Window {
         menuOpen = false;
         if (a.id === "lock") {
             lockCurrent();
+            return;
+        }
+        if (a.id === "group") {
+            moveToGroup();
+            return;
+        }
+        if (a.id === "back") {
+            moveBack();
+            list.forceActiveFocus();
             return;
         }
         if (a.id === "save") {
@@ -609,7 +666,7 @@ Window {
     }
 
     // ------------------------------------------------------------ shortcuts
-    readonly property bool modal: lockDialog.visible || keyDialog.visible || importDialog.visible || exportDialog.visible || clearDialog.visible || leaveDialog.visible || tagEditor.visible || settingsPage.modal
+    readonly property bool modal: lockDialog.visible || groupDialog.visible || keyDialog.visible || importDialog.visible || exportDialog.visible || clearDialog.visible || leaveDialog.visible || tagEditor.visible || settingsPage.modal
     readonly property bool onHistory: page === "history"
     readonly property bool listKeys: onHistory && !modal && !preview.editing && !search.activeFocus && !menuOpen && !whenMenu.visible && clips.connected
 
@@ -675,6 +732,16 @@ Window {
         sequence: "Ctrl+T"
         enabled: win.listKeys
         onActivated: win.openTags()
+    }
+    Shortcut {
+        sequence: "Ctrl+G"
+        enabled: win.onHistory && !win.modal && !preview.editing
+        onActivated: win.toggleGroups()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+G"
+        enabled: win.listKeys
+        onActivated: win.moveToGroup()
     }
     Shortcut {
         sequence: "Ctrl+Tab"
@@ -759,7 +826,7 @@ Window {
             id: searchBar
             anchors.top: parent.top
             anchors.left: parent.left
-            anchors.right: newButton.left
+            anchors.right: groupsButton.left
             anchors.margins: Theme.margin
             anchors.rightMargin: 8
             height: Theme.toolbarHeight
@@ -860,6 +927,41 @@ Window {
                 text: win.clips.searchHint !== "" ? win.clips.searchHint : win.clips.connected ? win.count(win.clips.total) + (win.clips.total === 1 ? " entry" : " entries") + (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" || win.clips.whenFilter !== "" ? " match" : "") : ""
                 color: Theme.fgSurfaceVariant
                 font.pixelSize: 13
+            }
+        }
+
+        // Shows the hidden groups after the password, or closes them again.
+        Rectangle {
+            id: groupsButton
+            anchors.top: parent.top
+            anchors.right: newButton.left
+            anchors.margins: Theme.margin
+            anchors.rightMargin: 8
+            width: Theme.toolbarHeight
+            height: width
+            radius: Theme.pill(height)
+            visible: win.onHistory
+            color: tagBar.open ? Theme.selectedColor : Theme.glass ? Theme.toolColor : Theme.surfaceContainerHigh
+            border.width: Theme.frameWidth
+            border.color: groupsArea.containsMouse ? Theme.primary : Theme.frameColor
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                color: Theme.fgSurface
+                opacity: groupsArea.pressed ? 0.12 : (groupsArea.containsMouse ? 0.08 : 0)
+            }
+            ThemeIcon {
+                anchors.centerIn: parent
+                icon: "locked"
+                color: tagBar.open ? Theme.fgSelected : Theme.fgSurfaceVariant
+                size: Theme.plasma ? 16 : 20
+            }
+            MouseArea {
+                id: groupsArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: win.toggleGroups()
             }
         }
 
@@ -1062,7 +1164,11 @@ Window {
             anchors.left: chips.left
             anchors.right: parent.right
             anchors.rightMargin: Theme.margin
+            manage: true
             onPicked: tag => win.setTagFilter(tag)
+            onPickedGroup: id => win.setGroup(id)
+            onRenameRequested: id => groupDialog.rename(id)
+            onRemoveRequested: id => groupDialog.remove(id)
         }
 
         // ---------------------------------------------------------- main area
@@ -1169,33 +1275,48 @@ Window {
                         spacing: 6
                         TonalButton {
                             text: win.selectedCount > 1 ? "Copy as one" : "Copy"
+                            visible: win.selectedCount === 1 || !win.inGroup
                             color: Theme.surfaceContainerHighest
                             onClicked: win.copySelection()
                         }
                         TonalButton {
                             text: "Compare"
-                            visible: win.selectedCount === 2 && listCard.width > 580
+                            visible: win.selectedCount === 2 && !win.inGroup && listCard.width > 580
                             color: Theme.surfaceContainerHighest
                             onClicked: win.compareSelection()
                         }
                         TonalButton {
                             text: "Paste in order"
-                            visible: win.selectedCount > 1 && listCard.width > 700
+                            visible: win.selectedCount > 1 && !win.inGroup && listCard.width > 760
                             color: Theme.surfaceContainerHighest
                             onClicked: win.pasteInOrder()
                         }
                         TonalButton {
                             text: "Pin"
+                            visible: !win.inGroup
                             color: Theme.surfaceContainerHighest
                             onClicked: win.pinSelection(true)
                         }
                         TonalButton {
                             text: "Unpin"
+                            visible: !win.inGroup
                             color: Theme.surfaceContainerHighest
                             onClicked: win.pinSelection(false)
                         }
                         TonalButton {
+                            text: "Move back"
+                            visible: win.inGroup
+                            color: Theme.surfaceContainerHighest
+                            onClicked: win.moveBack()
+                        }
+                        TonalButton {
+                            text: win.inGroup ? "Other group…" : "Hide…"
+                            color: Theme.surfaceContainerHighest
+                            onClicked: win.moveToGroup()
+                        }
+                        TonalButton {
                             text: "Tag…"
+                            visible: !win.inGroup
                             color: Theme.surfaceContainerHighest
                             onClicked: win.openTags()
                         }
@@ -1354,7 +1475,7 @@ Window {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
-                        text: !win.clips.connected ? "yankitd is not running" : win.clips.locked ? "The history is locked" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" || win.clips.whenFilter !== "" ? "No matches" : "Nothing copied yet")
+                        text: !win.clips.connected ? "yankitd is not running" : win.clips.locked ? "The history is locked" : win.inGroup && search.text === "" && win.clips.kindFilter === "" ? "Nothing in this group" : (search.text !== "" || win.clips.kindFilter !== "" || win.clips.tagFilter !== "" || win.clips.originFilter !== "" || win.clips.whenFilter !== "" ? "No matches" : "Nothing copied yet")
                         color: Theme.fgSurface
                         font.pixelSize: 18
                         font.weight: Font.Medium
@@ -1363,7 +1484,7 @@ Window {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
-                        text: !win.clips.connected ? "Start it with “yankitd &” (or enable its systemd user service). This window reconnects automatically." : win.clips.locked ? win.clips.errorText + " You can also unlock it in Settings, under Privacy." : (search.text !== "" ? "Try fewer or shorter words." : "Copied text, links, images and files show up here.")
+                        text: !win.clips.connected ? "Start it with “yankitd &” (or enable its systemd user service). This window reconnects automatically." : win.clips.locked ? win.clips.errorText + " You can also unlock it in Settings, under Privacy." : (search.text !== "" ? "Try fewer or shorter words." : win.inGroup ? "Select entries of the history and choose Hide… to put them here." : "Copied text, links, images and files show up here.")
                         color: Theme.fgSurfaceVariant
                         font.pixelSize: 13
                         lineHeight: 1.15
@@ -1662,7 +1783,7 @@ Window {
         ConfirmDialog {
             id: exportDialog
             title: "Export the history"
-            text: "Saves all entries with their pins, tags and notes. The file is not encrypted: anyone who has it can read it."
+            text: "Saves all entries with their pins, tags and notes, but not locked or hidden ones. The file is not encrypted: anyone who has it can read it."
             confirmText: win.canReplace ? "Replace the file" : "Export"
             danger: win.canReplace
             onAccepted: win.startExport(win.canReplace)
@@ -1743,6 +1864,22 @@ Window {
             onFinished: what => {
                 if (what !== "")
                     win.report(true, what);
+                list.forceActiveFocus();
+            }
+        }
+
+        GroupDialog {
+            id: groupDialog
+            clips: win.clips
+            onFailed: message => {
+                win.statusText = "";
+                win.errorText = message;
+            }
+            onFinished: what => {
+                if (what !== "")
+                    win.report(true, what);
+                if (what !== "" && deletes && step === "remove")
+                    win.undoShown = true;
                 list.forceActiveFocus();
             }
         }

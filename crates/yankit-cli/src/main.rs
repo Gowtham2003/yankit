@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use yankit_proto::{
+    GroupInfo, GroupMoveParams, GroupNameParams, GroupRemoveParams, GroupsResult,
     LockParams, LockedContent, LocksOpenParams, LocksPasswordParams, LocksSetupParams, LocksSetupResult, LocksStatus, CompareLine, CompareParams, CompareResult, CompareRow, FileFormat, RowKind, SkipNextParams,
     JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, SequenceParams, SequenceStatus, EncryptionState, EncryptionStatus, RecoveryKey, UnlockParams,
     AddParams, AddRep, AddResult, NoteParams, ExportParams, ExportResult, ImportFileParams, FillParams, OcrState, OcrStatus, TemplateFields, UndoResult, PasteResult, RpcError, ShortcutResult, ShortcutSetParams, ShortcutGetParams, PressParams, PressResult,
@@ -59,6 +60,9 @@ enum Cmd {
         /// Only entries with this tag.
         #[arg(short, long)]
         tag: Option<String>,
+        /// Only this hidden group (needs the password).
+        #[arg(short, long, value_name = "NAME")]
+        group: Option<String>,
         #[command(flatten)]
         origin: OriginArgs,
         /// Copied or used then: today, yesterday, week, month, mon, 3h, 3d, 2026-12,
@@ -269,7 +273,26 @@ enum Cmd {
     Unlock {
         id: i64,
     },
-    /// The password for locked entries.
+    /// Move entries into a hidden group. It and they then appear nowhere without
+    /// your password for locked entries.
+    Hide {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+        /// Made if there is none with this name.
+        #[arg(short, long, value_name = "NAME")]
+        group: String,
+    },
+    /// Move entries of a hidden group back into the history.
+    Unhide {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
+    /// The hidden groups (needs the password). `yankit list --group NAME` shows one.
+    Groups {
+        #[command(subcommand)]
+        cmd: Option<GroupsCmd>,
+    },
+    /// The password for locked entries and hidden groups.
     Locks {
         #[command(subcommand)]
         cmd: Option<LocksCmd>,
@@ -454,6 +477,21 @@ enum EncryptionCmd {
         /// Ask for the recovery key instead.
         #[arg(long)]
         recovery: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum GroupsCmd {
+    /// List them and how many entries they have (the default).
+    List,
+    Add { name: String },
+    Rename { name: String, new: String },
+    /// Remove a group. Its entries go back to the history.
+    Remove {
+        name: String,
+        /// Delete its entries instead (`yankit undo` brings them back within a minute).
+        #[arg(long)]
+        delete: bool,
     },
 }
 
@@ -655,7 +693,8 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
     }
     let mut c = Client::connect()?;
     match cmd {
-        Cmd::List { query, regex, similar, limit, offset, kind, pinned, pins_first, tag, origin, when, json } => {
+        Cmd::List { query, regex, similar, limit, offset, kind, pinned, pins_first, tag, group, origin, when, json } => {
+            let group = group.map(|name| group_id(&mut c, &name)).transpose()?;
             let params = ListParams {
                 offset,
                 limit,
@@ -668,6 +707,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 origin: origin.origin(),
                 tag: tag.map(|t| yankit_proto::normalize_tag(&t).ok_or("not a valid tag")).transpose()?,
                 when,
+                group,
                 ..Default::default()
             };
             let res: ListResult = c.call(method::LIST, &params)?;
@@ -903,17 +943,53 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             println!("{}", e.id);
         }
         Cmd::Lock { id, name } => {
-            let s: LocksStatus = c.call(method::LOCKS_STATUS, json!({}))?;
-            if !s.password {
-                eprintln!("Choose a password for locked entries first. One password is for all of them.");
-                locks_password(&mut c, false)?;
-            }
+            need_password(&mut c)?;
             let e: EntrySummary = opened(&mut c, method::LOCK, LockParams { id, name })?;
             eprintln!("locked as {:?}; older backups may still have its content", e.preview);
         }
         Cmd::Unlock { id } => {
             let _: EntrySummary = opened(&mut c, method::UNLOCK, IdParams { id })?;
         }
+        Cmd::Hide { ids, group } => {
+            need_password(&mut c)?;
+            let all: GroupsResult = opened(&mut c, method::GROUPS, json!({}))?;
+            let g = match all.groups.into_iter().find(|g| same_name(&g.name, &group)) {
+                Some(g) => g,
+                None => c.call(method::GROUPS_ADD, GroupNameParams { id: None, name: group })?,
+            };
+            let n = ids.len();
+            let r: CountResult = c.call(method::GROUPS_MOVE, GroupMoveParams { ids, group: Some(g.id) })?;
+            eprintln!("{} of {n} hidden in {:?}; older backups may still have them", r.count, g.name);
+        }
+        Cmd::Unhide { ids } => {
+            let r: CountResult = opened(&mut c, method::GROUPS_MOVE, GroupMoveParams { ids, group: None })?;
+            eprintln!("moved {} back to the history", r.count);
+        }
+        Cmd::Groups { cmd } => match cmd.unwrap_or(GroupsCmd::List) {
+            GroupsCmd::List => {
+                let r: GroupsResult = opened(&mut c, method::GROUPS, json!({}))?;
+                for g in r.groups {
+                    println!("{}\t{}", g.name, g.count);
+                }
+            }
+            GroupsCmd::Add { name } => {
+                need_password(&mut c)?;
+                let _: GroupInfo = opened(&mut c, method::GROUPS_ADD, GroupNameParams { id: None, name })?;
+            }
+            GroupsCmd::Rename { name, new } => {
+                let id = group_id(&mut c, &name)?;
+                let _: GroupsResult = c.call(method::GROUPS_RENAME, GroupNameParams { id: Some(id), name: new })?;
+            }
+            GroupsCmd::Remove { name, delete } => {
+                let id = group_id(&mut c, &name)?;
+                let r: CountResult = c.call(method::GROUPS_REMOVE, GroupRemoveParams { id, delete })?;
+                match (delete, r.undo) {
+                    (false, _) => eprintln!("moved {} back to the history", r.count),
+                    (_, true) => eprintln!("deleted {} (`yankit undo` brings them back within a minute)", r.count),
+                    _ => eprintln!("deleted {}", r.count),
+                }
+            }
+        },
         Cmd::Locks { cmd } => {
             match cmd.unwrap_or(LocksCmd::Status) {
                 LocksCmd::Status => {}
@@ -1298,6 +1374,25 @@ fn credentials(recovery: bool) -> Result<LocksOpenParams> {
     })
 }
 
+/// Let the user choose the password, if there is none yet.
+fn need_password(c: &mut Client) -> Result<()> {
+    let s: LocksStatus = c.call(method::LOCKS_STATUS, json!({}))?;
+    if !s.password {
+        eprintln!("Choose a password first. It is for all locked entries and hidden groups.");
+        locks_password(c, false)?;
+    }
+    Ok(())
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn group_id(c: &mut Client, name: &str) -> Result<i64> {
+    let all: GroupsResult = opened(c, method::GROUPS, json!({}))?;
+    Ok(all.groups.iter().find(|g| same_name(&g.name, name)).ok_or_else(|| format!("there is no group {name:?} (see `yankit groups`)"))?.id)
+}
+
 /// Call, and ask for the password if it is needed.
 fn opened<T: serde::de::DeserializeOwned>(c: &mut Client, method: &str, params: impl serde::Serialize) -> Result<T> {
     let params = serde_json::to_value(params)?;
@@ -1306,7 +1401,7 @@ fn opened<T: serde::de::DeserializeOwned>(c: &mut Client, method: &str, params: 
             let _: LocksStatus = c.call(method::LOCKS_OPEN, credentials(false)?)?;
             Ok(c.call(method, &params)?)
         }
-        Err(ClientError::Rpc(e)) if e.code == RpcError::LOCKS_CLOSED => Err("this entry is locked; run `yankit locks open` first".into()),
+        Err(ClientError::Rpc(e)) if e.code == RpcError::LOCKS_CLOSED => Err("this needs your password; run `yankit locks open` first".into()),
         r => Ok(r?),
     }
 }
@@ -1326,7 +1421,7 @@ fn locks_password(c: &mut Client, recovery: bool) -> Result<()> {
     let r: LocksSetupResult = c.call(method::LOCKS_SETUP, LocksSetupParams { password: new, recovery: true })?;
     if let Some(key) = r.recovery_key {
         eprintln!("\nYour recovery key, in case you forget the password:\n\n    {key}\n");
-        eprintln!("It is not shown again. Without the password and this key, locked entries are lost.\n");
+        eprintln!("It is not shown again. Without the password and this key, locked entries and hidden groups are lost.\n");
     }
     Ok(())
 }

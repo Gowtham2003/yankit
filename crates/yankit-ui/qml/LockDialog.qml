@@ -8,6 +8,7 @@ ConfirmDialog {
     required property ClipModel clips
 
     property string step
+    property string passwordTitle
     property var next: null // called once locked entries can be used
     property var entry: null // {id, locked, name} to lock, rename or unlock
     property string pending: "" // the request that is running
@@ -20,9 +21,9 @@ ConfirmDialog {
     signal failed(string message)
 
     readonly property var steps: ({
-            setup: { title: "Choose a password for locked entries", text: "One password is for all of them. Their content is encrypted with it.", ok: "Choose", fields: [["Password", true], ["The same again", true]] },
-            recovery: { title: "Your recovery key", text: "It opens your locked entries if you forget the password. Keep it outside this computer: it is not shown again.", ok: "I have saved it", fields: [] },
-            password: { title: "Locked entry", text: "", ok: "Open", alt: "Forgot it…", fields: [["Password for locked entries", true]] },
+            setup: { title: "Choose a password", text: "It is for all locked entries and hidden groups, which are encrypted with it.", ok: "Choose", fields: [["Password", true], ["The same again", true]] },
+            recovery: { title: "Your recovery key", text: "It opens your locked entries and hidden groups if you forget the password. Keep it outside this computer: it is not shown again.", ok: "I have saved it", fields: [] },
+            password: { title: passwordTitle, text: "", ok: "Open", alt: "Forgot it…", fields: [["Your password for locked entries", true]] },
             forgot: { title: "Choose a new password", text: "This needs your recovery key. Without it and the password, locked entries cannot be opened.", ok: "Change", fields: [["Recovery key", false], ["New password", true], ["The same again", true]] },
             change: { title: "Change the password", text: "", ok: "Change", alt: "Forgot it…", fields: [["Present password", true], ["New password", true], ["The same again", true]] },
             name: { title: "Lock this entry", text: "Its content is encrypted, and only this name is shown and searched. Do not put the secret in the name. Older backups may still have the content.", ok: "Lock", fields: [["Name", false]] },
@@ -37,7 +38,8 @@ ConfirmDialog {
     cancelText: step === "recovery" ? "" : "Cancel"
 
     // Call `then` once the password was given, asking only if needed.
-    function need(then) {
+    function need(then, title) {
+        passwordTitle = title ?? "Locked entry";
         next = then;
         entry = null;
         step = "";

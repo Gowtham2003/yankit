@@ -16,7 +16,7 @@ use yankit_proto::{
     ImportParams, ImportResult, Kind, ListParams, PauseParams, PausedResult, ReadParams, ReadResult, RpcError, RunActionParams,
     RunActionResult, ScriptsResult, Stats, Target, UiResult, method, JoinParams, JoinResult, MovePinParams, PasteParams, PinOrder, RecoveryKey, SequenceParams, SequenceStatus, TagParams, TagsResult, UnlockParams,
 };
-use yankit_store::{InsertOutcome, RepData, Store};
+use yankit_store::{InsertOutcome, RepData, Store, is_hidden_id};
 use yankit_wayland::{Capture, Event, IgnoreReason, Representation, Selection};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -181,7 +181,7 @@ fn json(v: impl Serialize) -> RpcResult {
     serde_json::to_value(v).map_err(internal)
 }
 
-fn not_found(id: i64) -> RpcError {
+pub(crate) fn not_found(id: i64) -> RpcError {
     RpcError::new(RpcError::NOT_FOUND, format!("no entry with id {id}"))
 }
 
@@ -775,20 +775,25 @@ impl Daemon {
     // ------------------------------------------------------------ RPC
 
     pub async fn handle(self: &Arc<Self>, method: &str, p: Value) -> RpcResult {
+        self.check_hidden(method, &p)?;
         match method {
             method::LIST => {
                 let mut p: ListParams = params(p)?;
                 crate::when::resolve(&mut p, chrono::Local::now()).map_err(|m| RpcError::new(RpcError::INVALID_PARAMS, m))?;
+                if let Some(group) = p.group {
+                    return json(self.list_hidden(group, p).await?);
+                }
                 json(self.db(move |s| s.list(&p)).await?)
             }
             method::GET => {
                 let IdParams { id } = params(p)?;
-                json(self.db(move |s| s.get(id)).await?.ok_or_else(|| not_found(id))?)
+                let e = if is_hidden_id(id) { self.get_hidden(id).await? } else { self.db(move |s| s.get(id)).await? };
+                json(e.ok_or_else(|| not_found(id))?)
             }
             method::READ => {
                 let ReadParams { id, mime } = params(p)?;
                 let m = mime.clone();
-                let rep = self.db(move |s| s.rep(id, &m)).await?;
+                let rep = if is_hidden_id(id) { self.read_hidden(id, &m).await? } else { self.db(move |s| s.rep(id, &m)).await? };
                 let result = match rep {
                     None => return Err(RpcError::new(RpcError::NOT_FOUND, format!("entry {id} has no {mime}"))),
                     Some(RepData::File(path)) => ReadResult {
@@ -890,8 +895,18 @@ impl Daemon {
                 json(CountResult { count, undo: false })
             }
             method::TAGS => json(TagsResult { tags: self.db(|s| s.tags()).await? }),
+            method::GROUPS => json(self.groups().await?),
+            method::GROUPS_ADD => json(self.add_group(params(p)?).await?),
+            method::GROUPS_RENAME => json(self.rename_group(params(p)?).await?),
+            method::GROUPS_REMOVE => json(self.remove_group(params(p)?).await?),
+            method::GROUPS_MOVE => json(self.move_to_group(params(p)?).await?),
             method::DELETE => {
                 let IdsParams { ids } = params(p)?;
+                let (hidden, ids): (Vec<i64>, Vec<i64>) = ids.into_iter().partition(|id| is_hidden_id(*id));
+                if ids.is_empty() && !hidden.is_empty() {
+                    let (removed, undo) = self.delete_hidden(hidden).await?;
+                    return self.trashed(removed, undo);
+                }
                 let (removed, undo) = self.db(move |s| s.trash(&ids)).await?;
                 self.trashed(removed, undo)
             }
@@ -901,9 +916,13 @@ impl Daemon {
                 self.trashed(removed, undo)
             }
             method::UNDO => {
-                let ids = self.db(|s| s.undelete()).await?;
+                let open = self.locks_open();
+                let ids = self.db(move |s| s.undelete(open)).await?;
                 let ids = ids.ok_or_else(|| RpcError::new(RpcError::NOT_FOUND, "there is nothing to undo"))?;
                 self.emit(DaemonEvent::HistoryChanged);
+                if ids.iter().any(|id| is_hidden_id(*id)) {
+                    self.emit(DaemonEvent::GroupsChanged);
+                }
                 json(UndoResult { ids })
             }
             method::STATS => {
@@ -1480,10 +1499,14 @@ impl Daemon {
     fn trashed(&self, ids: Vec<i64>, undo: bool) -> RpcResult {
         let count = ids.len() as u64;
         self.removed(ids)?;
+        self.wake_trash(undo);
+        json(CountResult { count, undo })
+    }
+
+    pub(crate) fn wake_trash(&self, undo: bool) {
         if undo {
             self.trash_wake.notify_one();
         }
-        json(CountResult { count, undo })
     }
 
     /// Really forget deleted entries when it is too late to undo it.
@@ -1497,7 +1520,7 @@ impl Daemon {
         }
     }
 
-    fn removed(&self, ids: Vec<i64>) -> RpcResult {
+    pub(crate) fn removed(&self, ids: Vec<i64>) -> RpcResult {
         let count = ids.len() as u64;
         {
             let mut rt = self.rt.lock().unwrap();
@@ -1790,7 +1813,7 @@ impl Daemon {
                 "this compositor cannot set the primary selection",
             ));
         }
-        if self.db(move |s| s.is_locked(id)).await? {
+        if is_hidden_id(id) || self.db(move |s| s.is_locked(id)).await? {
             return json(self.activate_locked(id, target, plain).await?);
         }
         let now = self.tick();
@@ -1854,9 +1877,16 @@ impl Daemon {
             None => drop(self.activate(id, target, plain).await?),
         }
         let only_copied = |reason: String| Ok(PasteResult { pasted: false, reason: Some(reason) });
-        let entry = self.entry(id).await?;
-        let lines = || entry.text.as_ref().is_some_and(|t| t.trim_end().contains('\n'));
-        if !cfg.multiline && file.is_none() && (lines() || entry.summary.locked && self.locked_lines(id).await?) {
+        let several_lines = async || {
+            if !is_hidden_id(id) {
+                let entry = self.entry(id).await?;
+                if !entry.summary.locked {
+                    return Ok(entry.text.is_some_and(|t| t.trim_end().contains('\n')));
+                }
+            }
+            self.locked_lines(id).await
+        };
+        if !cfg.multiline && file.is_none() && several_lines().await? {
             return only_copied("it has several lines".into());
         }
         let mut keyboard = match keyboard().await {

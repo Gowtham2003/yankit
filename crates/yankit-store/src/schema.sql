@@ -1,5 +1,5 @@
--- The layout of the database. Until the first release it is changed here, and
--- stays version 1; see docs/MAINTAINING.md. `pin_pos` stays last in `entries`.
+-- The layout of a new database. A change also needs a step that upgrades older
+-- ones (upgrade-*.sql); see docs/MAINTAINING.md. `pin_pos` stays last in `entries`.
 BEGIN;
 CREATE TABLE entries (
   id            INTEGER PRIMARY KEY,
@@ -83,5 +83,19 @@ CREATE TABLE vault (
   key_check   TEXT    NOT NULL
 );
 
-PRAGMA user_version = 1;
+-- Hidden groups and their entries; see hidden.rs. All but the ids is encrypted
+-- with the vault's key, and which entry is in which group, too.
+CREATE TABLE hidden_groups (
+  id          INTEGER PRIMARY KEY,
+  uid         BLOB    NOT NULL UNIQUE,
+  name        BLOB    NOT NULL
+);
+CREATE TABLE hidden_entries (
+  id          INTEGER PRIMARY KEY,
+  uid         BLOB    NOT NULL UNIQUE,
+  head        BLOB    NOT NULL, -- all but the content
+  data        BLOB    NOT NULL  -- the content, in all its formats
+);
+
+PRAGMA user_version = 2;
 COMMIT;

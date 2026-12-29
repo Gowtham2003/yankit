@@ -73,8 +73,12 @@ Item {
         if (list.currentItem.kind !== "files" && list.currentItem.kind !== "locked")
             actionList = actionList.concat([{ id: "save", name: "Save as…" }]);
         actionList = actionList.concat([{ id: "lock", name: list.currentItem.kind === "locked" ? "Rename or unlock…" : "Lock…" }]);
-        if (actionList.length === 0 && clips.opError !== "")
-            errorText = clips.opError;
+        // What can be done with an entry of a hidden group
+        if (list.currentItem.hiddenEntry)
+            actionList = [{ id: "group", name: "Move to another group…" }, { id: "back", name: "Move back to the history" }];
+        else
+            actionList = actionList.concat([{ id: "group", name: "Hide in a group…" }]);
+        actionList = actionList.concat([{ id: "groups", name: tagBar.open ? "Close hidden groups" : "Show hidden groups" }]);
         place(menu, menu.wantedHeight);
         menuOpen = true;
         menu.open();
@@ -93,7 +97,7 @@ Item {
     property bool tagsOpen: false
 
     function openTags() {
-        if (list.currentIndex < 0 || !list.currentItem || preview.editing)
+        if (list.currentIndex < 0 || !list.currentItem || preview.editing || isHidden())
             return;
         errorText = "";
         tagsOpen = true;
@@ -108,8 +112,50 @@ Item {
         if (clips.tagFilter === tag)
             return;
         clips.tagFilter = tag;
+        clips.groupFilter = -1;
         clips.reload();
         list.currentIndex = clips.firstRow();
+    }
+
+    // ---------------------------------------------------------- hidden groups
+    function setGroup(id) {
+        if (clips.groupFilter === id)
+            return;
+        clips.groupFilter = id;
+        clips.tagFilter = "";
+        clips.reload();
+        list.currentIndex = clips.firstRow();
+    }
+    // Ctrl+G: show them after the password, or close them again.
+    function toggleGroups() {
+        if (preview.editing)
+            return;
+        errorText = "";
+        if (tagBar.open) {
+            clips.transfer("locks.close", "{}");
+            return;
+        }
+        lockDialog.need(() => {
+            focusSearch();
+            tagBar.refresh();
+            if (tagBar.groups.length === 0)
+                errorText = "There are no hidden groups yet: Ctrl+Shift+G hides an entry in one";
+        }, "Hidden groups");
+    }
+    function moveToGroup() {
+        const e = list.currentItem;
+        if (!e || preview.editing)
+            return;
+        const id = e.entryId;
+        errorText = "";
+        lockDialog.need(() => groupDialog.move([id]), "Hidden groups");
+    }
+    // Says why, if the current entry cannot be changed because it is in one.
+    function isHidden() {
+        if (!list.currentItem || !list.currentItem.hiddenEntry)
+            return false;
+        errorText = "This entry is hidden; to change it, move it back to the history first (Ctrl+O)";
+        return true;
     }
 
     function closeMenu() {
@@ -124,6 +170,20 @@ Item {
         menuOpen = false;
         if (a.id === "lock") {
             lockCurrent();
+            return;
+        }
+        if (a.id === "group") {
+            moveToGroup();
+            return;
+        }
+        if (a.id === "back") {
+            groupDialog.moveBack([list.currentItem.entryId]);
+            focusSearch();
+            return;
+        }
+        if (a.id === "groups") {
+            focusSearch();
+            toggleGroups();
             return;
         }
         if (a.id === "save") {
@@ -191,12 +251,14 @@ Item {
         menuOpen = false;
         tagsOpen = false;
         lockDialog.cancel();
+        groupDialog.cancel();
         errorText = "";
         search.text = "";
         clips.query = "";
         clips.onlyId = -1;
         clips.regex = false;
         clips.tagFilter = "";
+        clips.groupFilter = -1;
         clips.pinsExpanded = false;
         tagBar.refresh();
         clips.reload();
@@ -313,6 +375,7 @@ Item {
     // pressed.
     function fillEntry(id) {
         clips.kindFilter = "";
+        clips.groupFilter = -1;
         clips.onlyId = id;
         clips.reload();
         list.currentIndex = 0;
@@ -348,7 +411,7 @@ Item {
     }
     function lockCurrent() {
         const e = list.currentItem;
-        if (!e || preview.editing)
+        if (!e || preview.editing || isHidden())
             return;
         errorText = "";
         lockDialog.edit({ id: e.entryId, locked: e.kind === "locked", name: e.preview });
@@ -661,6 +724,8 @@ Item {
                         else
                             panel.cycleFilter(step);
                     } else if (ctrl && event.key === Qt.Key_N) {
+                        if (shift && panel.isHidden())
+                            return void (event.accepted = true);
                         if (shift)
                             panel.editNote();
                         else
@@ -669,6 +734,11 @@ Item {
                         panel.undoDelete(); // else it undoes typing
                     } else if (ctrl && event.key === Qt.Key_R) {
                         panel.toggleRegex();
+                    } else if (ctrl && event.key === Qt.Key_G) {
+                        if (shift)
+                            panel.moveToGroup();
+                        else
+                            panel.toggleGroups();
                     } else if (ctrl && event.key === Qt.Key_L) {
                         panel.lockCurrent();
                     } else if (ctrl && event.key === Qt.Key_I) {
@@ -677,6 +747,8 @@ Item {
                         panel.openSettings();
                     } else if (ctrl && event.key === Qt.Key_Space) {
                         panel.togglePreview();
+                    } else if (ctrl && (event.key === Qt.Key_E || event.key === Qt.Key_P) && panel.isHidden()) {
+                        // it says why
                     } else if (ctrl && event.key === Qt.Key_E) {
                         panel.previewShown = true;
                         preview.startEdit();
@@ -782,6 +854,10 @@ Item {
             anchors.rightMargin: Theme.margin
             onPicked: tag => {
                 panel.setTagFilter(tag);
+                panel.focusSearch();
+            }
+            onPickedGroup: id => {
+                panel.setGroup(id);
                 panel.focusSearch();
             }
         }
@@ -902,7 +978,7 @@ Item {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: !panel.clips.connected ? "Can't reach yankitd" : panel.clips.locked ? "The history is locked" : (search.text !== "" || panel.clips.kindFilter !== "" || panel.clips.tagFilter !== "" ? "No matches" : "Nothing copied yet")
+                    text: !panel.clips.connected ? "Can't reach yankitd" : panel.clips.locked ? "The history is locked" : panel.clips.groupFilter >= 0 && search.text === "" && panel.clips.kindFilter === "" ? "Nothing in this group" : (search.text !== "" || panel.clips.kindFilter !== "" || panel.clips.tagFilter !== "" ? "No matches" : "Nothing copied yet")
                     color: Theme.fgSurface
                     font.pixelSize: 16
                     font.weight: Font.Medium
@@ -912,7 +988,7 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: panel.clips.errorText !== "" ? panel.clips.errorText : (search.text !== "" ? (panel.clips.regex ? "No entry matches this expression." : "Try fewer or shorter words.") : "Copy something and it shows up here.")
+                    text: panel.clips.errorText !== "" ? panel.clips.errorText : (search.text !== "" ? (panel.clips.regex ? "No entry matches this expression." : "Try fewer or shorter words.") : panel.clips.groupFilter >= 0 ? "Ctrl+Shift+G hides an entry in it." : "Copy something and it shows up here.")
                     color: Theme.fgSurfaceVariant
                     font.pixelSize: 13
                 }
@@ -1018,6 +1094,14 @@ Item {
             }
         }
 
+        GroupDialog {
+            id: groupDialog
+            clips: panel.clips
+            onShown: panel.held = {}
+            onFailed: message => panel.errorText = message
+            onFinished: panel.focusSearch()
+        }
+
         // ---------------------------------------------------------- tag editor
         MouseArea {
             anchors.fill: parent
@@ -1067,7 +1151,7 @@ Item {
                 : panel.menuOpen ? [["updown", "choose"], ["enter", "run"], ["Esc", "back"]]
                 : panel.tagsOpen ? [["enter", "add"], ["Esc", "done"]]
                 : panel.undoShown ? [["Ctrl+Z", "undo delete"], ...panel.copyHints, ["Del", "delete"], ["Esc", "close"]]
-                : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["Ctrl+L", "lock"], ["Alt enter", "as plain text"], ["Alt updown", "move pin"], ["Ctrl shift enter", "paste in order from here"], ["Ctrl+R", "regex"], ["shift enter", "to selection"], ["Esc", "close"]]
+                : panel.previewShown ? [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+E", "edit"], ["Ctrl+O", "actions"], ["Ctrl+Q", "QR"], ["Del", "delete"], ["Ctrl+Space", "hide preview"], ["Ctrl+N", "new"], ["Ctrl+L", "lock"], ["Ctrl+G", tagBar.open ? "close hidden groups" : "hidden groups"], ["Alt enter", "as plain text"], ["Alt updown", "move pin"], ["Ctrl shift enter", "paste in order from here"], ["Ctrl+R", "regex"], ["shift enter", "to selection"], ["Esc", "close"]]
                 : [...panel.copyHints, ["tab", "filter"], ["Ctrl+P", "pin"], ["Ctrl+T", "tag"], ["Ctrl+O", "actions"], ["Ctrl+Space", "preview"], ["Ctrl+N", "new"], ["Ctrl+L", "lock"], ["Ctrl+I", "don't save next copy"], ["Alt enter", "as plain text"], ["Ctrl+1–9", panel.pastes ? "quick paste" : "quick copy"], ["shift enter", "to selection"]]
         }
     }

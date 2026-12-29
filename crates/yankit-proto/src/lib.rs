@@ -250,6 +250,9 @@ pub struct EntrySummary {
     /// Its content is encrypted; `preview` is the name the user gave it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// It is in a hidden group, see [`GroupInfo`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// A line of an entry's text, to show instead of its preview.
@@ -317,6 +320,10 @@ pub struct ListParams {
     /// Only entries with this tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    /// Only this hidden group, which needs the password (`locks.open`).
+    /// Without it, hidden entries are never listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<i64>,
     /// Pinned entries first, in the order of the pins; then most recent first.
     #[serde(default)]
     pub pins_first: bool,
@@ -365,6 +372,48 @@ pub struct TagInfo {
     pub name: String,
     /// How many entries have it.
     pub count: u64,
+}
+
+/// A hidden group: a named set of entries that only appear once the password
+/// for locked entries was given. All `groups.*` methods need it, and entries of
+/// a group can only be read, copied, pasted, deleted and moved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupInfo {
+    pub id: i64,
+    pub name: String,
+    /// How many entries it has.
+    pub count: u64,
+}
+
+/// `groups` result, by name.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GroupsResult {
+    pub groups: Vec<GroupInfo>,
+}
+
+/// `groups.add`, and `groups.rename` with `id`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GroupNameParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
+    pub name: String,
+}
+
+/// `groups.remove`: its entries go back to the history, unless `delete`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GroupRemoveParams {
+    pub id: i64,
+    #[serde(default)]
+    pub delete: bool,
+}
+
+/// `groups.move`: put entries into a group, or (without one) back into the
+/// history. Returns a [`CountResult`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GroupMoveParams {
+    pub ids: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<i64>,
 }
 
 /// `tags` result, most used first.
@@ -972,6 +1021,8 @@ pub enum DaemonEvent {
     SkipNextChanged { active: bool },
     /// The password for locked entries was given, or they are closed again.
     LocksChanged { open: bool },
+    /// Hidden groups or their entries changed. Only sent while the password is known.
+    GroupsChanged,
     /// Many entries changed at once (import): reload any list you show.
     HistoryChanged,
     /// The daemon's settings changed (`config.set`, `config.reload`, SIGHUP).
@@ -1149,6 +1200,11 @@ pub mod method {
     pub const TAG: &str = "tag";
     pub const UNTAG: &str = "untag";
     pub const TAGS: &str = "tags";
+    pub const GROUPS: &str = "groups";
+    pub const GROUPS_ADD: &str = "groups.add";
+    pub const GROUPS_RENAME: &str = "groups.rename";
+    pub const GROUPS_REMOVE: &str = "groups.remove";
+    pub const GROUPS_MOVE: &str = "groups.move";
     pub const DELETE: &str = "delete";
     pub const CLEAR: &str = "clear";
     pub const STATS: &str = "stats";

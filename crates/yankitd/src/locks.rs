@@ -8,10 +8,10 @@ use yankit_proto::{
     DaemonEvent, EntrySummary, LockParams, LockedContent, LocksOpenParams, LocksPasswordParams, LocksSetupResult, LocksStatus,
     RpcError, Target,
 };
-use yankit_store::{Cost, Key, Vault};
+use yankit_store::{Cost, Key, Vault, is_hidden_id};
 use yankit_wayland::{Representation, Selection};
 
-use crate::daemon::Daemon;
+use crate::daemon::{Daemon, not_found};
 use crate::wayland::Command;
 
 /// How long a copy of a locked entry stays on the clipboard.
@@ -71,11 +71,19 @@ impl Daemon {
     }
 
     /// The key, if it is there. Using it starts its time again.
-    fn vault_key(&self) -> Result<Key, RpcError> {
+    pub(crate) fn vault_key(&self) -> Result<Key, RpcError> {
         self.close_if_over();
         let mut open = self.locks.open.lock().unwrap();
         let open = open.as_mut().ok_or_else(|| RpcError::new(RpcError::LOCKS_CLOSED, "this entry is locked; it needs your password"))?;
         open.until = self.relock_at();
+        Ok(open.key.clone())
+    }
+
+    /// The key, if it is there, without giving it more time.
+    pub(crate) fn peek_key(&self) -> Result<Key, RpcError> {
+        self.close_if_over();
+        let open = self.locks.open.lock().unwrap();
+        let open = open.as_ref().ok_or_else(|| RpcError::new(RpcError::LOCKS_CLOSED, "hidden groups need your password"))?;
         Ok(open.key.clone())
     }
 
@@ -214,7 +222,13 @@ impl Daemon {
         if e.locked { Ok(()) } else { Err(invalid("this entry is not locked")) }
     }
 
+    /// Of a locked or hidden entry. A hidden one is not mentioned to anyone
+    /// who did not give the password.
     async fn locked_reps(&self, id: i64) -> Result<Reps, RpcError> {
+        if is_hidden_id(id) {
+            let key = self.vault_key().map_err(|_| not_found(id))?;
+            return self.db(move |s| s.open_hidden(id, &key)).await?.ok_or_else(|| not_found(id));
+        }
         self.require_locked(id).await?;
         let key = self.vault_key()?;
         self.db(move |s| s.open_locked(id, &key)).await?.ok_or_else(|| invalid("this entry is not locked"))
@@ -225,7 +239,7 @@ impl Daemon {
         Ok(LockedContent { text: text_of(&reps), mimes: reps.into_iter().map(|r| r.0).collect() })
     }
 
-    /// Copy a locked entry, marked as a secret and only for a while.
+    /// Copy a locked or hidden entry, marked as a secret and only for a while.
     pub(crate) async fn activate_locked(&self, id: i64, target: Target, plain: bool) -> Result<EntrySummary, RpcError> {
         let wl = self.wayland()?;
         let mut reps = self.locked_reps(id).await?;
@@ -237,7 +251,13 @@ impl Daemon {
         reps.retain(|r| r.mime != yankit_wayland::SECRET_HINT_MIME);
         reps.push(Representation { mime: yankit_wayland::SECRET_HINT_MIME.into(), data: b"secret".to_vec() });
         let now = self.tick();
-        let summary = self.db(move |s| s.touch(id, now)).await?.ok_or_else(|| invalid("this entry was deleted"))?;
+        let summary = if is_hidden_id(id) {
+            let key = self.vault_key().map_err(|_| not_found(id))?;
+            self.db(move |s| s.touch_hidden(id, now, &key)).await?
+        } else {
+            self.db(move |s| s.touch(id, now)).await?
+        };
+        let summary = summary.ok_or_else(|| invalid("this entry was deleted"))?;
         let primary = target != Target::Clipboard && wl.supports_primary;
         if primary {
             wl.send(Command::Set(Selection::Primary, reps.clone()));
@@ -256,7 +276,7 @@ impl Daemon {
                 wl.send(Command::Set(Selection::Primary, reps));
             });
         }
-        self.emit(DaemonEvent::EntryUpdated { entry: summary.clone() });
+        self.emit(if summary.hidden { DaemonEvent::GroupsChanged } else { DaemonEvent::EntryUpdated { entry: summary.clone() } });
         Ok(summary)
     }
 

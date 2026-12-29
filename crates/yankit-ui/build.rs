@@ -34,6 +34,7 @@ fn main() {
         QmlFile::from("qml/FilePicker.qml"),
         QmlFile::from("qml/SettingsPage.qml"),
         QmlFile::from("qml/LockDialog.qml"),
+        QmlFile::from("qml/GroupDialog.qml"),
         QmlFile::from("qml/CompareView.qml"),
         QmlFile::from("qml/CompareSide.qml"),
         QmlFile::from("qml/SettingsCard.qml"),

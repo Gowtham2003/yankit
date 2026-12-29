@@ -59,13 +59,12 @@ Keyring would open your real passwords:
 ## Things that must stay as they are
 
 - **The history belongs to the user.** Nothing deletes entries except the user and the limits they set.
-  - **Until the first release** the database stays version 1. A change goes into
-    `crates/yankit-store/src/schema.sql`; there are no upgrade steps. yankit cannot tell an older layout from the
-    new one then, so upgrade your own database by hand *before* installing: stop `yankitd`, copy `yankit.db`, and
-    run the same change with `sqlite3`.
-  - **From the first release on** a change raises `SCHEMA_VERSION`, upgrades older databases, and keeps a
-    backup, with a test from the old version. The commit before "Database: one
-    layout" has the code that did this.
+  - A change to the database raises `SCHEMA_VERSION`. It goes into `crates/yankit-store/src/schema.sql` for new
+    histories, and into an `upgrade-N.sql` that `create_tables` runs for older ones, after a backup. Add a test like
+    `histories_of_version_1_are_upgraded`, which also checks that both ways lead to the same tables.
+- **Hidden entries are not in `entries`** or its tables, but in `hidden_entries`, encrypted. That is why nothing that
+  lists or counts can give them away; keep it so. A new method with an entry's id needs a line in
+  `crates/yankitd/tests/hidden.rs`, which compares all answers with those of a history without hidden groups.
 - **What `ingest::prepare` hashes** decides what counts as the same entry. Changing it makes
   duplicates of what users already have. That is why `strip_tags` stays although `html.rs` is better.
 - **Copied content is untrusted.** Show it as `Text.PlainText`, or escape it. The UI never loads

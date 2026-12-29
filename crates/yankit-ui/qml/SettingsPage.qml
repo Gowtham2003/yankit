@@ -1011,7 +1011,7 @@ Item {
                 }
                 SettingRow {
                     label: "Password for locked entries"
-                    description: page.lockMessage !== "" ? page.lockMessage : "Locked entries (Ctrl+L) are encrypted, and only their names are shown."
+                    description: page.lockMessage !== "" ? page.lockMessage : "For locked entries (Ctrl+L), of which only the name is shown, and hidden groups (Ctrl+G)."
                     TonalButton {
                         text: "Change…"
                         onClicked: {

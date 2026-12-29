@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+- **Hidden groups:** put entries into a group that nobody sees without your password, not even its name (Ctrl+Shift+G
+  hides an entry, Ctrl+G shows the groups; `yankit hide`, `unhide` and `groups`).
 - Ctrl+Tab and Ctrl+Shift+Tab switch between tags.
+- The history gets a new format when this version first opens it. A copy of the old one is kept next to it as
+  `yankit.db.v1-backup`. yankit 0.1 cannot open the new one.
 
 ## 0.1.1
 

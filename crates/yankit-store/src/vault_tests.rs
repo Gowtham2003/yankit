@@ -4,12 +4,12 @@ use super::*;
 use crate::{InsertOutcome, NewEntry, Retention};
 use yankit_proto::{Kind, ListParams, Origin};
 
-const CHEAP: Cost = Cost { memory_kib: 64, passes: 1 };
+pub(crate) const CHEAP: Cost = Cost { memory_kib: 64, passes: 1 };
 /// Letters of four bytes: two of them are found even in the search index,
 /// which cuts texts into pieces of three.
-const SECRET: &str = "𐌀𐍅𐌗𐍊𐌞𐌃";
+pub(crate) const SECRET: &str = "𐌀𐍅𐌗𐍊𐌞𐌃";
 
-fn entry(text: &str, big: usize) -> NewEntry {
+pub(crate) fn entry(text: &str, big: usize) -> NewEntry {
     let mut reps = vec![("text/plain;charset=utf-8".to_owned(), text.as_bytes().to_vec())];
     if big > 0 {
         reps.push(("image/png".into(), text.bytes().cycle().take(big).collect()));
@@ -26,18 +26,18 @@ fn entry(text: &str, big: usize) -> NewEntry {
     }
 }
 
-fn add(s: &mut Store, text: &str, big: usize) -> i64 {
+pub(crate) fn add(s: &mut Store, text: &str, big: usize) -> i64 {
     s.insert(entry(text, big), 5).unwrap().summary().id
 }
 
-fn vault(s: &mut Store) -> Key {
+pub(crate) fn vault(s: &mut Store) -> Key {
     let (v, key) = Vault::create("pass", CHEAP).unwrap();
     s.set_vault(&v).unwrap();
     key
 }
 
 /// Files under `dir` with a part of the secret.
-fn readable(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn readable(dir: &Path) -> Vec<PathBuf> {
     let letters: Vec<char> = SECRET.chars().collect();
     let parts: Vec<String> = letters.windows(2).map(|w| w.iter().collect()).collect();
     let mut found = vec![];
@@ -155,7 +155,7 @@ fn locked_entries_are_kept() {
     s.delete(&[again.id]).unwrap();
     // Deleted on purpose, and undone
     assert_eq!(s.trash(&[id]).unwrap(), (vec![id], true));
-    assert_eq!(s.undelete().unwrap(), Some(vec![id]));
+    assert_eq!(s.undelete(false).unwrap(), Some(vec![id]));
     assert!(s.summary(id).unwrap().unwrap().locked);
     assert_eq!(s.open_locked(id, &key).unwrap().unwrap()[0].1, b"one");
 
@@ -167,7 +167,7 @@ fn locked_entries_are_kept() {
     assert!(s.lock_entry(id, "x", &new_key).is_err());
     s.trash(&[id]).unwrap();
     s.set_vault(&new).unwrap();
-    assert_eq!(s.undelete().unwrap(), None);
+    assert_eq!(s.undelete(false).unwrap(), None);
 }
 
 #[test]

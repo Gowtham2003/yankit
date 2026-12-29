@@ -4,6 +4,7 @@ import QtQuick
 Rectangle {
     id: chip
     property string label
+    property string icon // before the label
     property bool selected
     property bool toggle // an on/off setting: always framed, with a check mark when on
     signal clicked
@@ -25,6 +26,13 @@ Rectangle {
             icon: "check"
             size: 14
             color: Theme.fgSelected
+            anchors.verticalCenter: parent.verticalCenter
+        }
+        ThemeIcon {
+            visible: chip.icon !== ""
+            icon: chip.icon
+            size: 14
+            color: chip.selected ? Theme.fgSelected : Theme.fgSurfaceVariant
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {

@@ -8,6 +8,7 @@ Item {
     required property var entryId
     required property string kind
     required property string preview
+    required property bool hiddenEntry
     required property string age
     required property bool pinned
     required property var thumb

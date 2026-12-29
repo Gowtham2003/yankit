@@ -11,6 +11,7 @@ Everything yankit can do, in detail. What it is and how to install it: [README](
   - [Look](#look)
   - [Encrypting the history](#encrypting-the-history)
   - [Locked entries](#locked-entries)
+  - [Hidden groups](#hidden-groups)
   - [Export and import](#export-and-import)
   - [Coming from Klipper](#coming-from-klipper)
   - [From `install.sh` to a package](#from-installsh-to-a-package)
@@ -55,6 +56,8 @@ yankit edit 42 --text 'new text'   # or set it directly; `--text -` reads stdin
 yankit diff 42 43      # what differs between the texts of two entries (-w: ignore spaces)
 yankit lock 42 -n Bank   # encrypt it with a password; only the name stays readable (see below)
 yankit unlock 42 / yankit locks   # undo that / state, password, open and close
+yankit hide 42 43 -g Home   # move them into a hidden group (see below); `yankit unhide` moves them back
+yankit groups / yankit list --group Home   # the hidden groups, after the password
 yankit actions 42      # actions that apply to entry 42 (ID and name)
 yankit run 42 'Join lines'         # run one, by ID or name
 yankit import-klipper  # import Klipper's history (see below)
@@ -113,6 +116,8 @@ which some terminals would run. While pasting is on, any program running as you 
 | Ctrl+Shift+N | write a note about the entry; search finds it too |
 | Ctrl+R | search with a regular expression ([Rust syntax](https://docs.rs/regex/latest/regex/#syntax)); case is ignored unless it starts with `(?-i)` |
 | Ctrl+L | lock the entry, or rename or unlock a locked one (see [Locked entries](#locked-entries)) |
+| Ctrl+G | show the hidden groups, or close them again (see [Hidden groups](#hidden-groups)) |
+| Ctrl+Shift+G | hide the entry in a group |
 | Ctrl+I | do not save the next copy, or do so after all (see [Temporary copies](#temporary-copies)) |
 | Ctrl+, | open the settings |
 | Esc | clear the search, then close |
@@ -269,6 +274,31 @@ locked entries, and get a recovery key.
 - Backups made before you locked an entry still have its content, and so may the SSD.
 
 This works with or without the encryption of the whole history above.
+
+### Hidden groups
+
+A hidden group is a named set of entries that nobody sees without your password: not in the list, the search, the
+tags, the numbers, exports or scripts. Use one for things that others who use your account should not find.
+
+- **Hide:** Ctrl+Shift+G in the popup, *Hide…* in the manager, or `yankit hide`. Choose a group or name a new one. The
+  password is the one for [locked entries](#locked-entries), and the recovery key opens both.
+- **See:** Ctrl+G, or the lock at the top of the manager, asks for the password. The groups then appear before the tags.
+  Click one, or go there with Ctrl+Tab. Their entries are only there, not under *All*. Ctrl+G closes them again, and
+  they close by themselves like locked entries: 5 minutes after the last use, when the screen locks, and so on.
+- **Use:** hidden entries can be read, copied, pasted, moved and deleted. To change one, move it back to the history first
+  (*Actions*, Ctrl+O). A copy is marked as a secret and leaves the clipboard after 45 seconds.
+- The manager can rename and remove the group in view. Removing it moves its entries back, or deletes them if you say so.
+- `yankit clear` and the history limits do not touch hidden entries.
+
+What to know:
+
+- An entry with a [shortcut](#a-key-for-one-entry) cannot be hidden, as the system settings show it.
+- Copying the same text again makes a normal entry that everyone sees.
+- **An export leaves hidden groups out.** To have them in a backup, copy `~/.local/share/yankit` while yankitd is stopped.
+- Backups made before you hid an entry still have it. That includes `yankit.db.v1-backup`, which yankit 0.2 makes
+  next to the history when it first opens one of 0.1. Delete that file once all is well.
+- Whoever uses your account can still delete yankit's files, and can find out from them that something is hidden. The
+  content and the names stay encrypted.
 
 ### Export and import
 

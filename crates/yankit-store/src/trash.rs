@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
 
-use crate::{Result, Store};
+use crate::{Key, Result, Store};
 
 /// More than this is not kept in memory; such a deletion is final.
 const LIMIT: usize = 64 << 20;
@@ -35,7 +35,12 @@ pub(crate) struct Trash {
     /// For each entry and each of [`TABLES`], its rows.
     entries: Vec<[Vec<Vec<Value>>; TABLES.len()]>,
     blobs: Vec<String>,
+    /// Rows of hidden entries, and of the groups they were in.
+    hidden: [Vec<Vec<Value>>; 2],
 }
+
+/// Of `hidden` in [`Trash`]: a group comes before its entries.
+const HIDDEN: [&str; 2] = ["hidden_groups", "hidden_entries"];
 
 pub(crate) fn dir(blob_dir: &Path) -> PathBuf {
     blob_dir.join("trash")
@@ -94,7 +99,7 @@ impl Store {
                 return Ok((self.delete(ids)?, false));
             }
         }
-        let trash = Trash { at: Instant::now(), entries, blobs };
+        let trash = Trash { at: Instant::now(), entries, blobs, hidden: Default::default() };
         match self.delete(ids) {
             Ok(deleted) => {
                 self.trash.push(trash);
@@ -115,9 +120,11 @@ impl Store {
 
     /// Bring back what was deleted last. An entry that was copied again
     /// meanwhile only gets its tags, note and pin back. Returns the ids, which
-    /// may be new ones; `None` if there is nothing to undo.
-    pub fn undelete(&mut self) -> Result<Option<Vec<i64>>> {
-        let Some(trash) = self.trash.pop() else { return Ok(None) };
+    /// may be new ones; `None` if there is nothing to undo. Without `hidden`,
+    /// deleted entries of hidden groups are passed over, as if there were none.
+    pub fn undelete(&mut self, hidden: bool) -> Result<Option<Vec<i64>>> {
+        let Some(i) = self.trash.iter().rposition(|t| hidden || t.hidden[1].is_empty()) else { return Ok(None) };
+        let trash = self.trash.remove(i);
         match self.put_back(&trash) {
             Ok(ids) => {
                 self.found.get_mut().take(); // results of a search without them
@@ -125,7 +132,7 @@ impl Store {
                 Ok(Some(ids))
             }
             Err(e) => {
-                self.trash.push(trash);
+                self.trash.insert(i, trash);
                 Err(e)
             }
         }
@@ -179,8 +186,56 @@ impl Store {
             }
             ids.push(id);
         }
+        for (table, rows) in HIDDEN.iter().zip(&trash.hidden) {
+            for row in rows {
+                let taken: bool = tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id = ?1)"), [&row[0]], |r| r.get(0))?;
+                let mut row = row.clone();
+                if taken {
+                    row[0] = Value::Null; // its uid is what counts
+                }
+                // The group is still there, unless it was removed, too.
+                insert(&tx, &format!("INSERT OR IGNORE INTO {table}"), &row)?;
+                if *table == "hidden_entries" {
+                    ids.push(crate::hidden::FIRST_ID + tx.last_insert_rowid());
+                }
+            }
+        }
         tx.commit()?;
         Ok(ids)
+    }
+
+    /// Like [`Self::trash`], for entries of hidden groups.
+    pub fn trash_hidden(&mut self, ids: &[i64], key: &Key) -> Result<(Vec<i64>, bool)> {
+        let groups = self.groups_of(ids, key)?;
+        let rows = |table: &str, ids: &[i64]| -> Result<Vec<Vec<Value>>> {
+            let mut q = self.conn.prepare(&format!("SELECT * FROM {table} WHERE id = ?1"))?;
+            let n = q.column_count();
+            let mut out = Vec::new();
+            for id in ids {
+                out.extend(q.query_row([id], |r| (0..n).map(|i| r.get(i)).collect::<rusqlite::Result<Vec<Value>>>()).optional()?);
+            }
+            Ok(out)
+        };
+        let mut ids: Vec<i64> = ids.iter().map(|id| id - crate::hidden::FIRST_ID).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let hidden = [rows("hidden_groups", &groups)?, rows("hidden_entries", &ids)?];
+        let deleted: Vec<i64> =
+            hidden[1].iter().filter_map(|r| if let Value::Integer(id) = r[0] { Some(crate::hidden::FIRST_ID + id) } else { None }).collect();
+        if deleted.is_empty() {
+            return Ok((deleted, false));
+        }
+        let size: usize = hidden.iter().flatten().flatten().map(|v| if let Value::Blob(b) = v { b.len() } else { 8 }).sum();
+        let tx = self.conn.transaction()?;
+        for id in &ids {
+            tx.execute("DELETE FROM hidden_entries WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        let undo = size <= LIMIT;
+        if undo {
+            self.trash.push(Trash { at: Instant::now(), entries: Vec::new(), blobs: Vec::new(), hidden });
+        }
+        Ok((deleted, undo))
     }
 
     /// Forget what was deleted at least `age` ago. Returns when to come back

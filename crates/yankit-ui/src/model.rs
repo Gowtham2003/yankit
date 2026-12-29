@@ -51,6 +51,8 @@ pub mod qobject {
         #[qproperty(QString, origin_filter)]
         /// Only entries with this tag ("": any).
         #[qproperty(QString, tag_filter)]
+        /// Only this hidden group; -1: the history.
+        #[qproperty(i64, group_filter)]
         #[qproperty(QString, when_filter)]
         /// Started as the manager window (`--manager`): not a `yankit toggle` target.
         #[qproperty(bool, manager)]
@@ -238,6 +240,10 @@ pub mod qobject {
         /// All tags as a JSON array of `{name, count}`, most used first.
         #[qinvokable]
         fn tags(self: &ClipModel) -> QString;
+        /// The hidden groups as a JSON array of `{id, name, count}`; `null`
+        /// while they need the password.
+        #[qinvokable]
+        fn groups(self: &ClipModel) -> QString;
         /// Tags of the loaded entries in the JSON array `ids`, as a JSON
         /// object: tag -> how many of them have it.
         #[qinvokable]
@@ -341,6 +347,9 @@ pub mod qobject {
         /// Locked entries need the password again.
         #[qsignal]
         fn locks_closed(self: Pin<&mut ClipModel>);
+        /// The password was given, or hidden groups changed.
+        #[qsignal]
+        fn groups_touched(self: Pin<&mut ClipModel>);
         /// yankitd's settings changed (`config_changed`, from any client).
         #[qsignal]
         fn config_changed(self: Pin<&mut ClipModel>);
@@ -367,7 +376,7 @@ use std::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
-use yankit_proto::{
+use yankit_proto::{GroupsResult, 
     SkipNextParams, AddParams, AddRep, AddResult, FileFormat, FileParams, FileResult, JoinParams, JoinResult, MovePinParams, NoteParams, PasteParams, PasteResult, PinOrder, SequenceParams, SequenceStatus, PasteStatus, ShortcutResult, Snippet, ShortcutGetParams, ShortcutSetParams,
     ActionsResult, ActivateParams, ClearParams, Client, ClientError, ConfigResult, ConfigSetParams, CountResult, EditParams, Entry,
     EntrySummary, IdParams, IdsParams, Kind, ListParams, ListResult, Notification, Origin,
@@ -398,6 +407,7 @@ mod role {
     pub const NOTE: i32 = 0x10e;
     pub const KEY: i32 = 0x120;
     pub const MARKUP: i32 = 0x10f;
+    pub const HIDDEN: i32 = 0x121;
 }
 
 pub struct ClipModelRust {
@@ -416,6 +426,7 @@ pub struct ClipModelRust {
     can_undo: bool,
     origin_filter: QString,
     tag_filter: QString,
+    group_filter: i64,
     when_filter: QString,
     manager: bool,
     paused: bool,
@@ -459,6 +470,7 @@ impl Default for ClipModelRust {
             can_undo: false,
             origin_filter: QString::default(),
             tag_filter: QString::default(),
+            group_filter: -1,
             when_filter: QString::default(),
             manager: std::env::args().any(|a| a == "--manager" || a == "--settings"),
             paused: false,
@@ -512,6 +524,7 @@ impl ClipModelRust {
             pinned: (filter == "pinned").then_some(true),
             origin: self.origin(),
             tag: self.tag(),
+            group: (self.group_filter >= 0).then_some(self.group_filter),
             pins_first: self.pins_in_order(),
             when: Some(self.when_filter.to_string()).filter(|w| !w.is_empty()),
             id: (self.only_id >= 0).then_some(self.only_id),
@@ -560,6 +573,9 @@ impl ClipModelRust {
     fn matches_view(&self, e: &EntrySummary) -> bool {
         if !self.query.to_string().trim().is_empty() {
             return false; // search results are only refreshed by reload()
+        }
+        if self.group_filter >= 0 {
+            return false; // it reloads when it changes
         }
         if self.when_filter.to_string() == "yesterday" || self.only_id >= 0 {
             return false; // the other choices include now
@@ -658,6 +674,7 @@ impl qobject::ClipModel {
             role::SECTION => qs(if e.similar { "similar" } else if self.grouped() && e.pinned { "pinned" } else { "" }),
             role::NOTE => qs(e.note.as_deref().unwrap_or("")),
             role::KEY => qs(e.key.as_deref().unwrap_or("")),
+            role::HIDDEN => QVariant::from(&e.hidden),
             role::LAST_USED => QVariant::from(&(e.last_used_at as f64)),
             _ => QVariant::default(),
         }
@@ -683,6 +700,7 @@ impl qobject::ClipModel {
             (role::NOTE, "noteText"),
             (role::KEY, "keyText"),
             (role::MARKUP, "markup"),
+            (role::HIDDEN, "hiddenEntry"),
         ] {
             roles.insert(id, QByteArray::from(name));
         }
@@ -744,6 +762,12 @@ impl qobject::ClipModel {
         {
             // Still being typed: keep what is there.
             self.as_mut().set_search_hint(QString::from(e.message.as_str()));
+            return;
+        }
+        if self.group_filter >= 0 && matches!(&result, Err(ClientError::Rpc(_))) {
+            // The group was removed, or the password is needed again.
+            self.as_mut().set_group_filter(-1);
+            self.reload();
             return;
         }
         let incomplete = result.as_ref().is_ok_and(|r| r.incomplete);
@@ -1226,7 +1250,22 @@ impl qobject::ClipModel {
                 self.history_touched();
             }
             "skip_next_changed" => self.set_skipping(n.params["active"].as_bool().unwrap_or(false)),
-            "locks_changed" if n.params["open"] == false => self.locks_closed(),
+            "locks_changed" if n.params["open"] == false => {
+                self.images.borrow_mut().clear();
+                if self.group_filter >= 0 {
+                    self.as_mut().set_group_filter(-1);
+                    self.as_mut().reload();
+                }
+                self.as_mut().locks_closed();
+                self.groups_touched();
+            }
+            "locks_changed" => self.groups_touched(),
+            "groups_changed" => {
+                if self.group_filter >= 0 {
+                    self.as_mut().reload();
+                }
+                self.groups_touched();
+            }
             "config_changed" => self.config_changed(),
             "scripts_changed" => self.scripts_changed(),
             "ui_toggle" => self.toggle_requested(),
@@ -1455,6 +1494,13 @@ impl qobject::ClipModel {
 
     fn tags(&self) -> QString {
         json_qs(&self.call::<TagsResult>(method::TAGS, serde_json::json!({})).unwrap_or_default().tags)
+    }
+
+    fn groups(&self) -> QString {
+        match self.call::<GroupsResult>(method::GROUPS, serde_json::json!({})) {
+            Ok(r) => json_qs(&r.groups),
+            Err(_) => QString::from("null"),
+        }
     }
 
     fn tags_of(&self, ids: &QString) -> QString {

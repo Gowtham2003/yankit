@@ -9,7 +9,7 @@ Rectangle {
     signal dismissed // Esc or Ctrl+O
     signal focusLost // focus moved elsewhere while open
 
-    readonly property real wantedHeight: Math.min(Math.max(actions.length, 1), 5) * Theme.menuRowHeight + 16
+    readonly property real wantedHeight: Math.min(Math.max(actions.length, 1), 8) * Theme.menuRowHeight + 16
 
     // Select the first action and take keyboard focus.
     function open() {
