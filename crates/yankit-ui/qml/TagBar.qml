@@ -20,6 +20,19 @@ Item {
             picked("");
     }
 
+    // The next tag, or the one before; after the last comes no filter.
+    function cycle(step) {
+        const all = tags.length + 1;
+        const i = tags.findIndex(t => t.name === clips.tagFilter) + 1;
+        const next = (i + step + all) % all;
+        if (next === i)
+            return;
+        picked(next === 0 ? "" : tags[next - 1].name);
+        const chip = next === 0 ? null : repeater.itemAt(next - 1);
+        const end = Math.max(0, flick.contentWidth - flick.width);
+        flick.contentX = chip ? Math.max(0, Math.min(end, chip.x + chip.width / 2 - flick.width / 2)) : 0;
+    }
+
     visible: show && tags.length > 0
     height: visible ? Theme.chipHeight + 8 : 0
 
@@ -41,6 +54,7 @@ Item {
     Component.onCompleted: refreshTimer.start()
 
     Flickable {
+        id: flick
         anchors.fill: parent
         anchors.topMargin: 8
         contentWidth: chips.width
@@ -51,6 +65,7 @@ Item {
             id: chips
             spacing: Theme.plasma ? 4 : 8
             Repeater {
+                id: repeater
                 model: bar.tags
                 Chip {
                     required property var modelData

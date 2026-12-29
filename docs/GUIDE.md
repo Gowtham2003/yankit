@@ -5,6 +5,7 @@ Everything yankit can do, in detail. What it is and how to install it: [README](
 - [Commands](#commands)
   - [Pasting](#pasting)
   - [Popup keys](#popup-keys)
+  - [Tags](#tags)
   - [A key for one entry](#a-key-for-one-entry)
   - [Templates](#templates)
   - [Look](#look)
@@ -103,6 +104,7 @@ which some terminals would run. While pasting is on, any program running as you 
 | Ctrl+Shift+Enter | paste in order: this entry and all newer ones, oldest first (see below) |
 | Ctrl+1…9 | copy item 1…9 |
 | Tab / Shift+Tab, Alt+1…8 | switch filter (All, Text, Links, Code, Images, Files, Colors, Pinned) |
+| Ctrl+Tab / Ctrl+Shift+Tab | switch tag (see [Tags](#tags)) |
 | Ctrl+P | pin / unpin |
 | Alt+↑ / Alt+↓ | move a pinned entry (not while searching) |
 | Ctrl+T | add or remove tags; type `#work` in the search to find them |
@@ -147,6 +149,16 @@ else ends it. In the manager, select entries and use *Paste in order*. yankit go
 the clipboard, so leave about half a second between pastes; a program that reads the clipboard without
 pasting skips an entry. `yankit sequence` tells how many are left, `yankit sequence --next` goes on by hand.
 The manager has the same key when several entries are selected.
+
+### Tags
+
+Ctrl+T gives an entry tags, in the popup and the manager. As soon as there is one, a row with all tags appears under
+the kinds, the most used first. Click a tag to see only its entries, and again to see all; Ctrl+Tab and
+Ctrl+Shift+Tab go through them. A tag and a kind work together: `#work` and *Links* show the links tagged `work`.
+In the search, `#work` finds them too. In the terminal, `yankit tags` lists the tags and
+`yankit list --tag work` shows one.
+
+Entries that you tagged are kept by `clear` and history limits.
 
 ### A key for one entry
 

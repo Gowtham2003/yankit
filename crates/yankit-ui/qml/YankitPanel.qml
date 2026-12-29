@@ -655,7 +655,11 @@ Item {
                     } else if (alt && event.key >= Qt.Key_1 && event.key <= Qt.Key_8) {
                         panel.setFilter(panel.filters[event.key - Qt.Key_1].value);
                     } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-                        panel.cycleFilter(event.key === Qt.Key_Backtab ? -1 : 1);
+                        const step = event.key === Qt.Key_Backtab || shift ? -1 : 1;
+                        if (ctrl)
+                            tagBar.cycle(step);
+                        else
+                            panel.cycleFilter(step);
                     } else if (ctrl && event.key === Qt.Key_N) {
                         if (shift)
                             panel.editNote();

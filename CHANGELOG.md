@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Ctrl+Tab and Ctrl+Shift+Tab switch between tags.
+
 ## 0.1.1
 
 - The shortcuts still work after yankit has moved to another folder, as when a package replaces what `install.sh`

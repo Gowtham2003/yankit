@@ -677,6 +677,16 @@ Window {
         onActivated: win.openTags()
     }
     Shortcut {
+        sequence: "Ctrl+Tab"
+        enabled: win.onHistory && !win.modal && !preview.editing
+        onActivated: tagBar.cycle(1)
+    }
+    Shortcut {
+        sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+Shift+Backtab"]
+        enabled: win.onHistory && !win.modal && !preview.editing
+        onActivated: tagBar.cycle(-1)
+    }
+    Shortcut {
         sequence: "Ctrl+N"
         enabled: win.onHistory && !win.modal && !preview.editing
         onActivated: preview.startNew()
