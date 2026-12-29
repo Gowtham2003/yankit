@@ -294,6 +294,8 @@ impl Store {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
+        // Only for the user from the start; SQLite fills an empty file.
+        std::os::unix::fs::OpenOptionsExt::mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(&tmp)?;
         self.conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
         active::sync(&tmp)?;
         std::fs::rename(&tmp, &target)?;

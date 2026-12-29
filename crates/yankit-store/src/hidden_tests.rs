@@ -196,6 +196,8 @@ fn histories_of_version_1_are_upgraded() {
 
         // The backup is the old history, encrypted if that was.
         let file = d.path().join("yankit.db.v1-backup");
+        let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions());
+        assert_eq!(mode & 0o777, 0o600);
         let raw = std::fs::read(&file).unwrap();
         assert_eq!(raw.starts_with(b"SQLite format 3"), key.is_none());
         std::fs::rename(&file, d.path().join("yankit.db")).unwrap();
