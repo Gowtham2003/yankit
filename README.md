@@ -11,7 +11,8 @@ and use it again, even among tens of thousands of entries.
 - **Pastes the way you need:** as plain text, as a file, several entries as one, or one after another into a form.
 - **Keeps order:** pins, tags, notes, and templates that ask for what is missing.
 - **Private:** it never saves what password managers mark as secret, nor what matches your own rules. Single entries or
-  the whole history can be encrypted. yankit itself never uses the network.
+  the whole history can be encrypted, and a group of entries can be hidden behind a password. yankit itself never uses
+  the network.
 - **Extensible:** a command for everything, your own actions, and Lua scripts that only get the permissions you give.
 
 It is new, and not many people have used it yet. [Reports](https://github.com/Gowtham2003/yankit/issues) of what does
@@ -65,7 +66,7 @@ makepkg -si
 Download the package for your release from [Releases](https://github.com/Gowtham2003/yankit/releases) (x86-64), then:
 
 ```sh
-sudo apt install ./yankit_0.1.1+debian13_amd64.deb   # the name of your file, with ./ before it
+sudo apt install ./yankit_0.2.0+debian13_amd64.deb   # the name of your file, with ./ before it
 ```
 
 Do not use `dpkg -i`: it does not install the libraries that yankit needs. If you did, `sudo apt install -f` repairs it.
@@ -110,6 +111,7 @@ If you used Klipper, `yankit import-klipper` takes over its history.
 | Tab | show only text, links, code, images, … |
 | Ctrl+Space | show or hide the preview |
 | Ctrl+P, Ctrl+T, Ctrl+L | pin, tag, lock |
+| Ctrl+G, Ctrl+Shift+G | show the hidden groups, hide an entry in one |
 | Ctrl+O | actions, such as opening a link or copying it as Markdown |
 | Del, Ctrl+Z | delete, undo |
 
@@ -136,6 +138,7 @@ Three styles, in light and dark, with the colors of your desktop or your own:
 [pasting](docs/GUIDE.md#pasting) ·
 [templates](docs/GUIDE.md#templates) ·
 [locked entries](docs/GUIDE.md#locked-entries) ·
+[hidden groups](docs/GUIDE.md#hidden-groups) ·
 [encryption](docs/GUIDE.md#encrypting-the-history) ·
 [look](docs/GUIDE.md#look) ·
 [settings](docs/GUIDE.md#configuration) ·

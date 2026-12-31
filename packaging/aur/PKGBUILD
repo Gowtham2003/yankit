@@ -1,7 +1,7 @@
 # Maintainer: Gowtham2003 <me at gowthamg dot com>
 
 pkgname=yankit
-pkgver=0.1.1
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Clipboard history for Wayland, made for KDE Plasma, with search and Lua scripts'
 arch=('x86_64')

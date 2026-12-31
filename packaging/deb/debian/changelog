@@ -1,3 +1,11 @@
+yankit (0.2.0) unstable; urgency=medium
+
+  * Hidden groups: entries that nobody sees without your password.
+  * Ctrl+Tab and Ctrl+Shift+Tab switch between tags.
+  * The history gets a new format; a copy of the old one is kept.
+
+ -- Gowtham2003 <me@gowthamg.com>  Thu, 31 Dec 2026 17:35:02 +0530
+
 yankit (0.1.1) unstable; urgency=medium
 
   * The shortcuts still work after yankit has moved to another folder.

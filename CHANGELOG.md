@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.2.0
 
 - **Hidden groups:** put entries into a group that nobody sees without your password, not even its name (Ctrl+Shift+G
   hides an entry, Ctrl+G shows the groups; `yankit hide`, `unhide` and `groups`).
